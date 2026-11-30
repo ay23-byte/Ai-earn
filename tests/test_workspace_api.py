@@ -124,5 +124,80 @@ class WorkspaceAPITests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(body["error"]["code"], "invalid_request")
 
+    def test_followups_and_communications_crud_and_actions(self):
+        self.api.followups = self.domain
+        self.api.communications = self.domain
+        status, body = self.api.dispatch(
+            "POST", "/api/v1/workspace/followups", "session",
+            {"customer_id": "cust-1", "due_at": 1700000000, "note": "Check in"},
+            operation_key="followup-key-1",
+        )
+        self.assertEqual(status, 201)
+        self.assertEqual(body["data"]["id"], "record-1")
+        status, body = self.api.dispatch(
+            "POST", "/api/v1/workspace/followups/f1/actions/complete", "session", {},
+            operation_key="followup-complete-1",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["data"]["action"], "complete")
+        status, body = self.api.dispatch(
+            "POST", "/api/v1/workspace/communications", "session",
+            {"customer_id": "cust-1", "channel": "email", "body": "Proposal link"},
+            operation_key="comm-key-1",
+        )
+        self.assertEqual(status, 201)
+        status, body = self.api.dispatch(
+            "POST", "/api/v1/workspace/communications/c1/actions/send", "session", {},
+            operation_key="comm-send-1",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["data"]["action"], "send")
+
+    def test_opportunity_archive_and_invoice_lifecycle_actions(self):
+        status, body = self.api.dispatch(
+            "POST", "/api/v1/workspace/opportunities/opp-1/actions/archived", "session", {},
+            operation_key="opp-arch-1",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(self.domain.calls[-1][0], "archived")
+        self.assertEqual(self.domain.calls[-1][1], ("session", "opp-1"))
+        for verb in ("paid", "overdue", "void"):
+            status, body = self.api.dispatch(
+                "POST", f"/api/v1/workspace/invoices/inv-1/actions/{verb}", "session", {},
+                operation_key=f"inv-{verb}-1",
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(body["data"]["action"], verb)
+
+    def test_readonly_endpoints_reject_mutations(self):
+        for route in ("onboarding", "audit", "analytics", "diagnostics", "portfolio"):
+            status, body = self.api.dispatch("POST", f"/api/v1/workspace/{route}", "session", {})
+            self.assertEqual(status, 405)
+            self.assertEqual(body["error"]["code"], "method_not_allowed")
+
+    def test_product_ideas_and_docs_routes(self):
+        self.api.product_ideas = self.domain
+        self.api.product_docs = self.domain
+        status, body = self.api.dispatch(
+            "POST", "/api/v1/workspace/product-ideas", "session",
+            {"title": "Ledger Pack", "description": "Track offline receipts"},
+            operation_key="idea-key-1234",
+        )
+        self.assertEqual(status, 201)
+        status, body = self.api.dispatch(
+            "POST", "/api/v1/workspace/product-ideas/idea-1/actions/validate", "session", {},
+            operation_key="idea-val-1234",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["data"]["action"], "validate")
+        status, body = self.api.dispatch(
+            "POST", "/api/v1/workspace/products/prod-1/ai-docs", "session",
+            {"prompt": "Draft readme"},
+            operation_key="docs-key-1234",
+        )
+        self.assertEqual(status, 201)
+        self.assertEqual(self.domain.calls[-2][0], "generate_ai_draft")
+        self.assertEqual(self.domain.calls[-1][0], "get")
+
 if __name__ == "__main__":
     unittest.main()

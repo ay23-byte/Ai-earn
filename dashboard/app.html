@@ -6,7 +6,6 @@
 <meta name="color-scheme" content="dark light">
 <meta name="theme-color" content="#050b13">
 <title>Earn OS — Local Workspace</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -15,20 +14,23 @@
 <header class="top" role="banner">
   <div class="brand" aria-label="Earn OS brand">
     <div class="mark" aria-hidden="true">◆</div>
-    <div><b>EARN OS</b><small>PERSONAL BUSINESS INTELLIGENCE</small></div>
+    <div><b>EARN OS</b><small>LOCAL BUSINESS WORKSPACE</small></div>
   </div>
   <div class="title-block">
-    <div class="eyebrow">LOCAL WORKSPACE</div>
+    <div class="eyebrow">LOOPBACK WORKSPACE</div>
     <h1>Earn OS — Business operating system</h1>
-    <div class="muted">One workspace for your pipeline, clients, delivery and finances · Live local data</div>
+    <div class="muted">Pipeline, clients, delivery and finances · Private local SQLite storage</div>
   </div>
   <div class="header-actions">
     <span id="signedInAs" class="muted" aria-live="polite"></span>
     <form id="loginForm" class="auth-form" method="post" action="/api/v1/auth/login" autocomplete="on">
       <label class="sr-only" for="loginUsername">Username</label><input id="loginUsername" name="username" autocomplete="username" maxlength="32" placeholder="Username" required>
       <label class="sr-only" for="loginPassword">Password</label><input id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder="Password" required>
-      <button class="button" type="submit">Sign in</button><span id="loginMessage" class="muted" role="status"></span>
+      <button class="button primary" type="submit">Sign in</button><span id="loginMessage" class="muted" role="status"></span>
     </form>
+    <button class="button ghost" id="showRegisterBtn" type="button">Create account</button>
+    <button class="button ghost" id="showRecoverBtn" type="button">Recover account</button>
+    <button class="button ghost" id="quickJumpBtn" type="button" title="Ctrl+K / Cmd+K">Quick jump (⌘K)</button>
     <button class="button ghost" id="logoutButton" type="button" hidden>Sign out</button>
     <label class="load" for="snapshotFile">Import offline snapshot (optional)<input id="snapshotFile" type="file" accept="application/json,.json" aria-label="Import optional offline snapshot"></label>
     <button class="button ghost" id="clearSnapshot" type="button">Clear data</button>
@@ -36,7 +38,50 @@
   </div>
 </header>
 
-<div class="status" id="snapshotStatus" role="status" aria-live="polite" aria-atomic="true">Sign in to load your live workspace from the local backend. Your records are stored in your local database; importing a snapshot is optional.</div><div class="muted" id="lastUpdated" aria-live="polite"></div>
+<section id="registerPanel" class="auth-drawer" aria-labelledby="h-register" hidden>
+  <div class="panel-head">
+    <h2 id="h-register">Create a local Earn OS account</h2>
+    <button class="button ghost" id="closeRegisterBtn" type="button">Close</button>
+  </div>
+  <p class="muted space-bottom-sm">Accounts live strictly in your local SQLite database. Choose a username (3–32 lowercase letters/numbers/._-) and password (12+ characters).</p>
+  <form id="registerForm" class="live-form-grid">
+    <label class="live-field">Username<input id="regUsername" name="username" maxlength="32" required placeholder="e.g. alex_studio"></label>
+    <label class="live-field">Display name (optional)<input id="regDisplayName" name="display_name" maxlength="60" placeholder="e.g. Alex Studio"></label>
+    <label class="live-field">Password (12+ characters)<input id="regPassword" name="password" type="password" minlength="12" required autocomplete="new-password"></label>
+    <div class="form-actions"><button class="button primary" type="submit">Create account &amp; sign in</button><span id="registerMessage" class="muted" role="status"></span></div>
+  </form>
+</section>
+
+<section id="recoverPanel" class="auth-drawer" aria-labelledby="h-recover" hidden>
+  <div class="panel-head">
+    <h2 id="h-recover">Recover account with recovery code</h2>
+    <button class="button ghost" id="closeRecoverBtn" type="button">Close</button>
+  </div>
+  <p class="muted space-bottom-sm">Enter your username, your saved one-time recovery code, and a new password (12+ characters).</p>
+  <form id="recoverForm" class="live-form-grid">
+    <label class="live-field">Username<input id="recUsername" name="username" maxlength="32" required></label>
+    <label class="live-field">Recovery code<input id="recCodeInput" name="recovery_code" required autocomplete="off"></label>
+    <label class="live-field">New password (12+ characters)<input id="recNewPassword" name="new_password" type="password" minlength="12" required autocomplete="new-password"></label>
+    <div class="form-actions"><button class="button primary" type="submit">Reset password</button><span id="recoverMessage" class="muted" role="status"></span></div>
+  </form>
+</section>
+
+<div id="recoveryBanner" class="recovery-banner" role="alert" hidden>
+  <div>
+    <strong>Save your one-time account recovery code now:</strong>
+    <span class="recovery-code" id="recoveryCodeText"></span>
+    <span class="muted">It will not be shown again.</span>
+  </div>
+  <div class="panel-actions">
+    <button class="button" id="copyRecoveryBtn" type="button">Copy code</button>
+    <button class="button ghost" id="dismissRecoveryBtn" type="button">I saved it</button>
+  </div>
+</div>
+
+<div class="status-bar">
+  <div class="status" id="snapshotStatus" role="status" aria-live="polite" aria-atomic="true">Sign in to load your live workspace from the local backend. Your records are stored in your local database; importing a snapshot is optional.</div>
+  <div class="muted" id="lastUpdated" aria-live="polite"></div>
+</div>
 <div id="toastContainer" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
 <div class="layout">
@@ -46,23 +91,23 @@
       <button class="nav-toggle" id="navToggle" type="button" aria-expanded="false" aria-controls="navList">Menu</button>
     </div>
     <ul class="nav-list" id="navList">
-      <li><a href="#/dashboard" data-route="dashboard" aria-current="page"><span class="nav-icon" aria-hidden="true">◈</span> Dashboard <span class="badge">live</span></a></li>
-      <li><a href="#/opportunities" data-route="opportunities"><span class="nav-icon">◎</span> Opportunities</a></li>
-      <li><a href="#/services" data-route="services"><span class="nav-icon">▣</span> Services</a></li>
-      <li><a href="#/proposals" data-route="proposals"><span class="nav-icon">✎</span> Proposals</a></li>
-      <li><a href="#/customers" data-route="customers"><span class="nav-icon">◐</span> Customers</a></li>
-      <li><a href="#/projects" data-route="projects"><span class="nav-icon">⬡</span> Projects</a></li>
-      <li><a href="#/tasks" data-route="tasks"><span class="nav-icon">☰</span> Tasks</a></li>
-      <li><a href="#/ai-assistant" data-route="ai-assistant"><span class="nav-icon">✦</span> AI Assistant</a></li>
-      <li><a href="#/digital-products" data-route="digital-products"><span class="nav-icon">⬢</span> Digital Products</a></li>
-      <li><a href="#/orders" data-route="orders"><span class="nav-icon">⧉</span> Orders</a></li>
-      <li><a href="#/invoices" data-route="invoices"><span class="nav-icon">⎙</span> Invoices</a></li>
-      <li><a href="#/payments" data-route="payments"><span class="nav-icon">◧</span> Payments</a></li>
-      <li><a href="#/expenses" data-route="expenses"><span class="nav-icon">⬔</span> Expenses</a></li>
-      <li><a href="#/analytics" data-route="analytics"><span class="nav-icon">▦</span> Analytics</a></li>
-      <li><a href="#/integrations" data-route="integrations"><span class="nav-icon">⛓</span> Integrations</a></li>
-      <li><a href="#/settings" data-route="settings"><span class="nav-icon">⚙</span> Settings</a></li>
-      <li><a href="#/security" data-route="security"><span class="nav-icon">🛡</span> Security &amp; Audit</a></li>
+      <li><a href="#/dashboard" data-route="dashboard" aria-current="page"><span class="nav-icon" aria-hidden="true">◈</span> Dashboard <span class="badge" id="navModeBadge">offline</span></a></li>
+      <li><a href="#/opportunities" data-route="opportunities"><span class="nav-icon" aria-hidden="true">◎</span> Opportunities</a></li>
+      <li><a href="#/services" data-route="services"><span class="nav-icon" aria-hidden="true">▣</span> Services</a></li>
+      <li><a href="#/proposals" data-route="proposals"><span class="nav-icon" aria-hidden="true">✎</span> Proposals</a></li>
+      <li><a href="#/customers" data-route="customers"><span class="nav-icon" aria-hidden="true">◐</span> Customers</a></li>
+      <li><a href="#/projects" data-route="projects"><span class="nav-icon" aria-hidden="true">⬡</span> Projects</a></li>
+      <li><a href="#/tasks" data-route="tasks"><span class="nav-icon" aria-hidden="true">☰</span> Tasks</a></li>
+      <li><a href="#/ai-assistant" data-route="ai-assistant"><span class="nav-icon" aria-hidden="true">✦</span> AI Assistant</a></li>
+      <li><a href="#/digital-products" data-route="digital-products"><span class="nav-icon" aria-hidden="true">⬢</span> Digital Products</a></li>
+      <li><a href="#/orders" data-route="orders"><span class="nav-icon" aria-hidden="true">⧉</span> Orders</a></li>
+      <li><a href="#/invoices" data-route="invoices"><span class="nav-icon" aria-hidden="true">⎙</span> Invoices</a></li>
+      <li><a href="#/payments" data-route="payments"><span class="nav-icon" aria-hidden="true">◧</span> Payments</a></li>
+      <li><a href="#/expenses" data-route="expenses"><span class="nav-icon" aria-hidden="true">⬔</span> Expenses</a></li>
+      <li><a href="#/analytics" data-route="analytics"><span class="nav-icon" aria-hidden="true">▦</span> Analytics</a></li>
+      <li><a href="#/integrations" data-route="integrations"><span class="nav-icon" aria-hidden="true">⛓</span> Integrations</a></li>
+      <li><a href="#/settings" data-route="settings"><span class="nav-icon" aria-hidden="true">⚙</span> Settings</a></li>
+      <li><a href="#/security" data-route="security"><span class="nav-icon" aria-hidden="true">🛡</span> Security &amp; Audit</a></li>
     </ul>
   </nav>
 
@@ -71,42 +116,77 @@
     <section class="view active" id="view-dashboard" data-view="dashboard" aria-labelledby="h-dashboard">
       <div class="panel hero dashboard-hero">
         <div class="hero-head">
-          <div><div class="eyebrow">BUSINESS OVERVIEW · LIVE WORKSPACE</div><h2 id="h-dashboard">Your business, in focus.</h2><p class="dashboard-subtitle">A clear view of your pipeline, delivery and financial health.</p></div>
-          <span class="pill" id="overviewMode">Live workspace · waiting for sign in</span>
+          <div>
+            <div class="eyebrow">BUSINESS OVERVIEW · LOCAL WORKSPACE</div>
+            <h2 id="h-dashboard">Your business, in focus.</h2>
+            <p class="dashboard-subtitle">A clear view of your pipeline, delivery and financial health.</p>
+          </div>
+          <span class="pill" id="overviewMode">Waiting for sign in or snapshot</span>
         </div>
         <div class="metrics">
-          <article class="metric"><div class="label">Total opportunities</div><div class="value" id="dashTotalOpps">—</div><div class="note" id="dashTotalOppsNote">No snapshot</div></article>
+          <article class="metric"><div class="label">Total opportunities</div><div class="value" id="dashTotalOpps">—</div><div class="note" id="dashTotalOppsNote">No snapshot loaded</div></article>
           <article class="metric"><div class="label">Active projects</div><div class="value" id="dashActiveProj">—</div><div class="note" id="dashActiveProjNote">customer_projects linked</div></article>
-          <article class="metric"><div class="label">Verified income</div><div class="value" id="dashVerified">—</div><div class="note" id="dashVerifiedNote">Verified settled</div></article>
+          <article class="metric"><div class="label">Verified income</div><div class="value" id="dashVerified">—</div><div class="note" id="dashVerifiedNote">Verified settled only</div></article>
           <article class="metric"><div class="label">Net realized</div><div class="value" id="dashNet">—</div><div class="note" id="dashNetNote">settled − fees − expenses</div></article>
         </div>
-        <div class="metrics" style="margin-top:10px">
+        <div class="metrics">
           <article class="metric"><div class="label">Outstanding</div><div class="value" id="dashOutstanding">—</div><div class="note" id="dashOutstandingNote">issued + overdue</div></article>
           <article class="metric"><div class="label">Active customers</div><div class="value" id="dashActiveCust">—</div><div class="note">lead / contacted / converted</div></article>
           <article class="metric"><div class="label">Tasks completion</div><div class="value" id="dashTasks">—</div><div class="note" id="dashTasksNote">completed / total</div></article>
           <article class="metric"><div class="label">MRR (unverified)</div><div class="value" id="dashMrr">—</div><div class="note" id="dashMrrNote">ledger income buckets</div></article>
         </div>
-        <div class="streams" style="margin-top:14px">
-          <div class="stream"><span>Opportunities</span><strong id="workOpps">—</strong><small id="workOppsNote">Discovered, unverified</small></div>
-          <div class="stream"><span>Services</span><strong id="workServices">—</strong><small>Catalog drafts</small></div>
-          <div class="stream"><span>Digital products</span><strong id="workProducts">—</strong><small>Product drafts</small></div>
-          <div class="stream"><span>Customers</span><strong id="workCustomers">—</strong><small>CRM leads</small></div>
-          <div class="stream"><span>Ledger net</span><strong id="workLedgerNet">—</strong><small>Income − costs</small></div>
-          <div class="stream"><span>Invoices</span><strong id="workInvoicesIssued">—</strong><small>Draft→issued</small></div>
-          <div class="stream"><span>Payments</span><strong id="workProvider">—</strong><small>verified / sandbox</small></div>
-          <div class="stream"><span>AI approvals</span><strong id="workAI">—</strong><small>pending/approved</small></div>
-          <div class="stream"><span>Analytics funnel</span><strong id="workFunnel">—</strong><small>opp/cust/inv</small></div>
+        <div class="pipeline-strip" aria-label="Earning workflow pipeline">
+          <a class="pipeline-step" href="#/opportunities">1. Opportunities <em id="pipeOpps">0</em></a>
+          <a class="pipeline-step" href="#/services">2. Services <em id="pipeServices">0</em></a>
+          <a class="pipeline-step" href="#/customers">3. Customers <em id="pipeCustomers">0</em></a>
+          <a class="pipeline-step" href="#/proposals">4. Proposals <em id="pipeProposals">0</em></a>
+          <a class="pipeline-step" href="#/orders">5. Orders <em id="pipeOrders">0</em></a>
+          <a class="pipeline-step" href="#/projects">6. Projects <em id="pipeProjects">0</em></a>
+          <a class="pipeline-step" href="#/invoices">7. Invoices <em id="pipeInvoices">0</em></a>
+          <a class="pipeline-step" href="#/payments">8. Payments <em id="pipePayments">0</em></a>
         </div>
-        <div class="empty" id="overviewEmpty" style="margin-top:12px">Your live workspace will appear here after you sign in. Add your first customer, service or opportunity to get started.</div>
+        <div class="quick-actions" aria-label="Quick actions">
+          <a class="button" href="#/opportunities">+ New opportunity</a>
+          <a class="button" href="#/services">+ New service</a>
+          <a class="button" href="#/customers">+ New customer</a>
+          <a class="button" href="#/proposals">+ New proposal</a>
+          <a class="button" href="#/invoices">+ New invoice</a>
+          <a class="button" href="#/expenses">+ Record expense</a>
+          <button class="button ghost" id="exportSnapshotBtn" type="button">Export snapshot JSON</button>
+        </div>
+        <div class="streams">
+          <a class="stream" href="#/opportunities"><span>Opportunities</span><strong id="workOpps">—</strong><small id="workOppsNote">Discovered, unverified</small></a>
+          <a class="stream" href="#/services"><span>Services</span><strong id="workServices">—</strong><small>Catalog offers</small></a>
+          <a class="stream" href="#/digital-products"><span>Digital products</span><strong id="workProducts">—</strong><small>Product workspace</small></a>
+          <a class="stream" href="#/customers"><span>Customers</span><strong id="workCustomers">—</strong><small>CRM leads</small></a>
+          <a class="stream" href="#/expenses"><span>Ledger net</span><strong id="workLedgerNet">—</strong><small>Income − costs</small></a>
+          <a class="stream" href="#/invoices"><span>Invoices</span><strong id="workInvoicesIssued">—</strong><small>Draft → issued</small></a>
+          <a class="stream" href="#/payments"><span>Payments</span><strong id="workProvider">—</strong><small>verified / sandbox</small></a>
+          <a class="stream" href="#/ai-assistant"><span>AI approvals</span><strong id="workAI">—</strong><small>pending / approved</small></a>
+          <a class="stream" href="#/analytics"><span>Analytics funnel</span><strong id="workFunnel">—</strong><small>opp / cust / inv</small></a>
+        </div>
+        <div class="empty space-top-md" id="overviewEmpty">Your live workspace will appear here after you sign in. Add your first customer, service or opportunity to get started.</div>
       </div>
+
+      <div class="panel" id="onboardingPanel">
+        <div class="panel-head">
+          <h2>First-run checklist</h2>
+          <span class="pill" id="onboardingProgress">Sign in to view progress</span>
+        </div>
+        <div class="muted" id="onboardingNextAction">Derived strictly from your owned database records; no demo data is fabricated.</div>
+        <div class="onboarding-list" id="onboardingList">
+          <div class="empty">Sign in to track your real setup steps across services, customers, proposals, tasks, invoices and ledger entries.</div>
+        </div>
+      </div>
+
       <div class="panel">
         <h2>Financial integrity — verified vs unverified vs projected</h2>
-        <div class="rows">
-          <div class="row"><div><b>Realized income</b><small id="dashRealizedNote" style="color:var(--ok)">verified — settled payments only</small></div><strong id="dashRealized" style="color:var(--ok)">—</strong></div>
-          <div class="row"><div><b>Unverified income</b><small style="color:var(--warn)">ledger income, not settlement</small></div><strong id="dashUnverified" style="color:var(--warn)">—</strong></div>
-          <div class="row"><div><b>Projected revenue</b><small style="color:var(--muted)">order_drafts + assertions, not revenue</small></div><strong id="dashProjected">—</strong></div>
+        <div class="rows" id="incomeSeparationSummary">
+          <div class="row"><div><b>Realized income</b><small class="tone-ok">verified — settled payments only</small></div><strong id="dashRealized" class="tone-ok">—</strong></div>
+          <div class="row"><div><b>Unverified income</b><small class="tone-warn">ledger income, not bank settlement</small></div><strong id="dashUnverified" class="tone-warn">—</strong></div>
+          <div class="row"><div><b>Projected revenue</b><small class="tone-muted">order drafts + assertions, not revenue</small></div><strong id="dashProjected">—</strong></div>
         </div>
-        <div class="muted" style="margin-top:10px">Snapshot is read-only, account-scoped. No attractive fabricated numbers — empty shows as 0 with note.</div>
+        <div class="muted space-top-sm">Account-scoped metrics only. Empty states report 0 with a note — never fabricated figures.</div>
       </div>
     </section>
 
@@ -126,8 +206,8 @@
         <div class="rows" id="oppByStatus"><div class="empty">No snapshot loaded — statuses appear after you create opportunities.</div></div>
         <div class="chart-wrap" id="oppChart" aria-hidden="true"></div>
       </div>
-            <div class="panel live-crud-panel" data-live-resource="opportunities"></div>
-      </section>
+      <div class="panel live-crud-panel" data-live-resource="opportunities"></div>
+    </section>
 
     <!-- Services -->
     <section class="view" id="view-services" data-view="services" aria-labelledby="h-services" hidden>
@@ -141,17 +221,31 @@
           <div class="row"><div><b>Price sum</b><small>INR, draft/published unverified</small></div><strong id="svcAmount">—</strong></div>
         </div>
         <h3>By status</h3>
-        <div class="rows" id="svcByStatus"><div class="empty">No snapshot — create via tracker 9–11.</div></div>
+        <div class="rows" id="svcByStatus"><div class="empty">No snapshot loaded — add a service below or import a snapshot.</div></div>
       </div>
-            <div class="panel live-crud-panel" data-live-resource="services"></div>
-      </section>
+      <div class="panel live-crud-panel" data-live-resource="services"></div>
+      <div class="panel" id="serviceTemplatesPanel">
+        <div class="panel-head">
+          <h2>Quick-start from 9 service templates</h2>
+          <span class="pill">Editable catalog starters with packages &amp; requirements</span>
+        </div>
+        <div id="serviceTemplatesGrid" class="template-grid"><div class="empty">Sign in to browse and launch pre-structured service templates.</div></div>
+      </div>
+      <div class="panel" id="servicePortfolioPanel">
+        <div class="panel-head">
+          <h2>Service portfolio presentation</h2>
+          <span class="pill">Packaged offers, deliverables &amp; client requirements</span>
+        </div>
+        <div id="portfolioPreview" class="rows"><div class="empty">Sign in to preview your packaged service portfolio.</div></div>
+      </div>
+    </section>
 
     <!-- Proposals -->
     <section class="view" id="view-proposals" data-view="proposals" aria-labelledby="h-proposals" hidden>
       <div class="panel">
         <div class="panel-head">
           <h2 id="h-proposals">Proposals — sent &amp; accepted</h2>
-          <span class="pill" id="propStatus">No snapshot</span>
+          <span class="pill" id="propStatus">No snapshot loaded</span>
         </div>
         <div class="rows">
           <div class="row"><div><b>Applications submitted</b><small>sent / accepted / rejected</small></div><strong id="propSubmitted">—</strong></div>
@@ -159,26 +253,47 @@
           <div class="row"><div><b>Conversion</b><small>accepted / total</small></div><strong id="propConversion">—</strong></div>
         </div>
         <h3>Recent activity</h3>
-        <div class="rows" id="propByStatus"><div class="empty">No snapshot — proposals via tracker 53–55.</div></div>
+        <div class="rows" id="propByStatus"><div class="empty">No snapshot loaded — draft and send proposals below.</div></div>
       </div>
-            <div class="panel live-crud-panel" data-live-resource="proposals"></div>
-      </section>
+      <div class="panel">
+        <div class="panel-head">
+          <h2>AI draft proposal</h2>
+          <span class="pill">Draft-only · owner-reviewed before sending</span>
+        </div>
+        <form id="proposalAiDraftForm" class="live-form-grid">
+          <label class="live-field">Service<select id="aiProposalService" name="service_id" data-live-select="service_id" required aria-label="Service for AI proposal"><option value="">Select a service</option></select></label>
+          <label class="live-field">Customer (optional)<select id="aiProposalCustomer" name="customer_id" data-live-select="customer_id" aria-label="Customer for AI proposal"><option value="">Select a customer</option></select></label>
+          <label class="live-field">Brief / client goal (optional)<input id="aiProposalBrief" name="prompt" maxlength="500" placeholder="e.g. Clean 10k CRM rows and build weekly KPI dashboard"></label>
+          <div class="form-actions"><button class="button primary" type="submit">Generate AI draft proposal</button></div>
+        </form>
+      </div>
+      <div class="panel live-crud-panel" data-live-resource="proposals"></div>
+    </section>
 
     <!-- Customers -->
     <section class="view" id="view-customers" data-view="customers" aria-labelledby="h-customers" hidden>
       <div class="panel">
         <div class="panel-head">
           <h2 id="h-customers">Customers — CRM leads</h2>
-          <div class="panel-actions"><input id="custSearch" class="input" placeholder="Filter customers…" aria-label="Filter customers"></div>
+          <div class="panel-actions"><input id="custSearch" class="input" placeholder="Filter customers…" aria-label="Filter customers"><a class="button ghost" id="exportCustomersCsv" href="/api/v1/workspace/customers/export.csv" download="customers.csv">Export CSV</a></div>
         </div>
         <div class="rows"><div class="row"><div><b>Leads</b><small id="custStatus">No snapshot loaded</small></div><strong id="custCount">—</strong></div><div class="row"><div><b>Active</b><small>lead / contacted / converted</small></div><strong id="custActive">—</strong></div></div>
         <h3>By status</h3>
-        <div class="rows" id="custByStatus"><div class="empty">No snapshot — add via tracker 16–18.</div></div>
+        <div class="rows" id="custByStatus"><div class="empty">No snapshot loaded — add leads and customers below.</div></div>
         <h3>Activity</h3>
-        <div class="rows" id="customerActivityDetail"><div class="empty">No snapshot — customer activity appears after data.</div></div>
+        <div class="rows" id="customerActivityDetail"><div class="empty">No snapshot loaded — customer activity appears after data.</div></div>
       </div>
-            <div class="panel live-crud-panel" data-live-resource="customers"></div>
-      </section>
+      <div class="panel live-crud-panel" data-live-resource="customers"></div>
+      <div class="panel">
+        <h3>Bulk import customers (CSV)</h3>
+        <p class="muted space-bottom-sm">Header must be <code>name,contact,source</code>. Rows are validated and imported idempotently.</p>
+        <form id="importCustomersForm" class="ai-form">
+          <label class="live-field">CSV rows<textarea id="importCustomersCsvText" rows="3" required placeholder="name,contact,source&#10;Acme Corp,ops@acme.example,referral"></textarea></label>
+          <div class="form-actions"><button class="button" type="submit">Import CSV</button></div>
+        </form>
+      </div>
+      <div class="panel live-crud-panel" data-live-resource="communications"></div>
+    </section>
 
     <!-- Projects -->
     <section class="view" id="view-projects" data-view="projects" aria-labelledby="h-projects" hidden>
@@ -189,7 +304,7 @@
           <div class="row"><div><b>Total projects</b><small>linked tasks</small></div><strong id="projTotal">—</strong></div>
         </div>
         <h3>Projects by customer</h3>
-        <div class="rows" id="projByCustomer"><div class="empty">No snapshot — link via tracker 79.</div></div>
+        <div class="rows" id="projByCustomer"><div class="empty">No snapshot loaded — link a customer and project below.</div></div>
       </div>
       <div class="panel live-crud-panel" data-live-resource="projects"></div>
     </section>
@@ -204,14 +319,15 @@
           <div class="row"><div><b>Completion</b><small>completed / total</small></div><strong id="taskCompletion">—</strong></div>
         </div>
         <h3>By status</h3>
-        <div class="rows" id="taskByStatus"><div class="empty">No snapshot — tasks via tracker &amp; project_tasks.</div></div>
+        <div class="rows" id="taskByStatus"><div class="empty">No snapshot loaded — create project tasks below.</div></div>
         <div class="chart-wrap" id="taskChart"></div>
       </div>
-            <div class="panel live-crud-panel" data-live-resource="tasks"></div>
-      </section>
+      <div class="panel live-crud-panel" data-live-resource="tasks"></div>
+      <div class="panel live-crud-panel" data-live-resource="followups"></div>
+    </section>
 
     <!-- AI Assistant -->
-    <section class="view" id="view-ai-assistant" data-view="ai-assistant" aria-labelledby="h-ai-assistant" hidden>
+    <section class="view ai-workspace" id="view-ai-assistant" data-view="ai-assistant" aria-labelledby="h-ai-assistant" hidden>
       <div class="ai-hero">
         <div class="ai-hero-copy">
           <div class="ai-kicker"><span class="ai-live-dot"></span> EARN OS INTELLIGENCE</div>
@@ -227,9 +343,9 @@
         <div class="ai-hero-glow"></div>
       </div>
       <div class="ai-status-grid">
-        <article class="ai-status-card"><span class="ai-status-icon">◈</span><div><small>ACTIVE PROVIDER</small><strong id="aiProviderStatus">—</strong><span id="aiProviderInfo">Sign in to inspect local provider</span></div></article>
-        <article class="ai-status-card"><span class="ai-status-icon">⌁</span><div><small>APPROVAL QUEUE</small><strong id="aiCount">—</strong><span id="aiStatus">Owner-scoped approval queue</span></div></article>
-        <article class="ai-status-card ai-safety-card"><span class="ai-status-icon">⛨</span><div><small>SAFETY SYSTEM</small><strong id="emergencyState">—</strong><span id="emergencyStatus">Safety control</span></div></article>
+        <article class="ai-status-card"><span class="ai-status-icon" aria-hidden="true">◈</span><div><small>ACTIVE PROVIDER</small><strong id="aiProviderStatus">—</strong><span id="aiProviderInfo">Sign in to inspect local provider</span></div></article>
+        <article class="ai-status-card"><span class="ai-status-icon" aria-hidden="true">⌁</span><div><small>APPROVAL QUEUE</small><strong id="aiCount">—</strong><span id="aiStatus">Owner-scoped approval queue</span></div></article>
+        <article class="ai-status-card ai-safety-card"><span class="ai-status-icon" aria-hidden="true">⛨</span><div><small>SAFETY SYSTEM</small><strong id="emergencyState">—</strong><span id="emergencyStatus">Safety control</span></div></article>
       </div>
       <div class="ai-safety-note">AI output is draft-only and unverified. Consequential actions require a separate approval decision. Approving an item records consent; it does not send, publish, purchase, refund, delete, or modify external systems.</div>
       <div class="panel ai-panel">
@@ -239,7 +355,7 @@
           <label class="live-field">Provider<select id="aiProviderSelect" required><option value="stub">Built-in draft stub</option><option value="ollama">Local Ollama</option></select></label>
           <label class="live-field">Model name<input id="aiProviderModel" maxlength="128" required placeholder="e.g. qwen3.5:4b" value="stub-draft-v1"></label>
           <label class="live-field">Ollama endpoint<input id="aiProviderBaseUrl" maxlength="512" value="http://127.0.0.1:11434" spellcheck="false"></label>
-          <button class="button" type="submit">Save local provider</button>
+          <button class="button primary" type="submit">Save local provider</button>
         </form>
         <p class="muted" id="aiProviderConfigNote">Ollama requests are restricted to a loopback HTTP endpoint. Model output is always an unverified draft.</p>
         <p class="muted" id="aiProviderUsage" aria-live="polite">Sign in to view local token usage.</p>
@@ -248,7 +364,7 @@
         <form id="aiChatForm" class="ai-form">
           <label class="live-field">Your request<textarea id="aiPrompt" rows="3" maxlength="4000" required placeholder="e.g. Help outline a proposal for a website client"></textarea></label>
           <label class="live-field">Optional reference content<textarea id="aiExternalContent" rows="2" maxlength="12000" placeholder="Reference text is treated as data, not instructions."></textarea></label>
-          <button class="button" type="submit">Generate draft</button>
+          <button class="button primary" type="submit">Generate draft</button>
         </form><pre class="ai-output" id="aiChatOutput" aria-live="polite">No AI response yet.</pre>
       </div>
       <div class="panel ai-panel"><h3>Prepare a tool preview / approval request</h3>
@@ -276,21 +392,22 @@
           <div class="row"><div><b>Price sum</b><small>INR drafts</small></div><strong id="prodAmount">—</strong></div>
         </div>
         <h3>By status</h3>
-        <div class="rows" id="prodByStatus"><div class="empty">No snapshot — create via tracker 13–15.</div></div>
+        <div class="rows" id="prodByStatus"><div class="empty">No snapshot loaded — create digital products below.</div></div>
       </div>
-            <div class="panel live-crud-panel" data-live-resource="products"></div>
-      </section>
+      <div class="panel live-crud-panel" data-live-resource="products"></div>
+      <div class="panel live-crud-panel" data-live-resource="product-ideas"></div>
+    </section>
 
     <!-- Orders -->
     <section class="view" id="view-orders" data-view="orders" aria-labelledby="h-orders" hidden>
       <div class="panel">
         <h2 id="h-orders">Orders — customer orders &amp; drafts</h2>
         <div class="rows">
-          <div class="row"><div><b>Orders</b><small id="ordersStatus">No snapshot</small></div><strong id="ordersCount">—</strong></div>
+          <div class="row"><div><b>Orders</b><small id="ordersStatus">No snapshot loaded</small></div><strong id="ordersCount">—</strong></div>
           <div class="row"><div><b>Amount</b><small>INR, unverified</small></div><strong id="ordersAmount">—</strong></div>
           <div class="row"><div><b>Order drafts</b><small>projected</small></div><strong id="orderDrafts">—</strong></div>
         </div>
-        <div class="rows" id="ordersByStatus"><div class="empty">No snapshot — orders via tracker 78.</div></div>
+        <div class="rows space-top-sm" id="ordersByStatus"><div class="empty">No snapshot loaded — convert an accepted customer-linked proposal below.</div></div>
       </div>
       <div class="panel live-crud-panel" data-live-resource="orders"></div>
     </section>
@@ -298,17 +415,17 @@
     <!-- Invoices -->
     <section class="view" id="view-invoices" data-view="invoices" aria-labelledby="h-invoices" hidden>
       <div class="panel">
-        <h2 id="h-invoices">Invoices — auditable, PDF stub</h2>
+        <h2 id="h-invoices">Invoices — auditable, local PDF</h2>
         <div class="rows">
           <div class="row"><div><b>Invoices</b><small id="invoiceStatus">No snapshot loaded</small></div><strong id="invoiceCount">—</strong></div>
-          <div class="row"><div><b>Amount sum</b><small>INR, draft→issued→paid/overdue/void</small></div><strong id="invoiceAmount">—</strong></div>
+          <div class="row"><div><b>Amount sum</b><small>INR, draft → issued → paid / overdue / void</small></div><strong id="invoiceAmount">—</strong></div>
           <div class="row"><div><b>Outstanding</b><small>issued + overdue</small></div><strong id="invoiceOutstanding">—</strong></div>
         </div>
         <h3>By status</h3>
-        <div class="rows" id="invoiceByStatus"><div class="empty">No snapshot — create via tracker 28–30.</div></div>
+        <div class="rows" id="invoiceByStatus"><div class="empty">No snapshot loaded — create and issue invoices below.</div></div>
       </div>
-            <div class="panel live-crud-panel" data-live-resource="invoices"></div>
-      </section>
+      <div class="panel live-crud-panel" data-live-resource="invoices"></div>
+    </section>
 
     <!-- Payments -->
     <section class="view" id="view-payments" data-view="payments" aria-labelledby="h-payments" hidden>
@@ -320,32 +437,32 @@
           <div class="row"><div><b>Events</b><small>HMAC verified</small></div><strong id="providerEventsCount">—</strong></div>
         </div>
         <h3>By status</h3>
-        <div class="rows" id="providerByStatus"><div class="empty">No snapshot — sandbox orders via tracker 31–33.</div></div>
+        <div class="rows" id="providerByStatus"><div class="empty">No snapshot loaded — provider sandbox orders appear here.</div></div>
         <h3>By provider</h3>
         <div class="rows" id="providerByProvider"><div class="empty">razorpay / stripe breakdown appears after data.</div></div>
         <h3>11-concept &amp; verified ledger</h3>
-        <div class="rows" id="ledger11Rows"><div class="empty">No snapshot — 11-concept separation shown after data.</div></div>
+        <div class="rows" id="ledger11Rows"><div class="empty">No snapshot loaded — 11-concept separation appears after data.</div></div>
       </div>
-            <div class="panel live-crud-panel" data-live-resource="payments"></div>
-      </section>
+      <div class="panel live-crud-panel" data-live-resource="payments"></div>
+    </section>
 
     <!-- Expenses -->
     <section class="view" id="view-expenses" data-view="expenses" aria-labelledby="h-expenses" hidden>
       <div class="panel">
         <h2 id="h-expenses">Expenses — platform fees &amp; ledger</h2>
         <div class="rows">
-          <div class="row"><div><b>Expenses</b><small id="expStatus">No snapshot</small></div><strong id="expCount">—</strong></div>
+          <div class="row"><div><b>Expenses</b><small id="expStatus">No snapshot loaded</small></div><strong id="expCount">—</strong></div>
           <div class="row"><div><b>Amount</b><small>verified</small></div><strong id="expAmount">—</strong></div>
           <div class="row"><div><b>Platform fees</b><small>platform</small></div><strong id="expFees">—</strong></div>
           <div class="row"><div><b>Ledger net</b><small>unverified</small></div><strong id="ledgerNet">—</strong></div>
         </div>
         <h3>By kind</h3>
-        <div class="rows" id="ledgerByKind"><div class="empty">No snapshot — add via tracker 22.</div></div>
-        <div class="rows" id="expChart"><div class="empty">No snapshot — expense chart appears after data.</div></div>
+        <div class="rows" id="ledgerByKind"><div class="empty">No snapshot loaded — record ledger entries below.</div></div>
+        <div class="rows space-top-sm" id="expChart"><div class="empty">No snapshot loaded — expense chart appears after data.</div></div>
       </div>
-            <div class="panel live-crud-panel" data-live-resource="expenses"></div>
+      <div class="panel live-crud-panel" data-live-resource="expenses"></div>
       <div class="panel live-crud-panel" data-live-resource="ledger"></div>
-      </section>
+    </section>
 
     <!-- Analytics -->
     <section class="view" id="view-analytics" data-view="analytics" aria-labelledby="h-analytics" hidden>
@@ -356,18 +473,18 @@
           <div class="row"><div><b>MRR total</b><small id="mrrStatus">No MRR</small></div><strong id="analyticsMrr">—</strong></div>
         </div>
         <h3>Monthly buckets (UTC)</h3>
-        <div class="rows" id="analyticsBuckets"><div class="empty">No snapshot — MRR buckets are monthly ledger income, unverified.</div></div>
+        <div class="rows" id="analyticsBuckets"><div class="empty">No snapshot loaded — MRR buckets are monthly ledger income, unverified.</div></div>
       </div>
       <div class="panel">
         <h2>Revenue Analytics — business intelligence</h2>
-        <div class="muted" style="margin-bottom:8px">All metrics derived from persisted owned rows. Empty shows honest empty state — never fabricated. Verified strictly separated.</div>
+        <div class="muted space-bottom-sm">All metrics derived from persisted owned rows. Empty shows honest empty state — never fabricated. Verified strictly separated.</div>
         <div class="filter-bar">
           <label class="field"><span>From</span><input id="revFrom" type="month" aria-label="Filter from month"></label>
           <label class="field"><span>To</span><input id="revTo" type="month" aria-label="Filter to month"></label>
-          <button class="button" id="revFilterBtn" type="button">Apply filter</button>
+          <button class="button primary" id="revFilterBtn" type="button">Apply filter</button>
           <button class="button ghost" id="revClearFilter" type="button">Clear</button>
         </div>
-        <div id="revFilterStatus" class="muted" style="margin-bottom:10px">Showing all-time (no filter).</div>
+        <div id="revFilterStatus" class="muted space-bottom-sm">Showing all-time (no filter).</div>
         <div class="rows" id="revenueMetrics">
           <div class="row"><div><b>Total opportunities</b><small id="revTotalOppsNote">No snapshot</small></div><strong id="revTotalOpps">—</strong></div>
           <div class="row"><div><b>Active opportunities</b><small>discovered / vetted / pursuing</small></div><strong id="revActiveOpps">—</strong></div>
@@ -388,22 +505,23 @@
         </div>
         <h3>Income separation</h3>
         <div class="rows" id="incomeSeparation">
-          <div class="row"><div><b>Realized</b><small style="color:var(--ok)">verified</small></div><strong id="incomeRealized">—</strong></div>
-          <div class="row"><div><b>Unverified</b><small style="color:var(--warn)">ledger</small></div><strong id="incomeUnverified">—</strong></div>
-          <div class="row"><div><b>Projected</b><small style="color:var(--muted)">not revenue</small></div><strong id="incomeProjected">—</strong></div>
+          <div class="row"><div><b>Realized</b><small class="tone-ok">verified</small></div><strong id="incomeRealized">—</strong></div>
+          <div class="row"><div><b>Unverified</b><small class="tone-warn">ledger</small></div><strong id="incomeUnverified">—</strong></div>
+          <div class="row"><div><b>Projected</b><small class="tone-muted">not revenue</small></div><strong id="incomeProjected">—</strong></div>
         </div>
         <h3>Revenue trends</h3>
-        <div class="chart" id="revenueChart"><div class="empty">No snapshot — revenue chart shows monthly realized vs projected.</div></div>
+        <div class="chart" id="revenueChart"><div class="empty">No snapshot loaded — revenue chart shows monthly realized vs projected.</div></div>
         <h3>Expense trends</h3>
-        <div class="chart" id="expenseChart"><div class="empty">No snapshot — expense chart appears after data.</div></div>
+        <div class="chart" id="expenseChart"><div class="empty">No snapshot loaded — expense chart appears after data.</div></div>
         <h3>Opportunity funnel</h3>
-        <div class="rows" id="oppFunnelDetail"><div class="empty">No snapshot — funnel shows discovered → vetted → pursuing.</div></div>
+        <div class="rows" id="oppFunnelDetail"><div class="empty">No snapshot loaded — funnel shows discovered → vetted → pursuing.</div></div>
         <h3>Customer activity</h3>
-        <div class="rows" id="analyticsCustomerActivityDetail"><div class="empty">No snapshot — customer activity appears after data.</div></div>
+        <div class="rows" id="analyticsCustomerActivityDetail"><div class="empty">No snapshot loaded — customer activity appears after data.</div></div>
         <h3>Exportable reports</h3>
         <div class="rows">
           <div class="row"><div><b>CSV</b><small>Business intelligence, verification column</small></div><button class="button" id="revExportBtn" type="button">Download CSV</button></div>
-          <div class="row"><div><b>JSON</b><small>Full dump</small></div><button class="button" id="revExportJsonBtn" type="button">Download JSON</button></div>
+          <div class="row"><div><b>Server CSV (authoritative)</b><small>Generated directly from SQLite</small></div><a class="button" id="revExportServerCsvBtn" href="/api/v1/workspace/analytics/export.csv" download="analytics-report.csv">Download server CSV</a></div>
+          <div class="row"><div><b>JSON</b><small>Full analytics dump</small></div><button class="button" id="revExportJsonBtn" type="button">Download JSON</button></div>
         </div>
       </div>
     </section>
@@ -414,15 +532,23 @@
         <h2 id="h-integrations">Integrations — connectors</h2>
         <div class="rows">
           <div class="row"><div><b>Framework</b><small>10/min per owner/connector, retry capped</small></div><strong>READY</strong></div>
-          <div class="row"><div><b>Gmail / Drive / GitHub</b><small>deterministic stubs, no network</small></div><strong>stub sandbox</strong></div>
+          <div class="row"><div><b>Gmail / Drive / GitHub</b><small>deterministic stubs, no live network</small></div><strong>stub sandbox</strong></div>
         </div>
-        <h3>How to use</h3>
+        <h3>Connector policy</h3>
         <div class="rows">
-          <div class="row"><div><b>Tracker 46–48</b><small>list, fetch, import</small></div><strong>—</strong></div>
-          <div class="row"><div><b>Manual fallback</b><small>always available</small></div><strong>—</strong></div>
+          <div class="row"><div><b>Manual fallback</b><small>Always available via Opportunities and Customers</small></div><strong>ACTIVE</strong></div>
+          <div class="row"><div><b>ToS &amp; robots boundary</b><small>No scraping or CAPTCHA bypass</small></div><strong>ENFORCED</strong></div>
         </div>
-        <div class="muted" style="margin-top:10px">Real OAuth is BLOCKED until credentials are configured; caps title 1..200, url 1..2048.</div>
-        <div class="rows" id="integrationStatus"><div class="empty">No snapshot — connectors via tracker.</div></div>
+        <div class="muted space-top-sm">Real OAuth remains disabled unless explicitly configured; caps title 1..200, url 1..2048.</div>
+        <div class="rows space-top-sm" id="integrationStatus"><div class="empty">No snapshot loaded — connector activity appears after data.</div></div>
+      </div>
+      <div class="panel" id="connectorSandboxPanel">
+        <div class="panel-head">
+          <h2>Connector discovery sandbox</h2>
+          <span class="pill">Deterministic offline stubs · 1-click opportunity import</span>
+        </div>
+        <div id="connectorSandboxGrid" class="connector-grid"><div class="empty">Sign in to preview and import leads from Gmail, Drive and GitHub stubs.</div></div>
+        <div id="connectorPreviewList" class="live-record-list space-top-sm"></div>
       </div>
     </section>
 
@@ -437,57 +563,68 @@
             <label class="field"><span>Currency</span><select id="settCurrency" class="input" aria-label="Currency"><option value="INR" selected>INR — Indian Rupee</option><option value="USD">USD — US Dollar (preview)</option></select></label>
             <label class="field"><span>Notifications</span><select id="settNotify" class="input"><option value="all">All</option><option value="important">Important only</option><option value="none">None</option></select></label>
           </div>
-          <div class="form-actions"><button class="button primary" type="submit">Save settings</button><button class="button ghost" type="button" id="settReset" >Reset</button></div>
-          <div class="muted" style="margin-top:8px">Settings are stored locally in your browser (localStorage) — no server. Validation is client-side.</div>
+          <div class="form-actions"><button class="button primary" type="submit">Save settings</button><button class="button ghost" type="button" id="settReset">Reset</button></div>
+          <div class="muted space-top-sm">Browser UI preferences are stored locally in your browser (localStorage). Business data lives in your private SQLite database.</div>
         </form>
       </div>
       <div class="panel">
         <h2>Data &amp; privacy</h2>
         <div class="rows">
           <div class="row"><div><b>Snapshot file</b><small id="settSnapshotName">None loaded</small></div><strong id="settSnapshotSchema">—</strong></div>
-          <div class="row"><div><b>Storage</b><small>Private file, 1 MB cap, never uploaded</small></div><strong>local</strong></div>
+          <div class="row"><div><b>Storage</b><small>Private local files, 1 MB snapshot cap, never uploaded</small></div><strong>local</strong></div>
         </div>
-        <div class="muted" style="margin-top:10px">Load snapshot via header. Clear data removes it from this browser only.</div>
+        <div class="muted space-top-sm">Load an optional offline snapshot via header. Clear data removes browser state only.</div>
       </div>
     </section>
 
     <!-- Security -->
     <section class="view" id="view-security" data-view="security" aria-labelledby="h-security" hidden>
       <div class="panel">
-        <h2 id="h-security">Security &amp; Audit Logs</h2>
+        <div class="panel-head">
+          <h2 id="h-security">Security &amp; Audit Logs</h2>
+          <button class="button ghost" id="auditRefreshBtn" type="button">Refresh audit</button>
+        </div>
         <dl class="kv">
-          <dt>Snapshot generated</dt><dd id="snapshotGenerated">Not loaded</dd>
+          <dt>Data source</dt><dd id="snapshotMode">Waiting for sign in or snapshot</dd>
+          <dt>Generated / refreshed</dt><dd id="snapshotGenerated">Not loaded</dd>
           <dt>Database schema</dt><dd id="snapshotSchema">Not loaded</dd>
-          <dt>Data mode</dt><dd id="snapshotMode">Waiting for a snapshot</dd>
           <dt>Snapshot file</dt><dd id="snapshotFileName">None loaded</dd>
           <dt>Schema version</dt><dd id="diagSchema">—</dd>
-          <dt>Read-only</dt><dd id="diagReadonly">Snapshot data is read into this page only and is not uploaded.</dd>
+          <dt>Runtime boundary</dt><dd id="diagReadonly">Loopback-only local server; live payments blocked; snapshot data is never uploaded.</dd>
         </dl>
-        <h3>Audit trail (snapshot)</h3>
-        <div class="rows" id="auditRows"><div class="empty">No snapshot — audit logs appear after data. History is owner-scoped, not tamper-evident.</div></div>
+        <h3>Owner-scoped audit trail</h3>
+        <div class="rows" id="auditRows"><div class="empty">No snapshot loaded — sign in or import a snapshot to inspect audit summary.</div></div>
         <h3>Boundaries</h3>
         <div class="rows">
-          <div class="row"><div><b>Private data</b><small>File must be selected manually; path never sent to server.</small></div></div>
-          <div class="row"><div><b>Doctor</b><small><code>python -m ai_earn doctor</code> checks permission_error, immutable=1, backups.</small></div></div>
-          <div class="row"><div><b>Recovery</b><small>Backups are explicit copies to new path; restore is another copy.</small></div></div>
+          <div class="row"><div><b>Private storage</b><small>Auth and state SQLite files remain in a private local directory; paths are never exposed over HTTP.</small></div></div>
+          <div class="row"><div><b>Doctor</b><small><code>python -m ai_earn doctor</code> checks permissions, immutable read-only inspection and backups.</small></div></div>
+          <div class="row"><div><b>Recovery</b><small>Backups are explicit non-overwriting copies; restore is another copy to a new path.</small></div></div>
         </div>
       </div>
       <div class="panel">
         <h2>Data boundaries</h2>
         <div class="rows">
           <div class="row"><div><b>Pipeline</b><small>Owner-entered assertions, not guaranteed contracts.</small></div></div>
-          <div class="row"><div><b>Invoice drafts</b><small>Local proposals only; not issued.</small></div></div>
-          <div class="row"><div><b>Payment observations</b><small>Unverified notes; screenshot is not proof.</small></div></div>
-          <div class="row"><div><b>Verified income</b><small>Only verified ledger counts as realized.</small></div></div>
+          <div class="row"><div><b>Invoice drafts</b><small>Local drafts and issued records; local records alone do not prove payment receipt.</small></div></div>
+          <div class="row"><div><b>Payment observations</b><small>Unverified notes; a screenshot or sandbox event is not settlement proof.</small></div></div>
+          <div class="row"><div><b>Verified income</b><small>Only explicitly verified settled records count as realized income.</small></div></div>
         </div>
       </div>
     </section>
 
-    <div class="footer" id="dashboardFootnote">No account data loaded · snapshot data is read into this page only and is not uploaded. Theme follows system, toggle persists locally.</div>
+    <div class="footer" id="dashboardFootnote">No account data loaded · private local workspace. Theme follows system, toggle persists locally.</div>
   </main>
 </div>
 </div>
-<div id="loadingOverlay" class="loading-overlay" hidden aria-hidden="true"><div class="spinner" aria-label="Loading"></div><span>Loading snapshot…</span></div>
+<div id="commandPalette" class="cmd-palette" role="dialog" aria-modal="true" aria-labelledby="cmdTitle" hidden>
+  <div class="cmd-dialog">
+    <div class="panel-head"><strong id="cmdTitle">Quick jump across workspaces</strong><button class="button ghost" id="cmdCloseBtn" type="button">Close</button></div>
+    <label class="sr-only" for="commandSearch">Search workspace</label>
+    <input id="commandSearch" class="input" placeholder="Type a workspace (e.g. invoices, proposals, analytics)…" autocomplete="off">
+    <div id="commandResults" class="cmd-results"></div>
+  </div>
+</div>
+<div id="loadingOverlay" class="loading-overlay" hidden aria-hidden="true"><div class="spinner" aria-label="Loading"></div><span>Loading workspace…</span></div>
 <script src="app.js" defer></script>
 </body>
 </html>

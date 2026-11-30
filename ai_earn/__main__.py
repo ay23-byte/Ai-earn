@@ -12,12 +12,34 @@ from .status import current_status
 
 
 def main(args: Sequence[str], environ: Mapping[str, str], out: TextIO, err: TextIO) -> int:
-    if list(args) == ["serve"]:
+    if list(args) in (["serve"], ["serve", "--init"]):
         from .local_server import run as server_run
         try:
-            server_run(environ)
+            serve_env = dict(environ)
+            if list(args) == ["serve", "--init"]:
+                from pathlib import Path
+                from .auth_storage import AuthStorage, StorageError
+                from .state_storage import StateStorageError
+                from .tracker.helpers import _initialize_state
+
+                data_dir = Path.home() / ".ai_earn"
+                if not data_dir.exists():
+                    if os.name == "nt":
+                        from .windows_security import create_private_directory
+                        create_private_directory(data_dir)
+                    else:
+                        data_dir.mkdir(mode=0o700, parents=True)
+                auth_path = Path(serve_env.get("AI_EARN_AUTH_DB") or str(data_dir / "auth.sqlite3"))
+                state_path = Path(serve_env.get("AI_EARN_STATE_DB") or str(data_dir / "state.sqlite3"))
+                serve_env["AI_EARN_AUTH_DB"] = str(auth_path)
+                serve_env["AI_EARN_STATE_DB"] = str(state_path)
+                if not auth_path.exists():
+                    AuthStorage(auth_path, create=True)
+                if not state_path.exists():
+                    _initialize_state(state_path)
+            server_run(serve_env)
             return 0
-        except (ConfigurationError, OSError, ValueError) as exc:
+        except (ConfigurationError, OSError, ValueError, StorageError, StateStorageError) as exc:
             err.write(str(exc) + "\n")
             return 2
         except KeyboardInterrupt:

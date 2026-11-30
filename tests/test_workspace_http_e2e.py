@@ -63,7 +63,7 @@ class WorkspaceHTTPClient:
             decoded = json.loads(raw) if raw and content_type.startswith("application/json") else raw
             if method == "GET" and path == "/api/v1/csrf":
                 self.csrf = self._cookie(response_headers, "ai_earn_csrf")
-            if method == "POST" and path == "/api/v1/auth/login" and response.status == 200:
+            if method == "POST" and path in {"/api/v1/auth/login", "/api/v1/auth/register"} and response.status in {200, 201}:
                 self.session = self._cookie(response_headers, "ai_earn_session")
             self.assert_status(response.status, expected, decoded)
             return decoded
@@ -279,6 +279,156 @@ class WorkspaceHTTPEndToEndTests(unittest.TestCase):
             0,
         )
         self.assertEqual(self.owner.get("/api/v1/me")["data"]["account"]["username"], "owner")
+
+        # Redesigned workspace endpoints: followups, communications, invoice PDF, onboarding, audit, analytics, diagnostics
+        followup_id = self.owner.post(
+            "/api/v1/workspace/followups",
+            {"customer_id": customer_id, "due_at": 1700005000, "note": "Follow up on invoice"},
+            expected=201,
+        )["data"]["id"]
+        self.owner.post(f"/api/v1/workspace/followups/{followup_id}/actions/complete", {})
+        self.assertEqual(
+            self.owner.get(f"/api/v1/workspace/followups/{followup_id}")["data"]["item"]["status"],
+            "completed",
+        )
+        comm_id = self.owner.post(
+            "/api/v1/workspace/communications",
+            {"customer_id": customer_id, "channel": "email", "body": "Sent project update"},
+            expected=201,
+        )["data"]["id"]
+        self.owner.post(f"/api/v1/workspace/communications/{comm_id}/actions/send", {})
+        self.assertEqual(
+            self.owner.get(f"/api/v1/workspace/communications/{comm_id}")["data"]["item"]["status"],
+            "sent",
+        )
+
+        onboarding = self.owner.get("/api/v1/workspace/onboarding")["data"]
+        self.assertEqual(onboarding["total"], len(onboarding["items"]))
+        self.assertGreaterEqual(onboarding["total"], 7)
+        self.assertGreaterEqual(onboarding["completed"], 5)
+
+        audit = self.owner.get("/api/v1/workspace/audit")["data"]
+        self.assertGreater(audit["count"], 0)
+        self.assertEqual(self.other.get("/api/v1/workspace/audit")["data"]["count"], 0)
+
+        analytics = self.owner.get("/api/v1/workspace/analytics?from_ts=0&to_ts=4102444800")["data"]
+        self.assertIn("revenue_analytics", analytics)
+        diag = self.owner.get("/api/v1/workspace/diagnostics")["data"]
+        self.assertTrue(diag["live_payments_blocked"])
+
+        # Invoice PDF download: owner succeeds with valid PDF bytes, second user gets 404
+        pdf_bytes = self.owner.request("GET", f"/api/v1/workspace/invoices/{invoice_id}/pdf")
+        self.assertIsInstance(pdf_bytes, bytes)
+        self.assertTrue(pdf_bytes.startswith(b"%PDF-1.4"))
+        self.assertEqual(
+            self.other.get(f"/api/v1/workspace/invoices/{invoice_id}/pdf", expected=404)["error"]["code"],
+            "not_found",
+        )
+
+        # Service templates + AI draft proposal
+        templates = self.owner.get("/api/v1/workspace/service-templates")["data"]
+        self.assertEqual(templates["count"], 9)
+        tpl_service_id = self.owner.post(
+            "/api/v1/workspace/service-templates/excel_data_cleaning/create",
+            {},
+            expected=201,
+        )["data"]["id"]
+        ai_prop_id = self.owner.post(
+            "/api/v1/workspace/proposals/ai-draft",
+            {"service_id": tpl_service_id, "customer_id": customer_id, "prompt": "Clean Q4 workbook"},
+            expected=201,
+        )["data"]["id"]
+        self.assertEqual(
+            self.owner.get(f"/api/v1/workspace/proposals/{ai_prop_id}")["data"]["item"]["ai_generated"],
+            1,
+        )
+
+        # Customer timeline + CSV import/export
+        timeline = self.owner.get(f"/api/v1/workspace/customers/{customer_id}/timeline")["data"]
+        self.assertGreaterEqual(timeline["count"], 3)
+        csv_imp = self.owner.post(
+            "/api/v1/workspace/customers/import",
+            {"csv_text": "name,contact,source\nBeta Client,beta@example.com,referral"},
+            expected=201,
+        )["data"]
+        self.assertEqual(csv_imp["count"], 1)
+        csv_bytes = self.owner.request("GET", "/api/v1/workspace/customers/export.csv")
+        self.assertIn(b"Beta Client", csv_bytes)
+
+        # Connectors sandbox preview & import
+        conns = self.owner.get("/api/v1/workspace/connectors")["data"]
+        self.assertEqual(conns["count"], 3)
+        preview = self.owner.post("/api/v1/workspace/connectors/gmail/preview", {"limit": 2})["data"]
+        self.assertEqual(preview["count"], 2)
+        imported = self.owner.post("/api/v1/workspace/connectors/gmail/import", {"limit": 2}, expected=201)["data"]
+        self.assertEqual(imported["count"], 2)
+
+        # Browser self-registration endpoint
+        web_client = WorkspaceHTTPClient(self.server.server_port, "web_user", "VeryStrongPass123!")
+        web_client.request("GET", "/api/v1/csrf", authenticated=False)
+        reg = web_client.request(
+            "POST",
+            "/api/v1/auth/register",
+            {"username": "web_user", "password": "VeryStrongPass123!", "display_name": "Web User"},
+            authenticated=False,
+            expected=201,
+        )
+        self.assertEqual(reg["data"]["account"]["username"], "web_user")
+        self.assertTrue(reg["data"]["recovery_code"])
+        # Verify the newly registered user cannot see owner's data
+        self.assertEqual(
+            web_client.get(f"/api/v1/workspace/customers/{customer_id}", expected=404)["error"]["code"],
+            "not_found",
+        )
+
+        # Portfolio presentation + analytics server CSV export
+        portfolio = self.owner.get("/api/v1/workspace/portfolio")["data"]
+        self.assertGreaterEqual(len(portfolio["services"]), 1)
+        analytics_csv = self.owner.request("GET", "/api/v1/workspace/analytics/export.csv")
+        self.assertIn(b"metric,period_from,period_to", analytics_csv)
+
+        # Product ideas -> validate -> launch digital product -> AI docs
+        idea_id = self.owner.post(
+            "/api/v1/workspace/product-ideas",
+            {"title": "Freelance Kit", "description": "Standardize contracts"},
+            expected=201,
+        )["data"]["id"]
+        self.owner.post(f"/api/v1/workspace/product-ideas/{idea_id}/actions/validate", {})
+        prod_id = self.owner.post(
+            "/api/v1/workspace/products",
+            {"title": "Freelance Kit", "description": "Templates bundle", "version": "1.0.0", "price_paise": 79900},
+            expected=201,
+        )["data"]["id"]
+        doc_res = self.owner.post(
+            "/api/v1/workspace/products/{prod_id}/ai-docs".format(prod_id=prod_id),
+            {"prompt": "Write onboarding readme"},
+            expected=201,
+        )["data"]
+        self.assertIn("Freelance Kit", doc_res["doc"]["title"])
+        self.assertIn("draft_unverified", doc_res["doc"]["content"])
+        docs_list = self.owner.get(f"/api/v1/workspace/products/{prod_id}/docs")["data"]
+        self.assertGreaterEqual(docs_list["count"], 1)
+        self.assertEqual(
+            self.other.get(f"/api/v1/workspace/products/{prod_id}/docs", expected=404)["error"]["code"],
+            "not_found",
+        )
+
+        # Profile display name update & account recovery
+        prof = web_client.post("/api/v1/auth/profile", {"display_name": "Web Builder"})["data"]
+        self.assertEqual(prof["account"]["display_name"], "Web Builder")
+        recov = web_client.request(
+            "POST",
+            "/api/v1/auth/recover",
+            {
+                "username": "web_user",
+                "recovery_code": reg["data"]["recovery_code"],
+                "new_password": "EvenStrongerPass456!",
+            },
+            authenticated=False,
+            expected=200,
+        )
+        self.assertTrue(recov["data"]["recovered"])
+        self.assertTrue(recov["data"]["recovery_code"])
 
 
 if __name__ == "__main__":

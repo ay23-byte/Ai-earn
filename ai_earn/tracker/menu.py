@@ -25,8 +25,58 @@ from ai_earn.connectors import ConnectorError as ConnError
 
 from .helpers import _read
 
-def _menu(service, token, stdin, out, opportunities=None, services=None, portfolio=None, products=None, customers=None, communications=None, ledger=None, followups=None, invoices=None, provider_orders=None, ai_assistant=None, analytics=None, workspace_pkgs=None, workspace_reqs=None, workspace_atts=None, proposals=None, customer_requests=None, service_editor=None, service_templates=None, portfolio_pres=None, product_ideas=None, product_validations=None, market_research=None, pricing_suggestions=None, product_versions=None, product_files=None, product_deliverables=None, product_sales=None, product_docs=None, product_editor=None, crm_notes=None, crm_requirements=None, crm_orders=None, crm_projects=None, crm_comm_approvals=None, crm_outbound=None, crm_comms=None, crm_timeline=None, crm_profile=None, crm_csv=None):
-    # service = FinancialAssertions, opportunities = Opportunities, services/portfolio = v16, products/customers = v17, comm/ledger = v18, followups = v19, invoices = v20, provider_orders = v21, ai=v22, analytics=v22 (no schema)
+_WORKSPACE_CHOICES = frozenset({str(i) for i in range(49, 59)})
+_PRODUCT_WS_CHOICES = frozenset({str(i) for i in range(62, 73)})
+_CRM_CHOICES = frozenset({str(i) for i in range(73, 83)})
+_CONNECTOR_CHOICES = frozenset({"46", "47", "48"})
+
+
+def _menu(
+    service,
+    token,
+    stdin,
+    out,
+    opportunities=None,
+    services=None,
+    portfolio=None,
+    products=None,
+    customers=None,
+    communications=None,
+    ledger=None,
+    followups=None,
+    invoices=None,
+    provider_orders=None,
+    ai_assistant=None,
+    analytics=None,
+    workspace_pkgs=None,
+    workspace_reqs=None,
+    workspace_atts=None,
+    proposals=None,
+    customer_requests=None,
+    service_editor=None,
+    service_templates=None,
+    portfolio_pres=None,
+    product_ideas=None,
+    product_validations=None,
+    market_research=None,
+    pricing_suggestions=None,
+    product_versions=None,
+    product_files=None,
+    product_deliverables=None,
+    product_sales=None,
+    product_docs=None,
+    product_editor=None,
+    crm_notes=None,
+    crm_requirements=None,
+    crm_orders=None,
+    crm_projects=None,
+    crm_comm_approvals=None,
+    crm_outbound=None,
+    crm_comms=None,
+    crm_timeline=None,
+    crm_profile=None,
+    crm_csv=None,
+):
     out.write("Local tracker: all entries are UNVERIFIED. No payment processing or settlement.\n")
     has_opp = opportunities is not None
     has_svc = services is not None and portfolio is not None
@@ -37,6 +87,13 @@ def _menu(service, token, stdin, out, opportunities=None, services=None, portfol
     has_follow = followups is not None
     has_inv = invoices is not None
     has_prov = provider_orders is not None
+    has_ai = ai_assistant is not None
+    has_an = analytics is not None
+    has_conn = analytics is not None
+    has_workspace = workspace_pkgs is not None
+    has_prod_ws = product_ideas is not None
+    has_crm = crm_notes is not None
+
     extras = []
     if has_opp:
         extras.append("Opportunities v15 (5-8)")
@@ -60,27 +117,21 @@ def _menu(service, token, stdin, out, opportunities=None, services=None, portfol
         extras.append("Invoices v20 (28-30)")
     if has_prov:
         extras.append("Provider v21 (31-33 sandbox)")
-    has_ai = ai_assistant is not None
     if has_ai:
         extras.append("AI v22 (34-41)")
-    has_an = analytics is not None
     if has_an:
         extras.append("Analytics v22 (42-45)")
-    # connectors are available when analytics available (same version) – use same flag for simplicity
-    has_conn = analytics is not None
     if has_conn:
         extras.append("Connectors v22 (46-48)")
-    has_workspace = workspace_pkgs is not None
     if has_workspace:
-        extras.append("Service Workspace v25 (49-61)")
-    has_prod_ws = product_ideas is not None
+        extras.append("Service Workspace v25 (49-58)")
     if has_prod_ws:
-        extras.append("Product Workspace v26 (62-75)")
-    has_crm = crm_notes is not None
+        extras.append("Product Workspace v26 (62-72)")
     if has_crm:
-        extras.append("CRM v27 (73-85)")
+        extras.append("CRM v27 (73-82)")
     if extras:
         out.write("Financial (1-4), " + ", ".join(extras) + " available.\n")
+
     segments = ["1 Add financial  2 List financial  3 Advance financial  4 Withdraw financial"]
     if has_opp:
         segments.append("5 Add opportunity  6 List opps  7 Manage opp  8 Ranked")
@@ -122,13 +173,11 @@ def _menu(service, token, stdin, out, opportunities=None, services=None, portfol
         segments.append("78 Orders  79 Projects history  80 Timeline  81 Outbound workflow  82 CSV")
 
     prompt = "\n" + " | ".join(segments) + "  0 Sign out\nChoice: "
-    # legacy no-opp/no-svc prompt (financial pipeline wording remains for v13-like fallback)
     legacy_prompt = "\n1 Add opportunity  2 List entries  3 Advance stage  4 Withdraw  0 Sign out\nChoice: "
+    has_any_extra = any((has_opp, has_svc, has_prod, has_cust, has_comm, has_ledger, has_follow, has_inv, has_prov))
+
     while True:
-        if not has_opp and not has_svc and not has_prod and not has_cust and not has_comm and not has_ledger and not has_follow and not has_inv and not has_prov:
-            choice = _read(stdin, out, legacy_prompt).strip()
-        else:
-            choice = _read(stdin, out, prompt).strip()
+        choice = _read(stdin, out, prompt if has_any_extra else legacy_prompt).strip()
         try:
             if choice == "0":
                 return
@@ -141,231 +190,93 @@ def _menu(service, token, stdin, out, opportunities=None, services=None, portfol
             elif choice in {"3", "4"}:
                 from .financial import handle_advance_or_withdraw
                 handle_advance_or_withdraw(service, token, choice, stdin, out)
-            elif opportunities is not None and choice == "5":
-                from .opportunities import handle_create
-                handle_create(opportunities, token, stdin, out)
-            elif opportunities is not None and choice == "6":
-                from .opportunities import handle_list
-                handle_list(opportunities, token, stdin, out)
-            elif opportunities is not None and choice == "7":
-                from .opportunities import handle_manage
-                handle_manage(opportunities, token, stdin, out)
-            elif opportunities is not None and choice == "8":
-                from .opportunities import handle_ranked
-                handle_ranked(opportunities, token, stdin, out)
-            elif services is not None and choice == "9":
-                from .services import handle_add_service
-                handle_add_service(services, token, stdin, out)
-            elif services is not None and choice == "10":
-                from .services import handle_list_services
-                handle_list_services(services, token, stdin, out)
-            elif services is not None and choice == "11":
-                from .services import handle_manage_service
-                handle_manage_service(services, token, stdin, out)
-            elif services is not None and portfolio is not None and choice == "12":
+            elif has_opp and choice in {"5", "6", "7", "8"}:
+                from .opportunities import handle_create, handle_list, handle_manage, handle_ranked
+                {"5": handle_create, "6": handle_list, "7": handle_manage, "8": handle_ranked}[choice](opportunities, token, stdin, out)
+            elif has_svc and choice in {"9", "10", "11"}:
+                from .services import handle_add_service, handle_list_services, handle_manage_service
+                {"9": handle_add_service, "10": handle_list_services, "11": handle_manage_service}[choice](services, token, stdin, out)
+            elif has_svc and choice == "12":
                 from .services import handle_portfolio
                 handle_portfolio(services, portfolio, token, stdin, out)
-            elif products is not None and choice == "13":
-                from .products import handle_add_product
-                handle_add_product(products, token, stdin, out)
-            elif products is not None and choice == "14":
-                from .products import handle_list_products
-                handle_list_products(products, token, stdin, out)
-            elif products is not None and choice == "15":
-                from .products import handle_manage_product
-                handle_manage_product(products, token, stdin, out)
-            elif customers is not None and choice == "16":
-                from .customers import handle_add_customer
-                handle_add_customer(customers, token, stdin, out)
-            elif customers is not None and choice == "17":
-                from .customers import handle_list_customers
-                handle_list_customers(customers, token, stdin, out)
-            elif customers is not None and choice == "18":
-                from .customers import handle_manage_customer
-                handle_manage_customer(customers, token, stdin, out)
-            elif has_comm and choice == "19":
-                from .communications import handle_add_comm
-                handle_add_comm(communications, token, stdin, out)
-            elif has_comm and choice == "20":
-                from .communications import handle_list_comms
-                handle_list_comms(communications, token, stdin, out)
-            elif has_comm and choice == "21":
-                from .communications import handle_manage_comm
-                handle_manage_comm(communications, token, stdin, out)
+            elif has_prod and choice in {"13", "14", "15"}:
+                from .products import handle_add_product, handle_list_products, handle_manage_product
+                {"13": handle_add_product, "14": handle_list_products, "15": handle_manage_product}[choice](products, token, stdin, out)
+            elif has_cust and choice in {"16", "17", "18"}:
+                from .customers import handle_add_customer, handle_list_customers, handle_manage_customer
+                {"16": handle_add_customer, "17": handle_list_customers, "18": handle_manage_customer}[choice](customers, token, stdin, out)
+            elif has_comm and choice in {"19", "20", "21"}:
+                from .communications import handle_add_comm, handle_list_comms, handle_manage_comm
+                {"19": handle_add_comm, "20": handle_list_comms, "21": handle_manage_comm}[choice](communications, token, stdin, out)
             elif has_ledger and choice == "22":
                 from .ledger import handle_ledger
                 handle_ledger(ledger, token, stdin, out)
-            elif has_follow and choice == "23":
-                from .followups import handle_add_followup
-                handle_add_followup(followups, token, stdin, out)
-            elif has_follow and choice == "24":
-                from .followups import handle_list_followups
-                handle_list_followups(followups, token, stdin, out)
-            elif has_follow and choice == "25":
-                from .followups import handle_manage_followup
-                handle_manage_followup(followups, token, stdin, out)
-            elif has_follow and has_cust and choice == "26":
-                from .followups import handle_import_csv
-                handle_import_csv(customers, token, stdin, out)
-            elif has_follow and has_cust and choice == "27":
-                from .followups import handle_export_csv
-                handle_export_csv(customers, token, stdin, out)
-            elif has_inv and choice == "28":
-                from .invoices import handle_add_invoice
-                handle_add_invoice(invoices, token, stdin, out)
-            elif has_inv and choice == "29":
-                from .invoices import handle_list_invoices
-                handle_list_invoices(invoices, token, stdin, out)
-            elif has_inv and choice == "30":
-                from .invoices import handle_manage_invoice
-                handle_manage_invoice(invoices, token, stdin, out)
-            elif has_prov and choice == "31":
-                from .providers import handle_add_provider
-                handle_add_provider(provider_orders, token, stdin, out)
-            elif has_prov and choice == "32":
-                from .providers import handle_list_providers
-                handle_list_providers(provider_orders, token, stdin, out)
-            elif has_prov and choice == "33":
-                from .providers import handle_webhook
-                handle_webhook(provider_orders, token, stdin, out)
-            elif has_ai and choice == "34":
-                from .ai import handle_list_tools
-                handle_list_tools(ai_assistant, token, stdin, out)
-            elif has_ai and choice == "35":
-                from .ai import handle_request_approval
-                handle_request_approval(ai_assistant, token, stdin, out)
-            elif has_ai and choice == "36":
-                from .ai import handle_list_approvals
-                handle_list_approvals(ai_assistant, token, stdin, out)
-            elif has_ai and choice == "37":
-                from .ai import handle_decide_approval
-                handle_decide_approval(ai_assistant, token, stdin, out)
-            elif has_ai and choice == "38":
-                from .ai import handle_revoke_approval
-                handle_revoke_approval(ai_assistant, token, stdin, out)
-            elif has_ai and choice == "39":
-                from .ai import handle_ai_chat
-                handle_ai_chat(ai_assistant, token, stdin, out)
-            elif has_ai and choice == "40":
-                from .ai import handle_emergency
-                handle_emergency(ai_assistant, token, stdin, out)
-            elif has_ai and choice == "41":
-                from .ai import handle_execute_tool
-                handle_execute_tool(ai_assistant, token, stdin, out)
-            elif has_an and choice == "42":
-                from .analytics import handle_summary
-                handle_summary(analytics, token, stdin, out)
-            elif has_an and choice == "43":
-                from .analytics import handle_funnel
-                handle_funnel(analytics, token, stdin, out)
-            elif has_an and choice == "44":
-                from .analytics import handle_mrr
-                handle_mrr(analytics, token, stdin, out)
-            elif has_an and choice == "45":
-                from .analytics import handle_export_analytics
-                handle_export_analytics(analytics, token, stdin, out)
-            elif has_conn and choice == "46":
+            elif has_follow and choice in {"23", "24", "25"}:
+                from .followups import handle_add_followup, handle_list_followups, handle_manage_followup
+                {"23": handle_add_followup, "24": handle_list_followups, "25": handle_manage_followup}[choice](followups, token, stdin, out)
+            elif has_follow and has_cust and choice in {"26", "27"}:
+                from .followups import handle_import_csv, handle_export_csv
+                {"26": handle_import_csv, "27": handle_export_csv}[choice](customers, token, stdin, out)
+            elif has_inv and choice in {"28", "29", "30"}:
+                from .invoices import handle_add_invoice, handle_list_invoices, handle_manage_invoice
+                {"28": handle_add_invoice, "29": handle_list_invoices, "30": handle_manage_invoice}[choice](invoices, token, stdin, out)
+            elif has_prov and choice in {"31", "32", "33"}:
+                from .providers import handle_add_provider, handle_list_providers, handle_webhook
+                {"31": handle_add_provider, "32": handle_list_providers, "33": handle_webhook}[choice](provider_orders, token, stdin, out)
+            elif has_ai and choice in {"34", "35", "36", "37", "38", "39", "40", "41"}:
+                from .ai import (
+                    handle_ai_chat,
+                    handle_decide_approval,
+                    handle_emergency,
+                    handle_execute_tool,
+                    handle_list_approvals,
+                    handle_list_tools,
+                    handle_request_approval,
+                    handle_revoke_approval,
+                )
+                {
+                    "34": handle_list_tools,
+                    "35": handle_request_approval,
+                    "36": handle_list_approvals,
+                    "37": handle_decide_approval,
+                    "38": handle_revoke_approval,
+                    "39": handle_ai_chat,
+                    "40": handle_emergency,
+                    "41": handle_execute_tool,
+                }[choice](ai_assistant, token, stdin, out)
+            elif has_an and choice in {"42", "43", "44", "45"}:
+                from .analytics import handle_export_analytics, handle_funnel, handle_mrr, handle_summary
+                {"42": handle_summary, "43": handle_funnel, "44": handle_mrr, "45": handle_export_analytics}[choice](analytics, token, stdin, out)
+            elif has_conn and choice in _CONNECTOR_CHOICES:
                 from .connectors import handle_connectors
                 handle_connectors(choice, token, stdin, out, opportunities=opportunities)
-            elif has_conn and choice == "47":
-                from .connectors import handle_connectors
-                handle_connectors(choice, token, stdin, out, opportunities=opportunities)
-            elif has_conn and choice == "48":
-                from .connectors import handle_connectors
-                handle_connectors(choice, token, stdin, out, opportunities=opportunities)
-            elif has_workspace and choice == "49":
+            elif has_workspace and choice in _WORKSPACE_CHOICES:
                 from .workspace import handle_workspace
-                handle_workspace(choice, token, stdin, out, services=services, workspace_pkgs=workspace_pkgs, workspace_reqs=workspace_reqs, workspace_atts=workspace_atts, proposals=proposals, customer_requests=customer_requests, service_editor=service_editor, service_templates=service_templates, portfolio_pres=portfolio_pres)
-            elif has_workspace and choice == "50":
-                from .workspace import handle_workspace
-                handle_workspace(choice, token, stdin, out, services=services, workspace_pkgs=workspace_pkgs, workspace_reqs=workspace_reqs, workspace_atts=workspace_atts, proposals=proposals, customer_requests=customer_requests, service_editor=service_editor, service_templates=service_templates, portfolio_pres=portfolio_pres)
-            elif has_workspace and choice == "51":
-                from .workspace import handle_workspace
-                handle_workspace(choice, token, stdin, out, services=services, workspace_pkgs=workspace_pkgs, workspace_reqs=workspace_reqs, workspace_atts=workspace_atts, proposals=proposals, customer_requests=customer_requests, service_editor=service_editor, service_templates=service_templates, portfolio_pres=portfolio_pres)
-            elif has_workspace and choice == "52":
-                from .workspace import handle_workspace
-                handle_workspace(choice, token, stdin, out, services=services, workspace_pkgs=workspace_pkgs, workspace_reqs=workspace_reqs, workspace_atts=workspace_atts, proposals=proposals, customer_requests=customer_requests, service_editor=service_editor, service_templates=service_templates, portfolio_pres=portfolio_pres)
-            elif has_workspace and choice == "53":
-                from .workspace import handle_workspace
-                handle_workspace(choice, token, stdin, out, services=services, workspace_pkgs=workspace_pkgs, workspace_reqs=workspace_reqs, workspace_atts=workspace_atts, proposals=proposals, customer_requests=customer_requests, service_editor=service_editor, service_templates=service_templates, portfolio_pres=portfolio_pres)
-            elif has_workspace and choice == "54":
-                from .workspace import handle_workspace
-                handle_workspace(choice, token, stdin, out, services=services, workspace_pkgs=workspace_pkgs, workspace_reqs=workspace_reqs, workspace_atts=workspace_atts, proposals=proposals, customer_requests=customer_requests, service_editor=service_editor, service_templates=service_templates, portfolio_pres=portfolio_pres)
-            elif has_workspace and choice == "55":
-                from .workspace import handle_workspace
-                handle_workspace(choice, token, stdin, out, services=services, workspace_pkgs=workspace_pkgs, workspace_reqs=workspace_reqs, workspace_atts=workspace_atts, proposals=proposals, customer_requests=customer_requests, service_editor=service_editor, service_templates=service_templates, portfolio_pres=portfolio_pres)
-            elif has_workspace and choice == "56":
-                from .workspace import handle_workspace
-                handle_workspace(choice, token, stdin, out, services=services, workspace_pkgs=workspace_pkgs, workspace_reqs=workspace_reqs, workspace_atts=workspace_atts, proposals=proposals, customer_requests=customer_requests, service_editor=service_editor, service_templates=service_templates, portfolio_pres=portfolio_pres)
-            elif has_workspace and choice == "57":
-                from .workspace import handle_workspace
-                handle_workspace(choice, token, stdin, out, services=services, workspace_pkgs=workspace_pkgs, workspace_reqs=workspace_reqs, workspace_atts=workspace_atts, proposals=proposals, customer_requests=customer_requests, service_editor=service_editor, service_templates=service_templates, portfolio_pres=portfolio_pres)
-            elif has_workspace and choice == "58":
-                from .workspace import handle_workspace
-                handle_workspace(choice, token, stdin, out, services=services, workspace_pkgs=workspace_pkgs, workspace_reqs=workspace_reqs, workspace_atts=workspace_atts, proposals=proposals, customer_requests=customer_requests, service_editor=service_editor, service_templates=service_templates, portfolio_pres=portfolio_pres)
-            elif has_prod_ws and choice == "62":
+                handle_workspace(
+                    choice, token, stdin, out,
+                    services=services, workspace_pkgs=workspace_pkgs, workspace_reqs=workspace_reqs,
+                    workspace_atts=workspace_atts, proposals=proposals, customer_requests=customer_requests,
+                    service_editor=service_editor, service_templates=service_templates, portfolio_pres=portfolio_pres,
+                )
+            elif has_prod_ws and choice in _PRODUCT_WS_CHOICES:
                 from .product_workspace import handle_product_workspace
-                handle_product_workspace(choice, token, stdin, out, products=products, product_ideas=product_ideas, product_validations=product_validations, market_research=market_research, pricing_suggestions=pricing_suggestions, product_versions=product_versions, product_files=product_files, product_deliverables=product_deliverables, product_sales=product_sales, product_docs=product_docs, product_editor=product_editor)
-            elif has_prod_ws and choice == "63":
-                from .product_workspace import handle_product_workspace
-                handle_product_workspace(choice, token, stdin, out, products=products, product_ideas=product_ideas, product_validations=product_validations, market_research=market_research, pricing_suggestions=pricing_suggestions, product_versions=product_versions, product_files=product_files, product_deliverables=product_deliverables, product_sales=product_sales, product_docs=product_docs, product_editor=product_editor)
-            elif has_prod_ws and choice == "64":
-                from .product_workspace import handle_product_workspace
-                handle_product_workspace(choice, token, stdin, out, products=products, product_ideas=product_ideas, product_validations=product_validations, market_research=market_research, pricing_suggestions=pricing_suggestions, product_versions=product_versions, product_files=product_files, product_deliverables=product_deliverables, product_sales=product_sales, product_docs=product_docs, product_editor=product_editor)
-            elif has_prod_ws and choice == "65":
-                from .product_workspace import handle_product_workspace
-                handle_product_workspace(choice, token, stdin, out, products=products, product_ideas=product_ideas, product_validations=product_validations, market_research=market_research, pricing_suggestions=pricing_suggestions, product_versions=product_versions, product_files=product_files, product_deliverables=product_deliverables, product_sales=product_sales, product_docs=product_docs, product_editor=product_editor)
-            elif has_prod_ws and choice == "66":
-                from .product_workspace import handle_product_workspace
-                handle_product_workspace(choice, token, stdin, out, products=products, product_ideas=product_ideas, product_validations=product_validations, market_research=market_research, pricing_suggestions=pricing_suggestions, product_versions=product_versions, product_files=product_files, product_deliverables=product_deliverables, product_sales=product_sales, product_docs=product_docs, product_editor=product_editor)
-            elif has_prod_ws and choice == "67":
-                from .product_workspace import handle_product_workspace
-                handle_product_workspace(choice, token, stdin, out, products=products, product_ideas=product_ideas, product_validations=product_validations, market_research=market_research, pricing_suggestions=pricing_suggestions, product_versions=product_versions, product_files=product_files, product_deliverables=product_deliverables, product_sales=product_sales, product_docs=product_docs, product_editor=product_editor)
-            elif has_prod_ws and choice == "68":
-                from .product_workspace import handle_product_workspace
-                handle_product_workspace(choice, token, stdin, out, products=products, product_ideas=product_ideas, product_validations=product_validations, market_research=market_research, pricing_suggestions=pricing_suggestions, product_versions=product_versions, product_files=product_files, product_deliverables=product_deliverables, product_sales=product_sales, product_docs=product_docs, product_editor=product_editor)
-            elif has_prod_ws and choice == "69":
-                from .product_workspace import handle_product_workspace
-                handle_product_workspace(choice, token, stdin, out, products=products, product_ideas=product_ideas, product_validations=product_validations, market_research=market_research, pricing_suggestions=pricing_suggestions, product_versions=product_versions, product_files=product_files, product_deliverables=product_deliverables, product_sales=product_sales, product_docs=product_docs, product_editor=product_editor)
-            elif has_prod_ws and choice == "70":
-                from .product_workspace import handle_product_workspace
-                handle_product_workspace(choice, token, stdin, out, products=products, product_ideas=product_ideas, product_validations=product_validations, market_research=market_research, pricing_suggestions=pricing_suggestions, product_versions=product_versions, product_files=product_files, product_deliverables=product_deliverables, product_sales=product_sales, product_docs=product_docs, product_editor=product_editor)
-            elif has_prod_ws and choice == "71":
-                from .product_workspace import handle_product_workspace
-                handle_product_workspace(choice, token, stdin, out, products=products, product_ideas=product_ideas, product_validations=product_validations, market_research=market_research, pricing_suggestions=pricing_suggestions, product_versions=product_versions, product_files=product_files, product_deliverables=product_deliverables, product_sales=product_sales, product_docs=product_docs, product_editor=product_editor)
-            elif has_prod_ws and choice == "72":
-                from .product_workspace import handle_product_workspace
-                handle_product_workspace(choice, token, stdin, out, products=products, product_ideas=product_ideas, product_validations=product_validations, market_research=market_research, pricing_suggestions=pricing_suggestions, product_versions=product_versions, product_files=product_files, product_deliverables=product_deliverables, product_sales=product_sales, product_docs=product_docs, product_editor=product_editor)
-            elif has_crm and choice == "73":
+                handle_product_workspace(
+                    choice, token, stdin, out,
+                    products=products, product_ideas=product_ideas, product_validations=product_validations,
+                    market_research=market_research, pricing_suggestions=pricing_suggestions,
+                    product_versions=product_versions, product_files=product_files,
+                    product_deliverables=product_deliverables, product_sales=product_sales,
+                    product_docs=product_docs, product_editor=product_editor,
+                )
+            elif has_crm and choice in _CRM_CHOICES:
                 from .crm import handle_crm
-                handle_crm(choice, token, stdin, out, crm_notes=crm_notes, crm_requirements=crm_requirements, crm_orders=crm_orders, crm_projects=crm_projects, crm_comm_approvals=crm_comm_approvals, crm_outbound=crm_outbound, crm_comms=crm_comms, crm_timeline=crm_timeline, crm_profile=crm_profile, crm_csv=crm_csv)
-            elif has_crm and choice == "74":
-                from .crm import handle_crm
-                handle_crm(choice, token, stdin, out, crm_notes=crm_notes, crm_requirements=crm_requirements, crm_orders=crm_orders, crm_projects=crm_projects, crm_comm_approvals=crm_comm_approvals, crm_outbound=crm_outbound, crm_comms=crm_comms, crm_timeline=crm_timeline, crm_profile=crm_profile, crm_csv=crm_csv)
-            elif has_crm and choice == "75":
-                from .crm import handle_crm
-                handle_crm(choice, token, stdin, out, crm_notes=crm_notes, crm_requirements=crm_requirements, crm_orders=crm_orders, crm_projects=crm_projects, crm_comm_approvals=crm_comm_approvals, crm_outbound=crm_outbound, crm_comms=crm_comms, crm_timeline=crm_timeline, crm_profile=crm_profile, crm_csv=crm_csv)
-            elif has_crm and choice == "76":
-                from .crm import handle_crm
-                handle_crm(choice, token, stdin, out, crm_notes=crm_notes, crm_requirements=crm_requirements, crm_orders=crm_orders, crm_projects=crm_projects, crm_comm_approvals=crm_comm_approvals, crm_outbound=crm_outbound, crm_comms=crm_comms, crm_timeline=crm_timeline, crm_profile=crm_profile, crm_csv=crm_csv)
-            elif has_crm and choice == "77":
-                from .crm import handle_crm
-                handle_crm(choice, token, stdin, out, crm_notes=crm_notes, crm_requirements=crm_requirements, crm_orders=crm_orders, crm_projects=crm_projects, crm_comm_approvals=crm_comm_approvals, crm_outbound=crm_outbound, crm_comms=crm_comms, crm_timeline=crm_timeline, crm_profile=crm_profile, crm_csv=crm_csv)
-            elif has_crm and choice == "78":
-                from .crm import handle_crm
-                handle_crm(choice, token, stdin, out, crm_notes=crm_notes, crm_requirements=crm_requirements, crm_orders=crm_orders, crm_projects=crm_projects, crm_comm_approvals=crm_comm_approvals, crm_outbound=crm_outbound, crm_comms=crm_comms, crm_timeline=crm_timeline, crm_profile=crm_profile, crm_csv=crm_csv)
-            elif has_crm and choice == "79":
-                from .crm import handle_crm
-                handle_crm(choice, token, stdin, out, crm_notes=crm_notes, crm_requirements=crm_requirements, crm_orders=crm_orders, crm_projects=crm_projects, crm_comm_approvals=crm_comm_approvals, crm_outbound=crm_outbound, crm_comms=crm_comms, crm_timeline=crm_timeline, crm_profile=crm_profile, crm_csv=crm_csv)
-            elif has_crm and choice == "80":
-                from .crm import handle_crm
-                handle_crm(choice, token, stdin, out, crm_notes=crm_notes, crm_requirements=crm_requirements, crm_orders=crm_orders, crm_projects=crm_projects, crm_comm_approvals=crm_comm_approvals, crm_outbound=crm_outbound, crm_comms=crm_comms, crm_timeline=crm_timeline, crm_profile=crm_profile, crm_csv=crm_csv)
-            elif has_crm and choice == "81":
-                from .crm import handle_crm
-                handle_crm(choice, token, stdin, out, crm_notes=crm_notes, crm_requirements=crm_requirements, crm_orders=crm_orders, crm_projects=crm_projects, crm_comm_approvals=crm_comm_approvals, crm_outbound=crm_outbound, crm_comms=crm_comms, crm_timeline=crm_timeline, crm_profile=crm_profile, crm_csv=crm_csv)
-            elif has_crm and choice == "82":
-                from .crm import handle_crm
-                handle_crm(choice, token, stdin, out, crm_notes=crm_notes, crm_requirements=crm_requirements, crm_orders=crm_orders, crm_projects=crm_projects, crm_comm_approvals=crm_comm_approvals, crm_outbound=crm_outbound, crm_comms=crm_comms, crm_timeline=crm_timeline, crm_profile=crm_profile, crm_csv=crm_csv)
+                handle_crm(
+                    choice, token, stdin, out,
+                    crm_notes=crm_notes, crm_requirements=crm_requirements, crm_orders=crm_orders,
+                    crm_projects=crm_projects, crm_comm_approvals=crm_comm_approvals,
+                    crm_outbound=crm_outbound, crm_comms=crm_comms, crm_timeline=crm_timeline,
+                    crm_profile=crm_profile, crm_csv=crm_csv,
+                )
             else:
                 parts = ["0 Sign out", "1-4 financial"]
                 if has_opp:
@@ -395,15 +306,19 @@ def _menu(service, token, stdin, out, opportunities=None, services=None, portfol
                 if has_conn:
                     parts.append("46-48 Connectors (stub)")
                 if has_workspace:
-                    parts.append("49-61 Service Workspace")
+                    parts.append("49-58 Service Workspace")
                 if has_prod_ws:
                     parts.append("62-72 Product Workspace (v26)")
                 if has_crm:
                     parts.append("73-82 CRM v27 (profile/notes/req/comm approval/orders/projects/timeline/workflow/CSV)")
                 out.write("Choose " + ", ".join(parts) + ".\n")
-        except (FinancialAssertionError, OpportunityError, ServiceError, ProductError, CustomerError, CommunicationError, LedgerError, FollowupError, InvoiceError, ProviderError, ApprovalError, AssistantError, ToolError, AnalyticsError, ConnError, ValueError, StateStorageError, ServiceWorkspaceError, ProductWorkspaceError, CRMError) as exc:
+        except (
+            FinancialAssertionError, OpportunityError, ServiceError, ProductError,
+            CustomerError, CommunicationError, LedgerError, FollowupError,
+            InvoiceError, ProviderError, ApprovalError, AssistantError, ToolError,
+            AnalyticsError, ConnError, ValueError, StateStorageError,
+            ServiceWorkspaceError, ProductWorkspaceError, CRMError,
+        ) as exc:
             out.write(str(exc) + "\n")
         except AccessDenied as exc:
             out.write(str(exc) + "\n")
-
-

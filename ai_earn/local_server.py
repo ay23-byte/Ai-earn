@@ -182,6 +182,54 @@ class EarnOSHandler(BaseHTTPRequestHandler):
                 except (AccessDenied, AuthError):
                     self._error(401, "authentication_required", "Sign in to continue.")
                     return
+                parts = [p for p in path.split("/") if p]
+                if len(parts) == 6 and parts[3] == "invoices" and parts[5] == "pdf":
+                    status, payload_or_err, filename = self.server.workspace_api.invoice_pdf(token, parts[4])
+                    if status == 200 and isinstance(payload_or_err, bytes):
+                        self._headers(
+                            200,
+                            "application/pdf",
+                            len(payload_or_err),
+                            [("Content-Disposition", f'attachment; filename="{filename}"')],
+                        )
+                        self.wfile.write(payload_or_err)
+                    else:
+                        self._send_json(status, cast(dict, payload_or_err))
+                    return
+                if path == "/api/v1/workspace/customers/export.csv":
+                    status, csv_or_err = self.server.workspace_api.customers_csv(token)
+                    if status == 200 and isinstance(csv_or_err, bytes):
+                        self._headers(
+                            200,
+                            "text/csv; charset=utf-8",
+                            len(csv_or_err),
+                            [("Content-Disposition", 'attachment; filename="customers.csv"')],
+                        )
+                        self.wfile.write(csv_or_err)
+                    else:
+                        self._send_json(status, cast(dict, csv_or_err))
+                    return
+                if path == "/api/v1/workspace/analytics/export.csv":
+                    from urllib.parse import parse_qs as _parse_qs
+                    q = _parse_qs(urlsplit(self.path).query, keep_blank_values=False)
+                    try:
+                        from_ts = int(q["from_ts"][0]) if "from_ts" in q else 0
+                        to_ts = int(q["to_ts"][0]) if "to_ts" in q else 4_102_444_800
+                    except (TypeError, ValueError):
+                        self._error(400, "invalid_request", "Invalid timestamp filter.")
+                        return
+                    status, csv_or_err = self.server.workspace_api.analytics_csv(token, from_ts=from_ts, to_ts=to_ts)
+                    if status == 200 and isinstance(csv_or_err, bytes):
+                        self._headers(
+                            200,
+                            "text/csv; charset=utf-8",
+                            len(csv_or_err),
+                            [("Content-Disposition", 'attachment; filename="analytics-report.csv"')],
+                        )
+                        self.wfile.write(csv_or_err)
+                    else:
+                        self._send_json(status, cast(dict, csv_or_err))
+                    return
                 status, result = self.server.workspace_api.dispatch("GET", path, token, query=urlsplit(self.path).query)
                 self._send_json(status, result)
                 return
@@ -207,6 +255,62 @@ class EarnOSHandler(BaseHTTPRequestHandler):
             payload = self._body()
         except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
             self._error(400, "invalid_request", "A valid JSON object is required.")
+            return
+
+        if path == "/api/v1/auth/register":
+            if not set(payload).issubset({"username", "password", "display_name"}) or "username" not in payload or "password" not in payload:
+                self._error(400, "invalid_request", "Username and password are required.")
+                return
+            try:
+                recovery_code = self.server.auth_service.register(
+                    payload["username"],
+                    payload["password"],
+                    payload.get("display_name") or None,
+                )
+                token = self.server.auth_service.login(payload["username"], payload["password"])
+                profile = self.server.auth_service.profile(token)
+                self._send_json(201, {"ok": True, "data": {"account": profile, "recovery_code": recovery_code}, "error": None}, [
+                    ("Set-Cookie", f"{SESSION_COOKIE}={token}; HttpOnly; Path=/; SameSite=Strict; Max-Age={SESSION_MAX_AGE}")
+                ])
+            except AuthError as exc:
+                self._error(400, "registration_failed", str(exc))
+            except Exception:
+                self._error(503, "authentication_unavailable", "Registration is temporarily unavailable.")
+            return
+
+        if path == "/api/v1/auth/recover":
+            if set(payload) != {"username", "recovery_code", "new_password"}:
+                self._error(400, "invalid_request", "Username, recovery code, and new password are required.")
+                return
+            try:
+                new_code = self.server.auth_service.recover(
+                    payload["username"], payload["recovery_code"], payload["new_password"]
+                )
+                self._send_json(200, {"ok": True, "data": {"recovered": True, "recovery_code": new_code}, "error": None})
+            except AuthError as exc:
+                self._error(400, "recovery_failed", str(exc))
+            except Exception:
+                self._error(503, "authentication_unavailable", "Account recovery is temporarily unavailable.")
+            return
+
+        if path == "/api/v1/auth/profile":
+            token = self._session()
+            try:
+                self.server.auth_service.profile(token)
+            except (AccessDenied, AuthError):
+                self._error(401, "authentication_required", "Sign in to continue.")
+                return
+            if set(payload) != {"display_name"}:
+                self._error(400, "invalid_request", "display_name is required.")
+                return
+            try:
+                self.server.auth_service.set_display_name(token, payload["display_name"], confirmed=True)
+                profile = self.server.auth_service.profile(token)
+                self._send_json(200, {"ok": True, "data": {"account": profile}, "error": None})
+            except AuthError as exc:
+                self._error(400, "invalid_request", str(exc))
+            except Exception:
+                self._error(503, "authentication_unavailable", "Profile update is temporarily unavailable.")
             return
 
         if path == "/api/v1/auth/login":
