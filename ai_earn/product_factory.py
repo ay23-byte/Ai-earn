@@ -274,12 +274,12 @@ def build_spreadsheet_xlsx(title: str, spec: dict[str, Any]) -> bytes:
     avg_rate = sum(r[3] for r in sample_rows) / len(sample_rows)
     total_val = sum(r[2] * r[3] for r in sample_rows)
     sheet1_rows.append(
-        f'<row r="6">'
+        '<row r="6">'
         f'<c r="A6" t="s" s="1"><v>{s_id("TOTAL / AVERAGE")}</v></c>'
         f'<c r="C6" s="1"><f>SUM(C3:C5)</f><v>{total_hrs}</v></c>'
         f'<c r="D6" s="1"><f>AVERAGE(D3:D5)</f><v>{avg_rate:.2f}</v></c>'
         f'<c r="E6" s="1"><f>SUM(E3:E5)</f><v>{total_val}</v></c>'
-        f'</row>'
+        '</row>'
     )
 
     sheet1_xml = (

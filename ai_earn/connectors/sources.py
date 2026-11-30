@@ -146,6 +146,8 @@ def validate_public_fetch_url(raw_url: str) -> str:
             infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
             for info in infos:
                 addr = info[4][0]
+                if not isinstance(addr, str):
+                    continue
                 ip_obj = ipaddress.ip_address(addr.split("%")[0])
                 if (
                     ip_obj.is_private
@@ -266,7 +268,8 @@ class SourceAdapter(abc.ABC):
         seen_titles: set[str] = set()
         out: list[dict[str, Any]] = []
         for item in items:
-            canon = item.get("canonical_url") or canonicalize_url(str(item.get("source_url", "")))
+            raw_canon = item.get("canonical_url")
+            canon = str(raw_canon) if raw_canon else canonicalize_url(str(item.get("source_url", "")))
             norm_title = re.sub(r"[^a-z0-9]+", " ", str(item.get("title", "")).lower()).strip()
             if canon in seen_urls or (norm_title and norm_title in seen_titles):
                 continue
@@ -314,7 +317,7 @@ class GitHubPublicBountySource(SourceAdapter):
             raise ConnectorError("Invalid GitHub search query.")
         self._query = clean_q
         self._token = token.strip() if isinstance(token, str) and token.strip() else os.environ.get("AI_EARN_GITHUB_TOKEN", "").strip()
-        self._opener = opener or _default_public_opener
+        self._opener: Callable[..., Any] = opener if opener is not None else _default_public_opener
 
     @property
     def source_id(self) -> str:
@@ -363,7 +366,11 @@ class GitHubPublicBountySource(SourceAdapter):
         items = data.get("items", []) if isinstance(data, dict) else []
         if not isinstance(items, list):
             raise ConnectorError("Invalid GitHub items payload.")
-        return [entry for entry in items[:limit] if isinstance(entry, dict)]
+        out: list[dict[str, Any]] = []
+        for entry in items[:limit]:
+            if isinstance(entry, dict):
+                out.append({str(k): v for k, v in entry.items()})
+        return out
 
     def normalize(self, raw_item: dict[str, Any], *, checked_at: int | None = None) -> dict[str, Any]:
         now = checked_at or int(time.time())
@@ -426,7 +433,7 @@ class RSSJobFeedSource(SourceAdapter):
         self._source_name = _strip_control(source_name)[:120] or "RSS Feed"
         self._feed_url = validate_public_fetch_url(feed_url)
         self._category = category if category in _SUPPORTED_CATEGORIES else "remote_contract"
-        self._opener = opener or _default_public_opener
+        self._opener: Callable[..., Any] = opener if opener is not None else _default_public_opener
 
     @property
     def source_id(self) -> str:

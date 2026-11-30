@@ -113,6 +113,19 @@ class AgentOrchestrator:
             prod_cnt = conn.execute("SELECT COUNT(*) FROM products WHERE owner_id=?", (owner,)).fetchone()[0]
             listing_cnt = conn.execute("SELECT COUNT(*) FROM marketplace_listings WHERE owner_id=?", (owner,)).fetchone()[0]
             published_cnt = conn.execute("SELECT COUNT(*) FROM marketplace_listings WHERE owner_id=? AND status='published'", (owner,)).fetchone()[0]
+            ps_row = conn.execute(
+                "SELECT COALESCE(SUM(CASE WHEN verification='verified' THEN amount_paise ELSE 0 END), 0) AS verified_sales_paise, "
+                "COALESCE(SUM(CASE WHEN verification='unverified' THEN amount_paise ELSE 0 END), 0) AS unverified_sales_paise "
+                "FROM product_sales WHERE owner_id=?",
+                (owner,),
+            ).fetchone()
+            source_rows = conn.execute(
+                "SELECT CASE WHEN connector_id != '' THEN connector_id ELSE source_type END AS source, "
+                "COUNT(*) AS cnt, COALESCE(SUM(budget_paise), 0) AS est_paise, "
+                "SUM(CASE WHEN status IN ('vetted','pursuing') THEN 1 ELSE 0 END) AS active_cnt "
+                "FROM opportunities WHERE owner_id=? GROUP BY source ORDER BY est_paise DESC, cnt DESC LIMIT 20",
+                (owner,),
+            ).fetchall()
 
         net_profit = net_cash_paise(
             income_paise=int(verified_received),
@@ -153,7 +166,18 @@ class AgentOrchestrator:
                 "products_count": int(prod_cnt),
                 "listings_count": int(listing_cnt),
                 "published_listings_count": int(published_cnt),
+                "verified_sales_paise": int(ps_row["verified_sales_paise"] or 0),
+                "unverified_sales_paise": int(ps_row["unverified_sales_paise"] or 0),
             },
+            "source_roi": [
+                {
+                    "source": str(r["source"]),
+                    "opportunities_count": int(r["cnt"] or 0),
+                    "active_count": int(r["active_cnt"] or 0),
+                    "estimated_pipeline_paise": int(r["est_paise"] or 0),
+                }
+                for r in source_rows
+            ],
             "truth_notice": "Estimated pipeline, unverified payments, and verified settled money are separated strictly.",
         }
 

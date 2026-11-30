@@ -464,6 +464,9 @@ class WorkspaceAPI:
                             schedule_minutes=values.get("schedule_minutes", 60),
                         )
                         return 201, self._ok({"source": src, "id": src["id"]})
+                if len(parts) == 6 and parts[4] == "sources" and parts[5] == "run-due" and method == "POST":
+                    values = self._only(payload, {"limit_per_source"})
+                    return 200, self._ok({"runs": intel.run_due_syncs(token, limit_per_source=values.get("limit_per_source", 15))})
                 if len(parts) == 7 and parts[4] == "sources" and method == "POST":
                     src_id, act = parts[5], parts[6]
                     if act == "sync":
@@ -477,6 +480,8 @@ class WorkspaceAPI:
                 if len(parts) == 5 and parts[4] == "sync-runs" and method == "GET":
                     limit = self._int_param(params, "limit", 20)
                     return 200, self._ok({"items": intel.list_sync_runs(token, limit=limit)})
+                if len(parts) == 7 and parts[4] == "sync-runs" and parts[6] == "cancel" and method == "POST":
+                    return 200, self._ok({"sync_run": intel.cancel_sync_run(token, parts[5])})
                 return 404, self._error("not_found", "Intelligence route not found.")
 
             if resource == "opp-agent":
@@ -514,18 +519,29 @@ class WorkspaceAPI:
                     limit = self._int_param(params, "limit", 30)
                     return 200, self._ok({"items": pr.list_reports(token, limit=limit)})
                 if len(parts) == 4 and method == "POST":
-                    values = self._only(payload, {"idea_id", "customer_problem", "target_buyer", "alternatives", "pricing_notes", "demand_indicators", "evidence_urls", "effort_hours", "cost_paise", "factors", "use_ai_summary", "title", "problem", "target_customer"})
+                    values = self._only(
+                        payload,
+                        {
+                            "idea_id", "customer_problem", "target_buyer", "alternatives",
+                            "pricing_notes", "demand_indicators", "evidence_urls",
+                            "effort_hours", "cost_paise", "factors", "use_ai_summary",
+                            "title", "problem", "target_customer", "product_type", "proposed_price_paise",
+                        },
+                    )
                     prob = values.get("customer_problem") or values.get("problem") or values.get("title")
                     buyer = values.get("target_buyer") or values.get("target_customer")
                     if not prob or not buyer:
                         raise WorkspaceAPIError("customer_problem and target_buyer are required.")
+                    default_pricing = "Suggested range pending validation"
+                    if "proposed_price_paise" in values and isinstance(values["proposed_price_paise"], int):
+                        default_pricing = f"Proposed INR {values['proposed_price_paise'] / 100:.2f} ({values.get('product_type') or 'digital_product'})"
                     rep = pr.create_report(
                         token,
                         idea_id=values.get("idea_id"),
                         customer_problem=prob,
                         target_buyer=buyer,
                         alternatives=values.get("alternatives"),
-                        pricing_notes=values.get("pricing_notes", "Suggested range pending validation"),
+                        pricing_notes=values.get("pricing_notes", default_pricing),
                         demand_indicators=values.get("demand_indicators", "Pending evidence check"),
                         evidence_urls=values.get("evidence_urls"),
                         effort_hours=values.get("effort_hours", 16),

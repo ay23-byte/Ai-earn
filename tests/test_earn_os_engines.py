@@ -19,7 +19,7 @@ from ai_earn.connectors.base import ConnectorError
 from ai_earn.connectors.sources import validate_public_fetch_url
 from ai_earn.dashboard_metrics import DashboardMetrics
 from ai_earn.local_server import DASHBOARD_ROOT, EarnOSHandler, EarnOSHTTPServer
-from ai_earn.marketplace_engine import MarketplaceEngine
+from ai_earn.marketplace_engine import EtsyOpenAPIPublisher, MarketplaceEngine, MarketplaceEngineError, ShopifyAdminPublisher
 from ai_earn.opportunities import Opportunities
 from ai_earn.opportunity_agent import OpportunityAgent, sanitize_external_text
 from ai_earn.opportunity_intel import OpportunityIntelError, OpportunityIntelService
@@ -370,6 +370,98 @@ class EarnOSEnginesTests(unittest.TestCase):
         earn = json.loads(earn_raw)["data"]
         self.assertEqual(earn["digital_product_metrics"]["products_count"], 1)
         self.assertEqual(earn["digital_product_metrics"]["listings_count"], 1)
+        self.assertIn("source_roi", earn)
+
+        # Verify #productResearchForm UI payload & source run-due over HTTP
+        st_pr, _, pr_ui_raw = req(
+            "POST",
+            "/api/v1/workspace/product-research",
+            {
+                "title": "Consultant Rate Sheet",
+                "product_type": "spreadsheet_xlsx",
+                "problem": "Underpricing retainer scopes",
+                "target_customer": "Solo consultants",
+                "proposed_price_paise": 79900,
+            },
+            csrf,
+        )
+        self.assertEqual(st_pr, 201)
+        self.assertIn("799.00", json.loads(pr_ui_raw)["data"]["report"]["pricing_notes"])
+
+        st_due, _, due_raw = req("POST", "/api/v1/workspace/intel/sources/run-due", {}, csrf)
+        self.assertEqual(st_due, 200)
+        self.assertEqual(json.loads(due_raw)["data"]["runs"], [])
+
+        # Confirm manual publication URL over HTTP
+        st_conf, _, conf_raw = req(
+            "POST",
+            f"/api/v1/workspace/marketplace/listings/{lid}/confirm-manual",
+            {"external_url": "https://gumroad.com/l/http-sheet-pack"},
+            csrf,
+        )
+        self.assertEqual(st_conf, 200)
+        self.assertEqual(json.loads(conf_raw)["data"]["listing"]["status"], "published")
+
+    def test_official_marketplace_http_adapters_and_source_roi(self) -> None:
+        tok = self.t1
+        seen_urls: list[str] = []
+
+        def shopify_opener(req_obj, timeout=12):
+            seen_urls.append(req_obj.full_url)
+            self.assertEqual(req_obj.get_header("X-shopify-access-token"), "shpat_test_123")
+            return _FakeResp(json.dumps({"product": {"id": 9901, "handle": "calc-kit", "status": "active"}}).encode(), 201)
+
+        def etsy_opener(req_obj, timeout=12):
+            seen_urls.append(req_obj.full_url)
+            self.assertEqual(req_obj.get_header("X-api-key"), "etsy_key_123")
+            return _FakeResp(json.dumps({"listing_id": 554433, "url": "https://www.etsy.com/listing/554433"}).encode(), 201)
+
+        prods = Products(self.auth, self.state)
+        pid = prods.create(tok, "Adapter Pack", "Automation kit", "1.0.0", 49900, operation_key="mp_adapt_1")
+        mp = MarketplaceEngine(
+            self.auth,
+            self.state,
+            publishers={
+                "shopify": ShopifyAdminPublisher(shop="my-demo-shop", access_token="shpat_test_123", opener=shopify_opener),
+                "etsy": EtsyOpenAPIPublisher(shop_id="123456", api_key="etsy_key_123", oauth_token="oauth_tok", opener=etsy_opener),
+            },
+        )
+        channels = {c["provider"]: c for c in mp.list_supported_channels()}
+        self.assertTrue(channels["shopify"]["configured"])
+        self.assertTrue(channels["etsy"]["configured"])
+        self.assertFalse(channels["gumroad"]["configured"])
+
+        sh_lst = mp.create_listing_draft(tok, product_id=pid, provider="shopify")
+        sh_pub = mp.approve_and_publish(tok, sh_lst["id"], confirm_publish=True)
+        self.assertEqual(sh_pub["status"], "published")
+        self.assertEqual(sh_pub["external_listing_id"], "9901")
+        self.assertEqual(sh_pub["external_url"], "https://my-demo-shop.myshopify.com/products/calc-kit")
+
+        et_lst = mp.create_listing_draft(tok, product_id=pid, provider="etsy")
+        et_pub = mp.approve_and_publish(tok, et_lst["id"], confirm_publish=True)
+        self.assertEqual(et_pub["status"], "published")
+        self.assertEqual(et_pub["external_listing_id"], "554433")
+        self.assertEqual(len(seen_urls), 2)
+
+        with self.assertRaises(MarketplaceEngineError):
+            ShopifyAdminPublisher(shop="https://evil.internal", access_token="tok")
+
+        # Verify source_roi reflects real persisted opportunities grouped by source
+        opps = Opportunities(self.auth, self.state)
+        opps.create(
+            tok,
+            "GitHub Contract",
+            "https://github.com/org/repo/issues/1",
+            250000,
+            operation_key="roi_opp_1",
+            risk_level="low",
+            skill_tags="python",
+            source_type="connector",
+            connector_id="github-public",
+        )
+        orch = AgentOrchestrator(self.auth, self.state)
+        intel = orch.get_earnings_intelligence(tok)
+        self.assertTrue(any(r["source"] == "github-public" and r["estimated_pipeline_paise"] == 250000 for r in intel["source_roi"]))
 
 
 if __name__ == "__main__":

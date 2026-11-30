@@ -1968,7 +1968,7 @@ function populateProductSelectors(products) {
 }
 
 function clearEarnOsEngines() {
-  ["intelSourcesList", "intelRadarList", "productResearchList", "factoryJobsList", "mpChannelsSummary", "mpListingsList", "marketingAssetsList", "orchRunsList", "earningsIntelRows"].forEach((id) => {
+  ["intelSourcesList", "intelSyncRunsList", "intelRadarList", "productResearchList", "factoryJobsList", "mpChannelsSummary", "mpListingsList", "marketingAssetsList", "orchRunsList", "earningsIntelRows"].forEach((id) => {
     const el = $(id);
     if (el) el.innerHTML = '<div class="empty">Sign in to view live Earn OS data.</div>';
   });
@@ -1978,9 +1978,10 @@ function clearEarnOsEngines() {
 async function refreshEarnOsEngines() {
   if (!apiState.account) return;
   const safeGet = (url) => apiJson(url).catch(() => null);
-  const [profRes, srcRes, radarRes, prRes, jobsRes, chanRes, listRes, mktRes, agentsRes, earnRes] = await Promise.all([
+  const [profRes, srcRes, runsRes, radarRes, prRes, jobsRes, chanRes, listRes, mktRes, agentsRes, earnRes] = await Promise.all([
     safeGet("/api/v1/workspace/intel/profile"),
     safeGet("/api/v1/workspace/intel/sources"),
+    safeGet("/api/v1/workspace/intel/sync-runs?limit=15"),
     safeGet("/api/v1/workspace/intel/radar?limit=20"),
     safeGet("/api/v1/workspace/product-research?limit=20"),
     safeGet("/api/v1/workspace/factory/jobs?limit=20"),
@@ -2015,6 +2016,23 @@ async function refreshEarnOsEngines() {
           "</div></article>"
         ).join("")
       : '<div class="empty">No sources registered yet. Register a GitHub repo, RSS feed, or manual URL above.</div>';
+  }
+
+  const syncRunsEl = $("intelSyncRunsList");
+  if (syncRunsEl && runsRes) {
+    const runs = runsRes.items || [];
+    syncRunsEl.innerHTML = runs.length
+      ? runs.map((r) =>
+          '<article class="live-record"><div class="live-record-main"><strong>Run ' + escapeHtml(r.id.slice(0, 8)) + " · " + escapeHtml(r.status) + "</strong>" +
+          "<small>Fetched " + count(r.fetched_count || 0) + " · Imported " + count(r.imported_count || 0) + " · Deduped " + count(r.deduplicated_count || 0) +
+          (r.error_detail ? " · " + escapeHtml(r.error_detail) : "") + "</small></div>" +
+          '<div class="live-record-actions">' +
+          (r.status === "running"
+            ? '<button type="button" class="button ghost" data-sync-cancel="' + escapeHtml(r.id) + '">Cancel</button>'
+            : "") +
+          "</div></article>"
+        ).join("")
+      : '<div class="empty">No sync runs recorded yet.</div>';
   }
 
   const radarEl = $("intelRadarList");
@@ -2052,22 +2070,30 @@ async function refreshEarnOsEngines() {
   if (jobsEl && jobsRes) {
     const jobs = jobsRes.items || [];
     jobsEl.innerHTML = jobs.length
-      ? jobs.map((j) =>
-          '<article class="live-record"><div class="live-record-main"><strong>' + escapeHtml(j.product_type) + " · " + escapeHtml(j.stage) + "</strong>" +
-          "<small>Status: " + escapeHtml(j.status) + " · Attempts: " + escapeHtml(String(j.attempts || 0)) +
-          (j.qa_report && j.qa_report.passed ? " · QA PASSED" : "") + "</small></div>" +
-          '<div class="live-record-actions">' +
-          (j.stage === "generation_queued" || j.stage === "failed"
-            ? '<button type="button" class="button" data-job-act="run" data-job-id="' + escapeHtml(j.id) + '">Run build &amp; QA</button>'
-            : "") +
-          (j.stage === "quality_review"
-            ? '<button type="button" class="button primary" data-job-act="approve" data-job-id="' + escapeHtml(j.id) + '">Approve ready_to_sell</button>'
-            : "") +
-          (j.has_package
-            ? '<a class="button ghost" href="/api/v1/workspace/factory/jobs/' + encodeURIComponent(j.id) + '/download" download>Download ZIP</a>'
-            : "") +
-          "</div></article>"
-        ).join("")
+      ? jobs.map((j) => {
+          const qa = j.qa_report || {};
+          const checks = Array.isArray(qa.checks)
+            ? qa.checks.map((c) => escapeHtml((c.name || "check") + ":" + (c.passed ? "ok" : "fail"))).join(", ")
+            : "";
+          return '<article class="live-record"><div class="live-record-main"><strong>' + escapeHtml(j.product_type) + " · " + escapeHtml(j.stage) + "</strong>" +
+            "<small>Status: " + escapeHtml(j.status) + " · Attempts: " + escapeHtml(String(j.attempts || 0)) +
+            (qa.passed ? " · QA PASSED" : (qa.passed === false ? " · QA FAILED" : "")) + "</small>" +
+            (checks || j.error_detail
+              ? '<div class="live-record-details"><span>' + (checks ? "QA checks: " + checks : "") + (j.error_detail ? " · Error: " + escapeHtml(j.error_detail) : "") + "</span></div>"
+              : "") +
+            "</div>" +
+            '<div class="live-record-actions">' +
+            (j.stage === "generation_queued" || j.stage === "failed"
+              ? '<button type="button" class="button" data-job-act="run" data-job-id="' + escapeHtml(j.id) + '">' + (j.stage === "failed" ? "Retry build &amp; QA" : "Run build &amp; QA") + "</button>"
+              : "") +
+            (j.stage === "quality_review"
+              ? '<button type="button" class="button primary" data-job-act="approve" data-job-id="' + escapeHtml(j.id) + '">Approve ready_to_sell</button>'
+              : "") +
+            (j.has_package
+              ? '<a class="button ghost" href="/api/v1/workspace/factory/jobs/' + encodeURIComponent(j.id) + '/download" download>Download ZIP</a>'
+              : "") +
+            "</div></article>";
+        }).join("")
       : '<div class="empty">No factory build jobs queued yet.</div>';
   }
 
@@ -2075,7 +2101,7 @@ async function refreshEarnOsEngines() {
   if (chEl && chanRes) {
     chEl.innerHTML = (chanRes.items || []).map((c) =>
       '<div class="row"><div><b>' + escapeHtml(c.label) + "</b><small>" + escapeHtml(c.notes) + "</small></div>" +
-      "<strong>" + (c.supports_api_publish ? "API + Manual" : "Manual export pack") + "</strong></div>"
+      "<strong>" + (c.supports_api_publish ? (c.configured ? "API configured" : "API (unconfigured -> Manual)") : "Manual export pack") + "</strong></div>"
     ).join("");
   }
 
@@ -2085,10 +2111,18 @@ async function refreshEarnOsEngines() {
     mpEl.innerHTML = ls.length
       ? ls.map((l) =>
           '<article class="live-record"><div class="live-record-main"><strong>' + escapeHtml(l.title) + "</strong>" +
-          "<small>" + escapeHtml(l.provider || l.channel) + " · " + escapeHtml(l.status) + " (" + escapeHtml(l.verification) + ") · " + rupees(l.price_paise || 0) + "</small></div>" +
+          "<small>" + escapeHtml(l.provider || l.channel) + " · " + escapeHtml(l.status) + " (" + escapeHtml(l.verification) + ") · " + rupees(l.price_paise || 0) + "</small>" +
+          (l.external_url || l.manual_export_path
+            ? '<div class="live-record-details"><span>' + escapeHtml(l.external_url || ("Export: " + l.manual_export_path)) + "</span></div>"
+            : "") +
+          "</div>" +
           '<div class="live-record-actions">' +
-          (l.status === "draft"
+          (l.status === "draft" || l.status === "publish_failed"
             ? '<button type="button" class="button" data-mp-publish="' + escapeHtml(l.id) + '">Prepare / Publish</button>'
+            : "") +
+          (l.status === "manual_publication_required"
+            ? '<input class="input" type="url" placeholder="https://..." aria-label="External listing URL" data-mp-confirm-url="' + escapeHtml(l.id) + '">' +
+              '<button type="button" class="button primary" data-mp-confirm="' + escapeHtml(l.id) + '">Confirm published URL</button>'
             : "") +
           "</div></article>"
         ).join("")
@@ -2128,12 +2162,30 @@ async function refreshEarnOsEngines() {
   if (earnEl && earnRes && earnRes.pipeline_vs_verified) {
     const p = earnRes.pipeline_vs_verified;
     const conv = earnRes.conversion_metrics || {};
+    const dpm = earnRes.digital_product_metrics || {};
+    const roi = Array.isArray(earnRes.source_roi) ? earnRes.source_roi : [];
+    const roiRows = roi.map((r) =>
+      '<div class="row"><div><b>Source: ' + escapeHtml(r.source) + "</b><small>" + count(r.opportunities_count || 0) + " opps · " + count(r.active_count || 0) + " active</small></div><strong>" + rupees(r.estimated_pipeline_paise || 0) + " pipeline</strong></div>"
+    ).join("");
     earnEl.innerHTML =
       '<div class="row"><div><b>Estimated active pipeline</b><small>Unverified opportunities</small></div><strong>' + rupees(p.estimated_pipeline_paise || 0) + "</strong></div>" +
       '<div class="row"><div><b>Proposed / Accepted orders</b><small>Proposed ' + rupees(p.proposed_paise || 0) + " · Orders " + rupees(p.accepted_orders_paise || 0) + "</small></div><strong>" + rupees(p.invoiced_paise || 0) + " invoiced</strong></div>" +
       '<div class="row"><div><b>Unverified payments</b><small>Initiated ' + rupees(p.initiated_unverified_paise || 0) + ' · Settled-unverified ' + rupees(p.settled_unverified_paise || 0) + '</small></div><strong class="tone-warn">Unverified</strong></div>' +
       '<div class="row"><div><b>Verified received income</b><small class="tone-ok">Ledger verified credits minus costs (' + rupees(p.expenses_paise || 0) + ' exp, ' + rupees(p.fees_paise || 0) + ' fees)</small></div><strong class="tone-ok">' + rupees(p.verified_received_paise || 0) + ' (Net ' + rupees(p.net_profit_paise || 0) + ')</strong></div>' +
-      '<div class="row"><div><b>Proposal win rate</b><small>' + count(conv.proposals_accepted || 0) + ' / ' + count(conv.proposals_total || 0) + ' proposals</small></div><strong>' + escapeHtml(String(Math.round((conv.proposal_win_rate || 0) * 100))) + '%</strong></div>';
+      '<div class="row"><div><b>Digital product sales</b><small>Verified ' + rupees(dpm.verified_sales_paise || 0) + ' · Unverified ' + rupees(dpm.unverified_sales_paise || 0) + '</small></div><strong>' + count(dpm.published_listings_count || 0) + ' / ' + count(dpm.listings_count || 0) + ' live listings</strong></div>' +
+      '<div class="row"><div><b>Proposal win rate</b><small>' + count(conv.proposals_accepted || 0) + ' / ' + count(conv.proposals_total || 0) + ' proposals</small></div><strong>' + escapeHtml(String(Math.round((conv.proposal_win_rate || 0) * 100))) + '%</strong></div>' +
+      roiRows;
+  }
+
+  const intEl = $("integrationStatus");
+  if (intEl && (srcRes || chanRes)) {
+    const srcItems = (srcRes && srcRes.items) || [];
+    const chanItems = (chanRes && chanRes.items) || [];
+    const rows = [
+      ...srcItems.map((s) => '<div class="row"><div><b>Source: ' + escapeHtml(s.source_name) + "</b><small>" + escapeHtml(s.source_id) + "</small></div><strong>" + escapeHtml(s.status) + "</strong></div>"),
+      ...chanItems.map((c) => '<div class="row"><div><b>Channel: ' + escapeHtml(c.label) + "</b><small>" + escapeHtml(c.auth_type) + "</small></div><strong>" + (c.configured ? "configured" : "manual export") + "</strong></div>"),
+    ];
+    if (rows.length) intEl.innerHTML = rows.join("");
   }
 }
 
@@ -2185,6 +2237,39 @@ function initEarnOsEngines() {
 
   const refreshRadar = $("refreshRadarBtn");
   if (refreshRadar) refreshRadar.addEventListener("click", () => refreshEarnOsEngines());
+
+  const runDueBtn = $("runDueSyncsBtn");
+  if (runDueBtn) {
+    runDueBtn.addEventListener("click", async () => {
+      if (!apiState.account) { showToast("Sign in first.", "error"); return; }
+      try {
+        const res = await apiJson("/api/v1/workspace/intel/sources/run-due", {
+          method: "POST",
+          headers: hdrs(),
+          body: "{}",
+        });
+        showToast("Ran " + count((res.runs || []).length) + " due source sync(s).", "success");
+        await Promise.all([refreshEarnOsEngines(), loadLiveResource("opportunities")]);
+      } catch (err) { showToast(err.message, "error"); }
+    });
+  }
+
+  const syncRunsList = $("intelSyncRunsList");
+  if (syncRunsList) {
+    syncRunsList.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-sync-cancel]");
+      if (!btn || !apiState.account) return;
+      try {
+        await apiJson("/api/v1/workspace/intel/sync-runs/" + encodeURIComponent(btn.dataset.syncCancel) + "/cancel", {
+          method: "POST",
+          headers: hdrs(),
+          body: "{}",
+        });
+        showToast("Sync run cancelled.", "success");
+        await refreshEarnOsEngines();
+      } catch (err) { showToast(err.message, "error"); }
+    });
+  }
 
   const srcList = $("intelSourcesList");
   if (srcList) {
@@ -2338,17 +2423,37 @@ function initEarnOsEngines() {
   const mpList = $("mpListingsList");
   if (mpList) {
     mpList.addEventListener("click", async (e) => {
-      const btn = e.target.closest("[data-mp-publish]");
-      if (!btn || !apiState.account) return;
-      try {
-        await apiJson("/api/v1/workspace/marketplace/listings/" + encodeURIComponent(btn.dataset.mpPublish) + "/publish", {
-          method: "POST",
-          headers: hdrs(),
-          body: JSON.stringify({ confirm_publish: true }),
-        });
-        showToast("Listing processed.", "success");
-        await refreshEarnOsEngines();
-      } catch (err) { showToast(err.message, "error"); }
+      const pubBtn = e.target.closest("[data-mp-publish]");
+      const confBtn = e.target.closest("[data-mp-confirm]");
+      if (!apiState.account) return;
+      if (pubBtn) {
+        try {
+          await apiJson("/api/v1/workspace/marketplace/listings/" + encodeURIComponent(pubBtn.dataset.mpPublish) + "/publish", {
+            method: "POST",
+            headers: hdrs(),
+            body: JSON.stringify({ confirm_publish: true }),
+          });
+          showToast("Listing processed.", "success");
+          await refreshEarnOsEngines();
+        } catch (err) { showToast(err.message, "error"); }
+      } else if (confBtn) {
+        const lid = confBtn.dataset.mpConfirm;
+        const urlInput = mpList.querySelector('[data-mp-confirm-url="' + CSS.escape(lid) + '"]');
+        const externalUrl = urlInput ? urlInput.value.trim() : "";
+        if (!externalUrl.startsWith("https://")) {
+          showToast("Enter a valid https:// external listing URL.", "error");
+          return;
+        }
+        try {
+          await apiJson("/api/v1/workspace/marketplace/listings/" + encodeURIComponent(lid) + "/confirm-manual", {
+            method: "POST",
+            headers: hdrs(),
+            body: JSON.stringify({ external_url: externalUrl }),
+          });
+          showToast("Manual publication URL confirmed.", "success");
+          await refreshEarnOsEngines();
+        } catch (err) { showToast(err.message, "error"); }
+      }
     });
   }
 

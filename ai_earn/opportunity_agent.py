@@ -136,13 +136,13 @@ class OpportunityAgent:
 
         skills_text = ", ".join(matched) if matched else (", ".join(profile["skills"]) or "the core requirements listed")
         cover_letter = (
-            f"Draft Application (Editable — Requires Owner Review & Approval)\n\n"
+            "Draft Application (Editable — Requires Owner Review & Approval)\n\n"
             f"Subject: Proposal for {safe_title}\n\n"
-            f"Hello,\n\n"
+            "Hello,\n\n"
             f"I reviewed your listing ({opp.get('source_url', '')}) and would like to submit an application.\n"
             f"Relevant skills from my profile: {skills_text}.\n"
             + (f"Areas to clarify during scoping: {', '.join(missing)}.\n" if missing else "")
-            + f"Proposed delivery plan:\n" + "\n".join(project_plan)
+            + "Proposed delivery plan:\n" + "\n".join(project_plan)
             + (f"\n\nAI drafting notes (unverified draft): {ai_note}" if ai_note else "")
             + "\n\nNote: No past work or references were fabricated. Review and edit before sending."
         )[:7800]

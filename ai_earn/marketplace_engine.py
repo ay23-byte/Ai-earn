@@ -17,7 +17,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
@@ -25,6 +28,158 @@ from .auth import AccessDenied, AuthService
 from .products import Products
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
+
+_HTTP_TIMEOUT_SECONDS = 12
+_MAX_API_RESPONSE_BYTES = 262_144
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        return None
+
+
+def _default_marketplace_opener(request: urllib.request.Request, *, timeout: int = _HTTP_TIMEOUT_SECONDS) -> Any:
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        _NoRedirectHandler(),
+    ).open(request, timeout=timeout)
+
+
+class ShopifyAdminPublisher:
+    """Official Shopify Admin REST API product draft/publish adapter."""
+
+    def __init__(
+        self,
+        *,
+        shop: str,
+        access_token: str,
+        opener: Callable[..., Any] | None = None,
+    ) -> None:
+        clean_shop = shop.strip().lower().removesuffix(".myshopify.com")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", clean_shop):
+            raise MarketplaceEngineError("Invalid Shopify shop slug.")
+        clean_token = access_token.strip()
+        if not clean_token:
+            raise MarketplaceEngineError("Shopify Admin access token is required.")
+        self._shop = clean_shop
+        self._token = clean_token
+        self._opener: Callable[..., Any] = opener if opener is not None else _default_marketplace_opener
+
+    def __call__(self, listing: dict[str, Any]) -> dict[str, Any]:
+        url = f"https://{self._shop}.myshopify.com/admin/api/2024-10/products.json"
+        price_str = f"{(int(listing.get('price_paise') or 0) / 100):.2f}"
+        body_payload = {
+            "product": {
+                "title": str(listing.get("title") or "")[:200],
+                "body_html": str(listing.get("description") or "")[:5000],
+                "tags": ", ".join(listing.get("tags") or []),
+                "status": "draft",
+                "variants": [{"price": price_str}],
+            }
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body_payload, ensure_ascii=True).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "X-Shopify-Access-Token": self._token,
+            },
+            method="POST",
+        )
+        resp = self._opener(req, timeout=_HTTP_TIMEOUT_SECONDS)
+        try:
+            status = resp.getcode()
+            if type(status) is int and not 200 <= status < 300:
+                raise MarketplaceEngineError(f"Shopify API returned HTTP {status}.")
+            raw = resp.read(_MAX_API_RESPONSE_BYTES + 1)
+        finally:
+            resp.close()
+        if not isinstance(raw, bytes) or len(raw) > _MAX_API_RESPONSE_BYTES:
+            raise MarketplaceEngineError("Shopify response exceeded 256 KB safety limit.")
+        data = json.loads(raw.decode("utf-8"))
+        prod = data.get("product") if isinstance(data, dict) else None
+        if not isinstance(prod, dict) or not prod.get("id"):
+            raise MarketplaceEngineError("Shopify response missing created product id.")
+        pid = str(prod["id"])
+        handle = str(prod.get("handle") or pid).strip("/")
+        ext_url = f"https://{self._shop}.myshopify.com/admin/products/{urllib.parse.quote(pid)}"
+        if handle and prod.get("status") == "active":
+            ext_url = f"https://{self._shop}.myshopify.com/products/{urllib.parse.quote(handle)}"
+        return {"external_id": pid, "external_url": ext_url}
+
+
+class EtsyOpenAPIPublisher:
+    """Official Etsy Open API v3 draft listing adapter."""
+
+    def __init__(
+        self,
+        *,
+        shop_id: str,
+        api_key: str,
+        oauth_token: str,
+        opener: Callable[..., Any] | None = None,
+    ) -> None:
+        clean_shop_id = shop_id.strip()
+        if not re.fullmatch(r"[0-9]{1,20}", clean_shop_id):
+            raise MarketplaceEngineError("Invalid Etsy shop_id.")
+        if not api_key.strip() or not oauth_token.strip():
+            raise MarketplaceEngineError("Etsy API key and OAuth token are required.")
+        self._shop_id = clean_shop_id
+        self._api_key = api_key.strip()
+        self._oauth_token = oauth_token.strip()
+        self._opener: Callable[..., Any] = opener if opener is not None else _default_marketplace_opener
+
+    def __call__(self, listing: dict[str, Any]) -> dict[str, Any]:
+        url = f"https://openapi.etsy.com/v3/application/shops/{self._shop_id}/listings"
+        payload = {
+            "quantity": 999,
+            "title": str(listing.get("title") or "")[:140],
+            "description": str(listing.get("description") or "")[:5000],
+            "price": round(int(listing.get("price_paise") or 0) / 100.0, 2),
+            "who_made": "i_did",
+            "when_made": "made_to_order",
+            "taxonomy_id": 2078,
+            "type": "download",
+            "tags": [str(t)[:20] for t in (listing.get("tags") or [])[:13]],
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload, ensure_ascii=True).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "x-api-key": self._api_key,
+                "Authorization": f"Bearer {self._oauth_token}",
+            },
+            method="POST",
+        )
+        resp = self._opener(req, timeout=_HTTP_TIMEOUT_SECONDS)
+        try:
+            status = resp.getcode()
+            if type(status) is int and not 200 <= status < 300:
+                raise MarketplaceEngineError(f"Etsy API returned HTTP {status}.")
+            raw = resp.read(_MAX_API_RESPONSE_BYTES + 1)
+        finally:
+            resp.close()
+        if not isinstance(raw, bytes) or len(raw) > _MAX_API_RESPONSE_BYTES:
+            raise MarketplaceEngineError("Etsy response exceeded 256 KB safety limit.")
+        data = json.loads(raw.decode("utf-8"))
+        lid = str(data.get("listing_id") or "").strip() if isinstance(data, dict) else ""
+        if not lid:
+            raise MarketplaceEngineError("Etsy response missing listing_id.")
+        ext_url = str(data.get("url") or f"https://www.etsy.com/listing/{urllib.parse.quote(lid)}").strip()
+        if not ext_url.startswith("https://"):
+            ext_url = f"https://www.etsy.com/listing/{urllib.parse.quote(lid)}"
+        return {"external_id": lid, "external_url": ext_url}
 
 _CHANNELS = {
     "gumroad": {
@@ -97,9 +252,28 @@ class MarketplaceEngine:
         self._products = Products(auth, state)
         self._publishers = dict(publishers or {})
 
-    @staticmethod
-    def list_supported_channels() -> list[dict[str, Any]]:
-        return [{"provider": k, "channel": k, **v} for k, v in _CHANNELS.items()]
+    def _resolve_publisher(self, provider: str) -> Callable[[dict[str, Any]], dict[str, Any]] | None:
+        if provider in self._publishers:
+            return self._publishers[provider]
+        if provider == "shopify":
+            shop = os.environ.get("AI_EARN_SHOPIFY_SHOP", "").strip()
+            tok = os.environ.get("AI_EARN_SHOPIFY_TOKEN", "").strip()
+            if shop and tok:
+                return ShopifyAdminPublisher(shop=shop, access_token=tok)
+        if provider == "etsy":
+            shop_id = os.environ.get("AI_EARN_ETSY_SHOP_ID", "").strip()
+            api_key = os.environ.get("AI_EARN_ETSY_API_KEY", "").strip()
+            oauth_tok = os.environ.get("AI_EARN_ETSY_OAUTH_TOKEN", "").strip()
+            if shop_id and api_key and oauth_tok:
+                return EtsyOpenAPIPublisher(shop_id=shop_id, api_key=api_key, oauth_token=oauth_tok)
+        return None
+
+    def list_supported_channels(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for k, v in _CHANNELS.items():
+            configured = k == "manual_export" or self._resolve_publisher(k) is not None
+            out.append({"provider": k, "channel": k, "configured": configured, **v})
+        return out
 
     def create_listing_draft(
         self,
@@ -186,7 +360,7 @@ class MarketplaceEngine:
         """Approve a listing; execute API publish ONLY if confirm_publish=True and an authorized publisher exists, otherwise write manual export pack."""
         listing = self.get_listing(token, listing_id)
         provider = listing["provider"]
-        publisher = self._publishers.get(provider)
+        publisher = self._resolve_publisher(provider)
 
         if not confirm_publish:
             with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
