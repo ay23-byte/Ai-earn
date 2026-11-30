@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 import secrets
+import threading
+import time
 from typing import Any
 
 from .ai_assistant import ApprovalQueue
@@ -45,10 +47,16 @@ class OrchestratorError(Exception):
 class AgentOrchestrator:
     """Earnings truth engine & permission-tiered AI orchestrator."""
 
-    def __init__(self, auth: AuthService, state: StateStorage) -> None:
+    def __init__(
+        self,
+        auth: AuthService,
+        state: StateStorage,
+        *,
+        intel_service: OpportunityIntelService | None = None,
+    ) -> None:
         self._auth = auth
         self._state = state
-        self._intel = OpportunityIntelService(auth, state)
+        self._intel = intel_service if intel_service is not None else OpportunityIntelService(auth, state)
         self._opp_agent = OpportunityAgent(auth, state)
         self._research = ProductResearchEngine(auth, state)
         self._approvals = ApprovalQueue(auth, state)
@@ -360,3 +368,164 @@ class AgentOrchestrator:
             "started_at": row["started_at"],
             "finished_at": row["finished_at"],
         }
+
+    def recover_stale_runs(self, token: str, *, stale_seconds: int = 300) -> dict[str, Any]:
+        """Recover expired product build leases and expire overdue pending approvals."""
+        if type(stale_seconds) is not int or not 1 <= stale_seconds <= 86400:
+            raise OrchestratorError("stale_seconds must be 1..86400.")
+        recovered_jobs = 0
+        expired_approvals = 0
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            if conn.execute("PRAGMA user_version").fetchone()[0] < 31:
+                raise StateStorageError("State schema version 31 is required.")
+            stale_cutoff = now - stale_seconds
+            cur_jobs = conn.execute(
+                "UPDATE product_jobs SET stage='generation_queued', status='queued', lease_id='', leased_until=0, "
+                "error_detail='Recovered from expired build lease', updated_at=? "
+                "WHERE owner_id=? AND status='running' AND ((leased_until > 0 AND leased_until <= ?) OR updated_at <= ?)",
+                (now, owner, now, stale_cutoff),
+            )
+            recovered_jobs = int(cur_jobs.rowcount or 0)
+
+            pending_runs = conn.execute(
+                "SELECT id, output_json FROM agent_runs WHERE owner_id=? AND status='approval_required'",
+                (owner,),
+            ).fetchall()
+            for r in pending_runs:
+                try:
+                    meta = json.loads(r["output_json"])
+                    expires_at = int(meta.get("expires_at", 0))
+                except Exception:
+                    expires_at = 0
+                if expires_at > 0 and now > expires_at:
+                    conn.execute(
+                        "UPDATE agent_runs SET status='failed', error_detail='Approval TTL expired', finished_at=? WHERE id=? AND owner_id=?",
+                        (now, r["id"], owner),
+                    )
+                    expired_approvals += 1
+        return {
+            "recovered_product_jobs": recovered_jobs,
+            "expired_approvals": expired_approvals,
+            "checked_at": int(self._auth.clock()),
+        }
+
+    def run_scheduled_cycle(
+        self,
+        token: str,
+        *,
+        sync_sources: bool = True,
+        force_sync: bool = False,
+        max_scout_items: int = 10,
+    ) -> dict[str, Any]:
+        """Execute a safe autonomous background cycle: recover stale runs, sync due sources, and run read-only agents.
+
+        Consequential human approval gates and emergency stop are strictly enforced.
+        """
+        if self.is_emergency_stopped(token):
+            raise OrchestratorError("Emergency stop is active. Scheduled cycle halted.")
+
+        recovery = self.recover_stale_runs(token)
+        synced_sources: list[dict[str, Any]] = []
+        source_errors: list[dict[str, str]] = []
+        now = int(self._auth.clock())
+
+        if sync_sources:
+            sources = self._intel.list_sources(token)
+            for src in sources:
+                if src.get("paused"):
+                    continue
+                last_sync = int(src.get("last_synced_at") or 0)
+                interval = int(src.get("poll_interval_seconds") or 3600)
+                if not force_sync and last_sync > 0 and (now - last_sync) < interval:
+                    continue
+                try:
+                    res = self._intel.sync_source(token, src["id"])
+                    synced_sources.append({
+                        "source_id": src["id"],
+                        "fetched": res.get("fetched", 0),
+                        "imported": res.get("imported", 0),
+                    })
+                except Exception as exc:
+                    source_errors.append({"source_id": src["id"], "error": str(exc)[:200]})
+
+        scout_run = self.dispatch_agent(
+            token,
+            agent_name="opportunity_scout",
+            payload={"limit": max(1, min(50, int(max_scout_items)))},
+        )
+        finance_run = self.dispatch_agent(token, agent_name="finance_auditor", payload={})
+        return {
+            "recovery": recovery,
+            "synced_sources": synced_sources,
+            "source_errors": source_errors,
+            "scout_run_id": scout_run["id"],
+            "finance_run_id": finance_run["id"],
+            "ran_at": now,
+        }
+
+
+class AgentScheduler:
+    """Thread-safe periodic runner for AgentOrchestrator.run_scheduled_cycle."""
+
+    def __init__(
+        self,
+        orchestrator: AgentOrchestrator,
+        token: str,
+        *,
+        interval_seconds: float = 300.0,
+    ) -> None:
+        if interval_seconds <= 0:
+            raise OrchestratorError("interval_seconds must be positive.")
+        self._orch = orchestrator
+        self._token = token
+        self._interval = float(interval_seconds)
+        self._stop_event = threading.Event()
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._cycles_completed = 0
+        self._last_run_at: float | None = None
+        self._last_error: str = ""
+        self._last_summary: dict[str, Any] | None = None
+
+    def start(self) -> None:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop_event.clear()
+            self._thread = threading.Thread(target=self._loop, name="earn-os-scheduler", daemon=True)
+            self._thread.start()
+
+    def _loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                summary = self._orch.run_scheduled_cycle(self._token)
+                with self._lock:
+                    self._cycles_completed += 1
+                    self._last_run_at = time.time()
+                    self._last_error = ""
+                    self._last_summary = summary
+            except Exception as exc:
+                with self._lock:
+                    self._last_run_at = time.time()
+                    self._last_error = str(exc)[:300]
+            if self._stop_event.wait(self._interval):
+                break
+
+    def stop(self, timeout: float = 2.0) -> None:
+        self._stop_event.set()
+        with self._lock:
+            th = self._thread
+        if th is not None and th.is_alive():
+            th.join(timeout=timeout)
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            running = self._thread is not None and self._thread.is_alive() and not self._stop_event.is_set()
+            return {
+                "running": running,
+                "interval_seconds": self._interval,
+                "cycles_completed": self._cycles_completed,
+                "last_run_at": self._last_run_at,
+                "last_error": self._last_error,
+                "last_summary": self._last_summary,
+            }

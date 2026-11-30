@@ -417,7 +417,7 @@
             <option value="product_builder">product_builder (consequential — TTL approval)</option>
           </select></label>
           <label class="live-field">Payload JSON<input id="orchPayloadInput" name="payload" value="{}" spellcheck="false"></label>
-          <div class="form-actions"><button class="button primary" type="submit">Dispatch agent</button></div>
+          <div class="form-actions"><button class="button primary" type="submit">Dispatch agent</button><button class="button" type="button" id="orchRunCycleBtn">Run scheduled cycle</button><button class="button ghost" type="button" id="orchRecoverBtn">Recover stale runs</button></div>
         </form>
         <div id="orchRunsList" class="live-record-list space-top-sm"><div class="empty">Sign in to inspect specialized agent runs.</div></div>
       </div>
@@ -444,6 +444,8 @@
           <label class="live-field">Deliverable format<select id="prType" name="product_type"><option value="pdf_ebook">PDF eBook / Guide</option><option value="spreadsheet_xlsx">Excel / OOXML Spreadsheet (.xlsx)</option><option value="notion_template">Notion + CSV Template</option><option value="python_tool">Python Utility Package</option><option value="website_asset">Website / HTML+CSS+JS Asset</option></select></label>
           <label class="live-field">Core problem<input id="prProblem" name="problem" maxlength="300" required placeholder="e.g. Tracking multi-client invoices and fees"></label>
           <label class="live-field">Target customer<input id="prTarget" name="target_customer" maxlength="200" required placeholder="e.g. Independent consultants"></label>
+          <label class="live-field">Evidence URLs (comma-separated https)<input id="prEvidenceUrls" name="evidence_urls" maxlength="600" placeholder="https://github.com/..."></label>
+          <label class="live-field">Competitor query (GitHub)<input id="prCompetitorQuery" name="competitor_query" maxlength="120" placeholder="e.g. freelance tax calculator"></label>
           <label class="live-field">Proposed price (paise)<input id="prPrice" name="proposed_price_paise" type="number" min="0" step="100" value="99900"></label>
           <div class="form-actions"><button class="button primary" type="submit">Evaluate viability</button></div>
         </form>
@@ -473,7 +475,7 @@
         <form id="mpListingForm" class="live-form-grid">
           <label class="live-field">Product<select id="mpProductSelect" name="product_id" required><option value="">Select a digital product</option></select></label>
           <label class="live-field">Marketplace channel<select id="mpChannelSelect" name="channel"><option value="manual_export">Manual Export Pack</option><option value="gumroad">Gumroad (read API + manual upload)</option><option value="lemonsqueezy">Lemon Squeezy (read API + manual upload)</option><option value="etsy">Etsy Open API v3</option><option value="shopify">Shopify Admin API</option></select></label>
-          <div class="form-actions"><button class="button primary" type="submit">Create listing draft</button><button class="button" type="button" id="generateMarketingPackBtn">Generate Marketing Pack</button></div>
+          <div class="form-actions"><button class="button primary" type="submit">Create listing draft</button><button class="button" type="button" id="generateMarketingPackBtn">Generate Marketing Pack</button><button class="button ghost" type="button" id="syncMarketplaceSalesBtn">Sync Sales</button></div>
         </form>
         <h3 class="space-top-sm">Listings</h3>
         <div id="mpListingsList" class="live-record-list"><div class="empty">No marketplace listings drafted yet.</div></div>

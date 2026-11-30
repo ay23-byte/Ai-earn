@@ -6,17 +6,17 @@ It is an earning-workflow tool, not an income guarantee, autonomous client-acqui
 
 ## Current capabilities
 
-- **Opportunities:** manual and supported-connector intake, evidence and risk fields, vetting and pursuit workflow.
-- **Services and portfolio:** service catalog, pricing/scope, publication and archive lifecycle.
-- **Proposals:** customer-linked proposal drafting, review, send/accept/reject transitions, and idempotent operations.
-- **CRM and projects:** owner-scoped customer records, notes and requirements, customer-linked projects, project task lifecycle and execution history.
-- **Orders and invoices:** convert an accepted customer-linked proposal into an order; create and issue invoices with local PDF artifacts.
-- **Finance:** expenses, payment records, ledger/reconciliation foundations and explicit verification fields.
-- **AI assistance:** provider abstraction and draft/approval workflows; review and approve consequential actions yourself.
-- **Dashboard and workspace API:** authenticated local workspace endpoints and UI, with the read-only snapshot workflow retained as a fallback.
-- **Security and recovery:** local authentication, owner-scoped data access, audit/idempotency records, private database paths, integrity checks, backup and recovery tooling.
+- **Opportunities & Opportunity Intelligence:** manual and SSRF-validated public-source intake (`github_public`, `rss_feed`, `remoteok_api`), skill-fit radar ranking, prompt-injection sanitization, vetting and pursuit workflow.
+- **Services, portfolio & proposals:** service catalog, pricing/scope, customer-linked proposal drafting, review, send/accept/reject transitions, and idempotent operations.
+- **CRM & projects:** owner-scoped customer records, notes and requirements, customer-linked projects, project task lifecycle and execution history.
+- **Digital Product Research & Product Factory:** 9-factor opportunity scoring with live SSRF-safe HTTP evidence verification (`evidence_checked` only on HTTP 2xx) and GitHub competitor signal lookup; deterministic stdlib generators and QA pipeline producing downloadable ZIP packages across all 5 formats (`pdf_ebook`, `spreadsheet_xlsx`, `notion_template`, `python_tool`, `website_asset`).
+- **Marketplace Distribution, Sales Sync & Marketing Studio:** truthful API draft/active status for Shopify/Etsy (including Etsy digital-file upload), manual export pack workflow (`manual_publication_required` until confirmed), idempotent sales/order/fee/refund reconciliation (`gumroad`, `lemonsqueezy`, `shopify`, `etsy`), and editable marketing asset drafts.
+- **Orders, invoices & finance:** convert accepted customer-linked proposals into orders; create/issue invoices with local PDF artifacts; ledger, expense/fee/refund tracking, and strict separation between pipeline estimates, unverified sales/payments, and operator-verified settled cash.
+- **AI assistance & Multi-Agent Orchestrator:** local Ollama/provider abstraction, read/draft/consequential permission tiers, TTL-bound human approvals, scheduled background cycle (`run_scheduled_cycle` / `AgentScheduler`) with stale-lease recovery, and emergency stop controls.
+- **Dashboard and workspace API:** authenticated local workspace endpoints and 17-section SPA UI, with the read-only snapshot workflow retained as an offline fallback.
+- **Security and recovery:** local authentication, owner-scoped data access, audit/idempotency records, private database paths, schema v31 integrity checks, backup and recovery tooling.
 
-The feature set is evolving. Local task completion does not prove that an external deliverable was sent or accepted. A local invoice does not prove that money was received.
+The feature set is evolving. Local task completion does not prove that an external deliverable was sent or accepted. A local invoice or synced marketplace order does not prove bank settlement (`payment_records.verified` remains `0` until explicitly reconciled).
 
 ## Important safety boundaries
 

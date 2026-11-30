@@ -12,20 +12,32 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from ai_earn.agent_orchestrator import AgentOrchestrator, OrchestratorError
+from ai_earn.agent_orchestrator import AgentOrchestrator, AgentScheduler, OrchestratorError
 from ai_earn.auth import AccessDenied, AuthService
 from ai_earn.auth_storage import AuthStorage
 from ai_earn.connectors.base import ConnectorError
 from ai_earn.connectors.sources import validate_public_fetch_url
 from ai_earn.dashboard_metrics import DashboardMetrics
+from ai_earn.finance import FeeRecords, PaymentRecords, RefundRecords
 from ai_earn.local_server import DASHBOARD_ROOT, EarnOSHandler, EarnOSHTTPServer
-from ai_earn.marketplace_engine import EtsyOpenAPIPublisher, MarketplaceEngine, MarketplaceEngineError, ShopifyAdminPublisher
+from ai_earn.marketplace_engine import (
+    EtsyOpenAPIPublisher,
+    EtsyReceiptsFetcher,
+    GumroadSalesFetcher,
+    LemonSqueezyOrdersFetcher,
+    MarketplaceEngine,
+    MarketplaceEngineError,
+    ShopifyAdminPublisher,
+    ShopifyOrdersFetcher,
+)
 from ai_earn.opportunities import Opportunities
 from ai_earn.opportunity_agent import OpportunityAgent, sanitize_external_text
 from ai_earn.opportunity_intel import OpportunityIntelError, OpportunityIntelService
 from ai_earn.product_factory import ProductFactory, validate_pdf_bytes, validate_xlsx_bytes
-from ai_earn.product_research import ProductResearchEngine
+from ai_earn.product_research import ProductResearchEngine, ProductResearchError
+from ai_earn.product_workspace import ProductSales
 from ai_earn.products import Products
+from ai_earn.state_authorization import _authorized_transaction
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage
 
 
@@ -198,17 +210,53 @@ class EarnOSEnginesTests(unittest.TestCase):
         self.assertTrue(draft_res["requires_human_approval"])
 
     def test_phase_d_product_research_scoring(self):
-        pr = ProductResearchEngine(self.auth, self.state)
-        rep = pr.create_report(
+        def ok_opener(req, timeout=10):
+            if "api.github.com/search/repositories" in req.full_url:
+                return _FakeResp(json.dumps({
+                    "items": [{"full_name": "acme/tax-calc", "html_url": "https://github.com/acme/tax-calc", "stargazers_count": 42, "description": "Tax sheet"}]
+                }).encode())
+            return _FakeResp(b"<html><title>Freelance tax complaints</title><body>Quarterly tax pain</body></html>")
+
+        pr_live = ProductResearchEngine(self.auth, self.state, opener=ok_opener)
+        rep = pr_live.create_report(
             self.t1,
             customer_problem="Freelancers struggle tracking quarterly taxes and invoice fees.",
             target_buyer="Independent consultants",
             evidence_urls=["https://example.org/thread"],
+            competitor_query="freelance tax calculator",
             effort_hours=12,
         )
         self.assertEqual(rep["recommendation"], "build_now")
         self.assertEqual(rep["verification"], "evidence_checked")
         self.assertGreaterEqual(rep["score_total"], 70)
+        self.assertTrue(any("acme/tax-calc" in a for a in rep["alternatives"]))
+        self.assertTrue(rep["score_breakdown"]["evidence_checks"][0]["ok"])
+
+        # Unreachable or 404 URLs MUST stay unverified (never auto-marked evidence_checked)
+        pr_fail = ProductResearchEngine(
+            self.auth,
+            self.state,
+            opener=lambda req, timeout=10: _FakeResp(b"Not Found", status=404),
+        )
+        rep_fail = pr_fail.create_report(
+            self.t1,
+            customer_problem="Niche invoice audit",
+            target_buyer="Consultants",
+            evidence_urls=["https://example.org/missing"],
+            effort_hours=12,
+        )
+        self.assertEqual(rep_fail["verification"], "unverified")
+        self.assertNotEqual(rep_fail["recommendation"], "build_now")
+        self.assertFalse(rep_fail["score_breakdown"]["evidence_checks"][0]["ok"])
+
+        # SSRF / private IP evidence URL is rejected
+        with self.assertRaises(ProductResearchError):
+            pr_live.create_report(
+                self.t1,
+                customer_problem="Test",
+                target_buyer="Buyer",
+                evidence_urls=["https://127.0.0.1/internal"],
+            )
 
     def test_phase_e_all_five_product_generators_qa_and_zip_packaging(self):
         prods = Products(self.auth, self.state)
@@ -241,10 +289,26 @@ class EarnOSEnginesTests(unittest.TestCase):
                         self.assertIn(required, names)
                     if ptype == "pdf_ebook":
                         pdf_entry = [n for n in names if n.endswith(".pdf")][0]
-                        self.assertGreaterEqual(validate_pdf_bytes(zf.read(pdf_entry))["page_count"], 3)
+                        self.assertGreaterEqual(validate_pdf_bytes(zf.read(pdf_entry))["page_count"], 7)
+                        self.assertTrue(any(n.endswith("_action_checklist.md") for n in names))
                     elif ptype == "spreadsheet_xlsx":
                         xlsx_entry = [n for n in names if n.endswith(".xlsx")][0]
-                        self.assertGreaterEqual(validate_xlsx_bytes(zf.read(xlsx_entry))["formula_count"], 4)
+                        xlsx_info = validate_xlsx_bytes(zf.read(xlsx_entry))
+                        self.assertGreaterEqual(xlsx_info["formula_count"], 10)
+                        self.assertEqual(xlsx_info["sheets"], 3)
+                    elif ptype == "notion_template":
+                        self.assertIn("deliverables/tasks_database.csv", names)
+                        self.assertIn("deliverables/metrics_database.csv", names)
+                        self.assertIn("deliverables/sop_checklist.md", names)
+                    elif ptype == "python_tool":
+                        self.assertIn("deliverables/sample_input.csv", names)
+                        self.assertIn("deliverables/tests/test_tool.py", names)
+                        self.assertIn("deliverables/pyproject.toml", names)
+                    elif ptype == "website_asset":
+                        html_txt = zf.read("deliverables/index.html").decode("utf-8")
+                        self.assertIn("estimator", html_txt)
+                        self.assertIn("styles.css", html_txt)
+                        self.assertIn("app.js", html_txt)
 
                 # Cross-owner cannot read package
                 with self.assertRaises(AccessDenied):
@@ -333,14 +397,22 @@ class EarnOSEnginesTests(unittest.TestCase):
         csrf = json.loads(csrf_raw)["data"]["csrf_token"]
         req("POST", "/api/v1/auth/login", {"username": "owner1", "password": "StrongPass!1234"}, csrf)
 
-        # Profile + Product Research + Product + Factory ZIP + Marketplace + Marketing + Agents + Earnings Intel
+        # Profile + Product Research (live verify_report_evidence via mocked opener) + Product + Factory ZIP + Marketplace + Marketing + Agents + Earnings Intel
         req("POST", "/api/v1/workspace/intel/profile", {"skills": ["python", "xlsx"], "bio": "Solo Engineer"}, csrf)
         _, _, pr_raw = req("POST", "/api/v1/workspace/product-research", {
             "customer_problem": "Consulting budget tracker",
             "target_buyer": "Freelancers",
             "evidence_urls": ["https://example.org/evidence"],
+            "verify_evidence": False,
         }, csrf)
-        self.assertEqual(json.loads(pr_raw)["data"]["report"]["recommendation"], "build_now")
+        pr_rep = json.loads(pr_raw)["data"]["report"]
+        self.assertEqual(pr_rep["verification"], "unverified")
+        # Inject live opener on server's product_research engine and verify via HTTP route
+        server.workspace_api.product_research._opener = lambda r, timeout=10: _FakeResp(b"<html><title>Evidence OK</title></html>", 200)
+        st_ver, _, ver_raw = req("POST", f"/api/v1/workspace/product-research/{pr_rep['id']}/verify", {}, csrf)
+        self.assertEqual(st_ver, 200)
+        self.assertEqual(json.loads(ver_raw)["data"]["report"]["verification"], "evidence_checked")
+        self.assertEqual(json.loads(ver_raw)["data"]["report"]["recommendation"], "build_now")
 
         _, _, prod_raw = req(
             "POST",
@@ -422,15 +494,27 @@ class EarnOSEnginesTests(unittest.TestCase):
         def shopify_opener(req_obj, timeout=12):
             seen_urls.append(req_obj.full_url)
             self.assertEqual(req_obj.get_header("X-shopify-access-token"), "shpat_test_123")
-            return _FakeResp(json.dumps({"product": {"id": 9901, "handle": "calc-kit", "status": "active"}}).encode(), 201)
+            payload = json.loads(req_obj.data.decode("utf-8"))
+            st = payload["product"]["status"]
+            return _FakeResp(json.dumps({"product": {"id": 9901, "handle": "calc-kit", "status": st}}).encode(), 201)
 
         def etsy_opener(req_obj, timeout=12):
             seen_urls.append(req_obj.full_url)
             self.assertEqual(req_obj.get_header("X-api-key"), "etsy_key_123")
-            return _FakeResp(json.dumps({"listing_id": 554433, "url": "https://www.etsy.com/listing/554433"}).encode(), 201)
+            if req_obj.get_method() == "PATCH":
+                return _FakeResp(json.dumps({"listing_id": 554433, "state": "active"}).encode(), 200)
+            if "/files" in req_obj.full_url:
+                return _FakeResp(json.dumps({"listing_file_id": 77}).encode(), 201)
+            return _FakeResp(json.dumps({"listing_id": 554433, "state": "draft", "url": "https://www.etsy.com/listing/554433"}).encode(), 201)
 
         prods = Products(self.auth, self.state)
         pid = prods.create(tok, "Adapter Pack", "Automation kit", "1.0.0", 49900, operation_key="mp_adapt_1")
+        # Build a real package ZIP so Etsy adapter uploads the digital file
+        factory = ProductFactory(self.auth, self.state)
+        job = factory.create_job(tok, product_id=pid, product_type="python_tool", spec={"target_customer": "Builders"})
+        factory.run_job(tok, job["id"])
+        factory.approve_job(tok, job["id"])
+
         mp = MarketplaceEngine(
             self.auth,
             self.state,
@@ -438,23 +522,39 @@ class EarnOSEnginesTests(unittest.TestCase):
                 "shopify": ShopifyAdminPublisher(shop="my-demo-shop", access_token="shpat_test_123", opener=shopify_opener),
                 "etsy": EtsyOpenAPIPublisher(shop_id="123456", api_key="etsy_key_123", oauth_token="oauth_tok", opener=etsy_opener),
             },
+            url_opener=lambda req_obj, timeout=12: _FakeResp(b"<html>ok</html>", 200),
         )
         channels = {c["provider"]: c for c in mp.list_supported_channels()}
         self.assertTrue(channels["shopify"]["configured"])
         self.assertTrue(channels["etsy"]["configured"])
         self.assertFalse(channels["gumroad"]["configured"])
 
+        # Shopify draft (publish_active=False) MUST NOT be labeled published
         sh_lst = mp.create_listing_draft(tok, product_id=pid, provider="shopify")
-        sh_pub = mp.approve_and_publish(tok, sh_lst["id"], confirm_publish=True)
-        self.assertEqual(sh_pub["status"], "published")
-        self.assertEqual(sh_pub["external_listing_id"], "9901")
-        self.assertEqual(sh_pub["external_url"], "https://my-demo-shop.myshopify.com/products/calc-kit")
+        sh_draft = mp.approve_and_publish(tok, sh_lst["id"], confirm_publish=True, publish_active=False)
+        self.assertEqual(sh_draft["status"], "approved")
+        self.assertEqual(sh_draft["verification"], "unverified")
+        self.assertEqual(sh_draft["evidence"]["remote_status"], "draft")
 
+        # Shopify active (publish_active=True) becomes published
+        sh_live = mp.approve_and_publish(tok, sh_lst["id"], confirm_publish=True, publish_active=True)
+        self.assertEqual(sh_live["status"], "published")
+        self.assertEqual(sh_live["external_listing_id"], "9901")
+        self.assertEqual(sh_live["external_url"], "https://my-demo-shop.myshopify.com/products/calc-kit")
+
+        # Etsy uploads digital ZIP + activates when publish_active=True
         et_lst = mp.create_listing_draft(tok, product_id=pid, provider="etsy")
-        et_pub = mp.approve_and_publish(tok, et_lst["id"], confirm_publish=True)
+        et_pub = mp.approve_and_publish(tok, et_lst["id"], confirm_publish=True, publish_active=True)
         self.assertEqual(et_pub["status"], "published")
         self.assertEqual(et_pub["external_listing_id"], "554433")
-        self.assertEqual(len(seen_urls), 2)
+        self.assertTrue(et_pub["evidence"]["file_uploaded"])
+        self.assertTrue(any("/files" in u for u in seen_urls))
+
+        # Manual URL validation rejects private IP & verifies live URL when verify_url=True
+        with self.assertRaises(MarketplaceEngineError):
+            mp.record_manual_publication(tok, sh_lst["id"], external_url="https://127.0.0.1/local")
+        verified_manual = mp.record_manual_publication(tok, sh_lst["id"], external_url="https://gumroad.com/l/adapter-pack", verify_url=True)
+        self.assertEqual(verified_manual["evidence"]["url_http_status"], 200)
 
         with self.assertRaises(MarketplaceEngineError):
             ShopifyAdminPublisher(shop="https://evil.internal", access_token="tok")
@@ -475,6 +575,266 @@ class EarnOSEnginesTests(unittest.TestCase):
         orch = AgentOrchestrator(self.auth, self.state)
         intel = orch.get_earnings_intelligence(tok)
         self.assertTrue(any(r["source"] == "github-public" and r["estimated_pipeline_paise"] == 250000 for r in intel["source_roi"]))
+
+    def test_marketplace_sales_sync_and_verified_earnings_reconciliation(self) -> None:
+        tok = self.t1
+        prods = Products(self.auth, self.state)
+        pid = prods.create(tok, "Sync Sheet", "Cashflow sheet", "1.0.0", 50000, operation_key="sync_prod_1")
+
+        gumroad_payload = json.dumps({
+            "sales": [
+                {
+                    "id": "gr_ord_1",
+                    "product_id": "gr_p1",
+                    "quantity": 2,
+                    "price": 100000,
+                    "gumroad_fee": 10000,
+                    "refunded": False,
+                    "paid": True,
+                    "created_at": "2026-11-28T10:00:00Z",
+                    "order_url": "https://app.gumroad.com/sales/gr_ord_1",
+                },
+                {
+                    "id": "gr_ord_2",
+                    "product_id": "gr_p1",
+                    "quantity": 1,
+                    "price": 50000,
+                    "gumroad_fee": 5000,
+                    "refunded": True,
+                    "paid": True,
+                    "created_at": "2026-11-29T10:00:00Z",
+                    "order_url": "https://app.gumroad.com/sales/gr_ord_2",
+                },
+            ]
+        }).encode()
+        ls_payload = json.dumps({
+            "data": [
+                {
+                    "id": "ls_1",
+                    "attributes": {
+                        "total": 50000,
+                        "fee": 3500,
+                        "refunded": False,
+                        "status": "paid",
+                        "currency": "INR",
+                        "created_at": "2026-11-29T12:00:00Z",
+                        "first_order_item": {"product_id": "ls_p1"},
+                    },
+                }
+            ]
+        }).encode()
+        shopify_payload = json.dumps({
+            "orders": [
+                {
+                    "id": 8801,
+                    "total_price": "500.00",
+                    "currency": "INR",
+                    "financial_status": "paid",
+                    "created_at": "2026-11-29T13:00:00Z",
+                    "line_items": [{"product_id": 9901, "quantity": 1}],
+                    "refunds": [],
+                }
+            ]
+        }).encode()
+        etsy_payload = json.dumps({
+            "results": [
+                {
+                    "receipt_id": 7701,
+                    "is_paid": True,
+                    "create_timestamp": 1764400000,
+                    "grandtotal": {"amount": 50000, "divisor": 100, "currency_code": "INR"},
+                    "transactions": [{"listing_id": 554433, "quantity": 1}],
+                }
+            ]
+        }).encode()
+
+        mp = MarketplaceEngine(
+            self.auth,
+            self.state,
+            sales_fetchers={
+                "gumroad": GumroadSalesFetcher(access_token="gr_tok", opener=lambda r, timeout=12: _FakeResp(gumroad_payload, 200)),
+                "lemonsqueezy": LemonSqueezyOrdersFetcher(api_key="ls_tok", opener=lambda r, timeout=12: _FakeResp(ls_payload, 200)),
+                "shopify": ShopifyOrdersFetcher(shop="demo-shop", access_token="sh_tok", opener=lambda r, timeout=12: _FakeResp(shopify_payload, 200)),
+                "etsy": EtsyReceiptsFetcher(shop_id="12345", api_key="ek", oauth_token="et", opener=lambda r, timeout=12: _FakeResp(etsy_payload, 200)),
+            },
+        )
+        gr_lst = mp.create_listing_draft(tok, product_id=pid, provider="gumroad")
+        mp.record_manual_publication(tok, gr_lst["id"], external_url="https://gumroad.com/l/sync-sheet", external_id="gr_p1")
+
+        # Sync twice -> strictly idempotent
+        sync1 = mp.sync_marketplace_sales(tok, provider="gumroad")
+        sync2 = mp.sync_marketplace_sales(tok, provider="gumroad")
+        self.assertEqual(sync1["synced_count"], 2)
+        self.assertEqual(sync1["total_gross_paise"], 150000)
+        self.assertEqual(sync1["total_fee_paise"], 15000)
+        self.assertEqual(sync1["total_refund_paise"], 50000)
+        self.assertEqual(sync2["synced_count"], 2)
+
+        sales_list = ProductSales(self.auth, self.state).list(tok, pid)
+        self.assertEqual(len(sales_list), 2)
+
+        # Payments synced from marketplace start verified=0 (operator must confirm bank settlement)
+        payments = PaymentRecords(self.auth, self.state)
+        fees = FeeRecords(self.auth, self.state)
+        refunds = RefundRecords(self.auth, self.state)
+        pay1_id = sync1["synced_orders"][0]["payment_id"]
+        self.assertEqual(payments.get(tok, pay1_id)["verified"], 0)
+
+        orch = AgentOrchestrator(self.auth, self.state)
+        before_intel = orch.get_earnings_intelligence(tok)
+        self.assertEqual(before_intel["pipeline_vs_verified"]["verified_received_paise"], 0)
+        self.assertEqual(before_intel["pipeline_vs_verified"]["settled_unverified_paise"], 100000)
+
+        # Operator confirms bank settlement -> verified net earnings updates truthfully
+        payments.set_verified(tok, pay1_id, 1, operation_key="op_verify_pay1")
+        fee1_id = sync1["synced_orders"][0]["fee_id"]
+        fees.set_verified(tok, fee1_id, 1, operation_key="op_verify_fee1")
+        after_intel = orch.get_earnings_intelligence(tok)
+        self.assertEqual(after_intel["pipeline_vs_verified"]["verified_received_paise"], 100000)
+        self.assertEqual(after_intel["pipeline_vs_verified"]["fees_paise"], 10000)
+        self.assertEqual(after_intel["pipeline_vs_verified"]["net_profit_paise"], 90000)
+        self.assertEqual(len(refunds.list(tok)), 1)
+
+        # Verify Lemon Squeezy, Shopify, Etsy fetchers also parse cleanly
+        self.assertEqual(len(mp._resolve_sales_fetcher("lemonsqueezy")(10)), 1)
+        self.assertEqual(len(mp._resolve_sales_fetcher("shopify")(10)), 1)
+        self.assertEqual(len(mp._resolve_sales_fetcher("etsy")(10)), 1)
+
+    def test_scheduler_cycle_stale_recovery_and_emergency_stop(self) -> None:
+        tok = self.t1
+        rss_payload = (
+            b'<?xml version="1.0"?><rss><channel>'
+            b"<item><title>Python SaaS Automation</title>"
+            b"<link>https://example.org/jobs/99</link>"
+            b"<description>python automation workflow</description></item>"
+            b"</channel></rss>"
+        )
+        intel = OpportunityIntelService(self.auth, self.state, opener=lambda r, timeout=10: _FakeResp(rss_payload))
+        intel.update_profile(tok, skills=["python", "automation"], bio="Python Builder")
+        intel.register_source(tok, source_id="rss-auto", source_name="Auto RSS", source_kind="rss_feed", config={"feed_url": "https://example.org/jobs.xml"})
+
+        prods = Products(self.auth, self.state)
+        pid = prods.create(tok, "Stale Job Prod", "Desc", "1.0.0", 10000, operation_key="stale_p1")
+        factory = ProductFactory(self.auth, self.state)
+        job = factory.create_job(tok, product_id=pid, product_type="pdf_ebook", spec={})
+        # Simulate crashed/expired build lease directly in SQLite
+        with _authorized_transaction(self.auth, self.state, tok) as (conn, _owner, _now):
+            conn.execute(
+                "UPDATE product_jobs SET status='running', stage='generating', lease_id='deadlease', leased_until=1 WHERE id=?",
+                (job["id"],),
+            )
+
+        orch = AgentOrchestrator(self.auth, self.state, intel_service=intel)
+        # Queue a consequential run (must NEVER be auto-approved by scheduled cycle)
+        conseq = orch.dispatch_agent(tok, agent_name="product_builder", payload={"product_id": pid})
+        self.assertEqual(conseq["status"], "approval_required")
+
+        cycle = orch.run_scheduled_cycle(tok, sync_sources=True, force_sync=True)
+        self.assertEqual(cycle["recovery"]["recovered_product_jobs"], 1)
+        self.assertEqual(len(cycle["synced_sources"]), 1)
+        self.assertEqual(factory.get_job(tok, job["id"])["stage"], "generation_queued")
+        self.assertEqual(orch.get_run(tok, conseq["id"])["status"], "approval_required")
+
+        # Background AgentScheduler executes at least one cycle and stops cleanly
+        sched = AgentScheduler(orch, tok, interval_seconds=0.05)
+        sched.start()
+        deadline = 0
+        while sched.status()["cycles_completed"] < 1 and deadline < 40:
+            import time as _t
+            _t.sleep(0.05)
+            deadline += 1
+        sched.stop(timeout=2.0)
+        self.assertGreaterEqual(sched.status()["cycles_completed"], 1)
+        self.assertFalse(sched.status()["running"])
+
+        # Emergency stop halts scheduled cycle
+        orch.set_emergency_stop(tok, paused=True)
+        with self.assertRaises(OrchestratorError):
+            orch.run_scheduled_cycle(tok)
+
+    def test_e2e_opportunity_to_verified_earnings_pipeline(self) -> None:
+        """Full E2E: Source sync -> Radar -> Proposal -> Product Research -> Factory -> Marketplace -> Sale -> Verified Earnings."""
+        tok = self.t1
+        gh_payload = json.dumps({
+            "items": [{
+                "id": 701,
+                "title": "Build SQLite Finance Exporter",
+                "html_url": "https://github.com/octocat/tools/issues/701",
+                "body": "Need python sqlite exporter",
+                "labels": [{"name": "python"}, {"name": "sqlite"}],
+            }]
+        }).encode()
+        intel = OpportunityIntelService(self.auth, self.state, opener=lambda r, timeout=10: _FakeResp(gh_payload))
+        intel.update_profile(tok, skills=["python", "sqlite"], bio="Python Data Engineer")
+        src = intel.register_source(tok, source_id="gh-e2e", source_name="GH E2E", source_kind="github_public", config={"query": "repo:octocat/tools is:issue"})
+        sync_res = intel.sync_source(tok, src["id"])
+        self.assertEqual(sync_res["imported"], 1)
+        radar = intel.rank_radar(tok)
+        opp_id = radar[0]["id"]
+
+        # Opportunity Agent analyzes & prepares application draft (human approval required)
+        opp_agent = OpportunityAgent(self.auth, self.state)
+        analysis = opp_agent.analyze(tok, opp_id)
+        self.assertGreaterEqual(analysis["match_score"], 50)
+        draft = opp_agent.prepare_application_draft(tok, opp_id, operation_key="e2e_prop_draft")
+        self.assertEqual(draft["status"], "draft")
+
+        # Product Research (verified live evidence) -> Product -> Factory ZIP -> Ready to sell
+        pr = ProductResearchEngine(self.auth, self.state, opener=lambda r, timeout=10: _FakeResp(b"<title>Pain Thread</title>", 200))
+        rep = pr.create_report(
+            tok,
+            customer_problem="Developers need SQLite finance exports",
+            target_buyer="Indie founders",
+            evidence_urls=["https://example.org/sqlite-pain"],
+            effort_hours=10,
+        )
+        self.assertEqual(rep["recommendation"], "build_now")
+        self.assertEqual(rep["verification"], "evidence_checked")
+
+        prods = Products(self.auth, self.state)
+        pid = prods.create(tok, "SQLite Exporter Pro", "Automated finance CSV/JSON exporter", "1.0.0", 99900, operation_key="e2e_prod_1")
+        factory = ProductFactory(self.auth, self.state)
+        job = factory.create_job(tok, product_id=pid, product_type="python_tool", spec={"target_customer": "Indie founders"})
+        factory.run_job(tok, job["id"])
+        factory.approve_job(tok, job["id"])
+
+        # Publish on Gumroad (manual confirm) -> Sync sale -> Confirm bank settlement -> Verified earnings
+        sale_json = json.dumps({
+            "sales": [{
+                "id": "e2e_sale_1",
+                "product_id": "gr_e2e",
+                "quantity": 1,
+                "price": 99900,
+                "gumroad_fee": 9900,
+                "refunded": False,
+                "paid": True,
+                "created_at": "2026-11-30T08:00:00Z",
+                "order_url": "https://app.gumroad.com/sales/e2e_sale_1",
+            }]
+        }).encode()
+        mp = MarketplaceEngine(
+            self.auth,
+            self.state,
+            sales_fetchers={"gumroad": GumroadSalesFetcher(access_token="tok", opener=lambda r, timeout=12: _FakeResp(sale_json, 200))},
+            url_opener=lambda r, timeout=12: _FakeResp(b"<html>live</html>", 200),
+        )
+        lst = mp.create_listing_draft(tok, product_id=pid, provider="gumroad")
+        mp.approve_and_publish(tok, lst["id"], confirm_publish=True)
+        mp.record_manual_publication(tok, lst["id"], external_url="https://gumroad.com/l/sqlite-exporter-pro", external_id="gr_e2e", verify_url=True)
+
+        synced = mp.sync_marketplace_sales(tok, provider="gumroad")
+        pay_id = synced["synced_orders"][0]["payment_id"]
+        fee_id = synced["synced_orders"][0]["fee_id"]
+        PaymentRecords(self.auth, self.state).set_verified(tok, pay_id, 1, operation_key="e2e_verify_pay")
+        FeeRecords(self.auth, self.state).set_verified(tok, fee_id, 1, operation_key="e2e_verify_fee")
+
+        orch = AgentOrchestrator(self.auth, self.state, intel_service=intel)
+        final_intel = orch.get_earnings_intelligence(tok)
+        self.assertEqual(final_intel["digital_product_metrics"]["published_listings_count"], 1)
+        self.assertEqual(final_intel["digital_product_metrics"]["verified_sales_paise"], 99900)
+        self.assertEqual(final_intel["pipeline_vs_verified"]["verified_received_paise"], 99900)
+        self.assertEqual(final_intel["pipeline_vs_verified"]["fees_paise"], 9900)
+        self.assertEqual(final_intel["pipeline_vs_verified"]["net_profit_paise"], 90000)
 
 
 if __name__ == "__main__":

@@ -2061,7 +2061,11 @@ async function refreshEarnOsEngines() {
       ? reps.map((r) =>
           '<article class="live-record"><div class="live-record-main"><strong>' + escapeHtml(r.customer_problem || "Research report") + "</strong>" +
           "<small>Target: " + escapeHtml(r.target_buyer || "") + " · Score: " + escapeHtml(String(r.score_total || 0)) + "/100 · Recommendation: " +
-          escapeHtml(r.recommendation) + " · " + escapeHtml(r.verification) + "</small></div></article>"
+          escapeHtml(r.recommendation) + " · " + escapeHtml(r.verification) + "</small></div>" +
+          ((r.evidence_urls && r.evidence_urls.length)
+            ? '<div class="live-record-actions"><button type="button" class="button ghost" data-pr-verify="' + escapeHtml(r.id) + '">Verify evidence URLs</button></div>'
+            : "") +
+          "</article>"
         ).join("")
       : '<div class="empty">No product research reports yet.</div>';
   }
@@ -2325,6 +2329,8 @@ function initEarnOsEngines() {
     prForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (!apiState.account) { showToast("Sign in first.", "error"); return; }
+      const rawUrls = ($("prEvidenceUrls") ? $("prEvidenceUrls").value : "").split(",").map((s) => s.trim()).filter(Boolean);
+      const compQuery = $("prCompetitorQuery") ? $("prCompetitorQuery").value.trim() : "";
       try {
         await apiJson("/api/v1/workspace/product-research", {
           method: "POST",
@@ -2334,11 +2340,30 @@ function initEarnOsEngines() {
             product_type: $("prType").value,
             problem: $("prProblem").value.trim(),
             target_customer: $("prTarget").value.trim(),
+            evidence_urls: rawUrls,
+            competitor_query: compQuery,
             proposed_price_paise: Number($("prPrice").value || 0),
           }),
         });
         prForm.reset();
         showToast("Product research evaluated.", "success");
+        await refreshEarnOsEngines();
+      } catch (err) { showToast(err.message, "error"); }
+    });
+  }
+
+  const prList = $("productResearchList");
+  if (prList) {
+    prList.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-pr-verify]");
+      if (!btn || !apiState.account) return;
+      try {
+        await apiJson("/api/v1/workspace/product-research/" + encodeURIComponent(btn.dataset.prVerify) + "/verify", {
+          method: "POST",
+          headers: hdrs(),
+          body: "{}",
+        });
+        showToast("Evidence URL verification refreshed.", "success");
         await refreshEarnOsEngines();
       } catch (err) { showToast(err.message, "error"); }
     });
@@ -2420,6 +2445,29 @@ function initEarnOsEngines() {
     });
   }
 
+  const syncSalesBtn = $("syncMarketplaceSalesBtn");
+  if (syncSalesBtn) {
+    syncSalesBtn.addEventListener("click", async () => {
+      if (!apiState.account) { showToast("Sign in first.", "error"); return; }
+      const prov = $("mpChannelSelect") ? $("mpChannelSelect").value : "";
+      const pid = $("mpProductSelect") ? $("mpProductSelect").value : "";
+      if (!prov || prov === "manual_export") {
+        showToast("Select Gumroad, Lemon Squeezy, Etsy, or Shopify to sync sales.", "error");
+        return;
+      }
+      try {
+        const res = await apiJson("/api/v1/workspace/marketplace/sales-sync", {
+          method: "POST",
+          headers: hdrs(),
+          body: JSON.stringify({ provider: prov, product_id: pid || null }),
+        });
+        const synced = (res && res.data && res.data.synced_count) || 0;
+        showToast("Synced " + synced + " marketplace order(s).", "success");
+        await refreshEarnOsEngines();
+      } catch (err) { showToast(err.message, "error"); }
+    });
+  }
+
   const mpList = $("mpListingsList");
   if (mpList) {
     mpList.addEventListener("click", async (e) => {
@@ -2472,6 +2520,40 @@ function initEarnOsEngines() {
           body: JSON.stringify({ agent_name: $("orchAgentSelect").value, payload: payloadObj }),
         });
         showToast("Agent dispatched.", "success");
+        await refreshEarnOsEngines();
+      } catch (err) { showToast(err.message, "error"); }
+    });
+  }
+
+  const orchCycleBtn = $("orchRunCycleBtn");
+  if (orchCycleBtn) {
+    orchCycleBtn.addEventListener("click", async () => {
+      if (!apiState.account) { showToast("Sign in first.", "error"); return; }
+      try {
+        await apiJson("/api/v1/workspace/agents/cycle", {
+          method: "POST",
+          headers: hdrs(),
+          body: JSON.stringify({ sync_sources: true, force_sync: false }),
+        });
+        showToast("Scheduled autonomous cycle completed.", "success");
+        await refreshEarnOsEngines();
+      } catch (err) { showToast(err.message, "error"); }
+    });
+  }
+
+  const orchRecoverBtn = $("orchRecoverBtn");
+  if (orchRecoverBtn) {
+    orchRecoverBtn.addEventListener("click", async () => {
+      if (!apiState.account) { showToast("Sign in first.", "error"); return; }
+      try {
+        const res = await apiJson("/api/v1/workspace/agents/recover", {
+          method: "POST",
+          headers: hdrs(),
+          body: JSON.stringify({ stale_seconds: 300 }),
+        });
+        const jobs = (res && res.data && res.data.recovered_product_jobs) || 0;
+        const exps = (res && res.data && res.data.expired_approvals) || 0;
+        showToast("Recovered " + jobs + " job(s), expired " + exps + " approval(s).", "success");
         await refreshEarnOsEngines();
       } catch (err) { showToast(err.message, "error"); }
     });

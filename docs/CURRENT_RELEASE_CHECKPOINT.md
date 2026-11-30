@@ -1,9 +1,9 @@
 # Current Release Checkpoint
 
-**Checkpoint date:** 2026-11-25
-**Audited code baseline:** `main` at PR #87 merge commit `fff4a6a13a07eddd52190ce9959748ce429c39ef` (includes PRs #80–#87 and all previously merged workspace, finance, safety and AI-provider work)
-**State schema:** v30 (`LATEST_SCHEMA_VERSION = 30`)
-**Release candidate:** not approved. PR #87 is merged at `fff4a6a13a07eddd52190ce9959748ce429c39ef`. The user-run Windows Phase 3 gate passed on this exact commit: 809 focused tests passed (4 allowed skips) and 1,076 full-suite tests passed (49 skips), with no failures. This is local test evidence, not human dashboard acceptance or production approval.
+**Checkpoint date:** 2026-11-30
+**Audited code baseline:** `main` at PR #93 merge commit `a6453516d13c4172279b746b184d0fb0334eae7e` plus branch `arena/a94d0c38-ai-earn` reliability & E2E integration updates
+**State schema:** v31 (`LATEST_SCHEMA_VERSION = 31`)
+**Release candidate:** not approved. PR #93 is merged at `a6453516d13c4172279b746b184d0fb0334eae7e` (schema v31, Earn OS intelligence, product research, product factory, marketplace adapters, and orchestrator). Subsequent reliability work on `arena/a94d0c38-ai-earn` hardens deterministic Windows lease tests, truthful Shopify/Etsy draft vs active states and Etsy digital file uploads, marketplace sales/order reconciliation, live HTTP verification for product research evidence, commercial-grade deliverable templates across all 5 factory formats, scheduled background cycle execution with stale-run recovery, dashboard controls, and full E2E coverage. This is automated test evidence, not human dashboard acceptance or production approval.
 
 ## Product boundary
 
