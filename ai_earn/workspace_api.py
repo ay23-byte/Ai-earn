@@ -3,23 +3,37 @@ from __future__ import annotations
 import secrets
 from typing import Any
 from urllib.parse import parse_qs
+from .communications import Communications
+from .connectors.drive import DriveConnector
+from .connectors.github import GitHubConnector
+from .connectors.gmail import GmailConnector
+from .crm import ActivityTimeline, CustomerNotes, CustomerProjects, CustomerRequirements
 from .customers import Customers
-from .crm import CustomerNotes, CustomerProjects, CustomerRequirements
 from .finance import ExpenseRecords, PaymentRecords
+from .followups import Followups
 from .invoices import Invoices
 from .ledger import Ledger
+from .onboarding import OnboardingChecklist
 from .opportunities import Opportunities
 from .order_drafts import OrderDrafts
+from .product_workspace import ProductDocumentation, ProductIdeas
 from .products import Products
 from .project_tasks import ProjectTasks
-from .service_workspace import Proposals, ServiceEditor
+from .revenue_analytics import RevenueAnalytics
+from .service_workspace import PortfolioPresentation, Proposals, ServiceEditor, ServiceTemplates
 from .services import Services
+from .state_audit import StateAudit
+from .state_storage import LATEST_SCHEMA_VERSION
+
 
 class WorkspaceAPIError(Exception):
     """A safe client-facing workspace API error."""
 
+
 class WorkspaceAPI:
     def __init__(self, auth, state):
+        self._auth = auth
+        self._state = state
         self.opportunities = Opportunities(auth, state)
         self.services = Services(auth, state)
         self.service_editor = ServiceEditor(auth, state)
@@ -28,13 +42,42 @@ class WorkspaceAPI:
         self.customer_projects = CustomerProjects(auth, state)
         self.customer_notes = CustomerNotes(auth, state)
         self.customer_requirements = CustomerRequirements(auth, state)
+        self.customer_timeline = ActivityTimeline(auth, state)
+        self.service_templates = ServiceTemplates()
+        self.portfolio = PortfolioPresentation(auth, state)
         self.products = Products(auth, state)
+        self.product_ideas = ProductIdeas(auth, state)
+        self.product_docs = ProductDocumentation(auth, state)
         self.tasks = ProjectTasks(auth, state)
+        self.followups = Followups(auth, state)
+        self.communications = Communications(auth, state)
         self.orders = OrderDrafts(auth, state)
         self.invoices = Invoices(auth, state)
         self.payments = PaymentRecords(auth, state)
         self.expenses = ExpenseRecords(auth, state)
         self.ledger = Ledger(auth, state)
+        self.onboarding = OnboardingChecklist(auth, state)
+        self.audit = StateAudit(auth, state)
+        self.analytics = RevenueAnalytics(auth, state)
+
+    def _resource_services(self) -> dict[str, Any]:
+        candidates = {
+            "opportunities": getattr(self, "opportunities", None),
+            "services": getattr(self, "services", None),
+            "proposals": getattr(self, "proposals", None),
+            "customers": getattr(self, "customers", None),
+            "products": getattr(self, "products", None),
+            "product-ideas": getattr(self, "product_ideas", None),
+            "tasks": getattr(self, "tasks", None),
+            "followups": getattr(self, "followups", None),
+            "communications": getattr(self, "communications", None),
+            "orders": getattr(self, "orders", None),
+            "invoices": getattr(self, "invoices", None),
+            "payments": getattr(self, "payments", None),
+            "expenses": getattr(self, "expenses", None),
+            "ledger": getattr(self, "ledger", None),
+        }
+        return {k: v for k, v in candidates.items() if v is not None}
 
     @staticmethod
     def _key(payload: dict, operation_key: str | None) -> str:
@@ -63,7 +106,78 @@ class WorkspaceAPI:
             result["status"] = query["status"][0]
         return result
 
-    def dispatch(self, method: str, path: str, token: str, payload: dict | None = None, query: str = "", operation_key: str | None = None) -> tuple[int, dict]:
+    @staticmethod
+    def _int_param(query: dict[str, list[str]], name: str, default: int) -> int:
+        if name not in query:
+            return default
+        try:
+            return int(query[name][0])
+        except (TypeError, ValueError) as exc:
+            raise WorkspaceAPIError(f"Invalid {name}.") from exc
+
+    def invoice_pdf(self, token: str, invoice_id: str) -> tuple[int, bytes | dict, str]:
+        """Return (status, pdf_bytes_or_error_dict, safe_filename)."""
+        try:
+            record = self.invoices.get(token, invoice_id)
+            pdf_bytes = self.invoices.pdf_stub(token, invoice_id)
+            raw_number = str(record.get("invoice_number") or invoice_id)
+            safe_name = "".join(c for c in raw_number if c.isalnum() or c in "-_") or "invoice"
+            return 200, pdf_bytes, f"{safe_name}.pdf"
+        except Exception as exc:
+            if type(exc).__name__ == "AccessDenied":
+                return 404, self._error("not_found", "Record not found."), ""
+            if type(exc).__name__ == "InvoiceError":
+                return 400, self._error("domain_validation", str(exc)), ""
+            return 503, self._error("workspace_unavailable", "Invoice PDF is temporarily unavailable."), ""
+
+    def customers_csv(self, token: str) -> tuple[int, bytes | dict]:
+        """Return (status, csv_bytes_or_error_dict) for authenticated owner's customers."""
+        try:
+            csv_text = self.customers.export_csv(token)
+            return 200, csv_text.encode("utf-8")
+        except Exception as exc:
+            if type(exc).__name__ == "AccessDenied":
+                return 404, self._error("not_found", "Record not found.")
+            if type(exc).__name__ == "CustomerError":
+                return 400, self._error("domain_validation", str(exc))
+            return 503, self._error("workspace_unavailable", "Customer CSV export is temporarily unavailable.")
+
+    def analytics_csv(self, token: str, *, from_ts: int = 0, to_ts: int = 4_102_444_800) -> tuple[int, bytes | dict]:
+        """Return (status, csv_bytes_or_error_dict) for authenticated owner's revenue analytics."""
+        try:
+            analytics = getattr(self, "analytics", None)
+            if analytics is None:
+                return 503, self._error("workspace_unavailable", "Analytics export is unavailable.")
+            csv_text = analytics.export_report(token, from_ts=from_ts, to_ts=to_ts, fmt="csv")
+            return 200, csv_text.encode("utf-8")
+        except Exception as exc:
+            if type(exc).__name__ == "AccessDenied":
+                return 404, self._error("not_found", "Record not found.")
+            if type(exc).__name__ in {"RevenueAnalyticsError", "AnalyticsError"}:
+                return 400, self._error("domain_validation", str(exc))
+            return 503, self._error("workspace_unavailable", "Analytics CSV export is temporarily unavailable.")
+
+    @staticmethod
+    def _sandbox_connector(kind: str):
+        # Deterministic local sandbox connector (no live external network calls).
+        stub_key = "earnos-local-sandbox-connector-key-32bytes"
+        if kind == "gmail":
+            return GmailConnector(api_key=stub_key)
+        if kind == "drive":
+            return DriveConnector(api_key=stub_key)
+        if kind == "github":
+            return GitHubConnector(api_key=stub_key)
+        raise WorkspaceAPIError("Connector is not supported.")
+
+    def dispatch(
+        self,
+        method: str,
+        path: str,
+        token: str,
+        payload: dict | None = None,
+        query: str = "",
+        operation_key: str | None = None,
+    ) -> tuple[int, dict]:
         parts = [part for part in path.split("/") if part]
         if len(parts) < 4 or parts[:3] != ["api", "v1", "workspace"]:
             return 404, self._error("not_found", "Workspace route not found.")
@@ -75,6 +189,157 @@ class WorkspaceAPI:
         ident = parts[4] if len(parts) >= 5 else None
         try:
             key = self._key(payload, operation_key) if method in {"POST", "PATCH", "DELETE"} else ""
+
+            if resource in {"onboarding", "audit", "analytics", "diagnostics"} and (method != "GET" or len(parts) != 4):
+                return 405, self._error("method_not_allowed", f"{resource} is read-only.")
+
+            if resource == "onboarding" and method == "GET" and len(parts) == 4:
+                onboarding = getattr(self, "onboarding", None)
+                if onboarding is None:
+                    raise WorkspaceAPIError("Onboarding is unavailable.")
+                return 200, self._ok(onboarding.get(token))
+
+            if resource == "audit" and method == "GET" and len(parts) == 4:
+                audit = getattr(self, "audit", None)
+                if audit is None:
+                    raise WorkspaceAPIError("Audit log is unavailable.")
+                after_seq = self._int_param(params, "after_sequence", 0)
+                limit = self._int_param(params, "limit", 50)
+                rows = audit.list_owner_events(token, after_sequence=after_seq, limit=limit)
+                return 200, self._ok({
+                    "items": rows,
+                    "count": len(rows),
+                    "next_sequence": rows[-1]["sequence"] if len(rows) == limit else None,
+                })
+
+            if resource == "analytics" and method == "GET" and len(parts) == 4:
+                analytics = getattr(self, "analytics", None)
+                if analytics is None:
+                    raise WorkspaceAPIError("Analytics is unavailable.")
+                from_ts = self._int_param(params, "from_ts", 0)
+                to_ts = self._int_param(params, "to_ts", 4_102_444_800)
+                return 200, self._ok({"revenue_analytics": analytics.dashboard(token, from_ts=from_ts, to_ts=to_ts)})
+
+            if resource == "diagnostics" and method == "GET" and len(parts) == 4:
+                state = getattr(self, "_state", None)
+                auth = getattr(self, "_auth", None)
+                if state is None or auth is None:
+                    raise WorkspaceAPIError("Diagnostics unavailable.")
+                auth.profile(token)
+                with state.transaction() as conn:
+                    schema_version = conn.execute("PRAGMA user_version").fetchone()[0]
+                return 200, self._ok({
+                    "schema_version": schema_version,
+                    "latest_schema_version": LATEST_SCHEMA_VERSION,
+                    "live_payments_blocked": True,
+                    "loopback_only": True,
+                    "read_only_boundaries": True,
+                })
+
+            if resource == "portfolio":
+                if method != "GET" or len(parts) != 4:
+                    return 405, self._error("method_not_allowed", "portfolio is read-only.")
+                portfolio = getattr(self, "portfolio", None)
+                if portfolio is None:
+                    raise WorkspaceAPIError("Portfolio is unavailable.")
+                service_id = params["service_id"][0] if "service_id" in params else None
+                return 200, self._ok(portfolio.render(token, service_id=service_id))
+
+            if resource == "products" and len(parts) == 6 and parts[5] in {"docs", "ai-docs"}:
+                product_id = parts[4]
+                docs = getattr(self, "product_docs", None)
+                if docs is None:
+                    raise WorkspaceAPIError("Product docs are unavailable.")
+                if parts[5] == "docs" and method == "GET":
+                    rows = docs.list(token, product_id)
+                    return 200, self._ok({"items": rows, "count": len(rows)})
+                if parts[5] == "ai-docs" and method == "POST":
+                    values = self._only(payload, {"prompt"})
+                    did = docs.generate_ai_draft(
+                        token, product_id, operation_key=key, prompt=values.get("prompt") or None
+                    )
+                    return 201, self._ok({"id": did, "doc": docs.get(token, did)})
+                return 405, self._error("method_not_allowed", "Product docs method is not supported.")
+
+            if resource == "service-templates":
+                templates = getattr(self, "service_templates", None) or ServiceTemplates()
+                if method == "GET" and len(parts) == 4:
+                    items = []
+                    for tid in templates.list_templates():
+                        tpl = templates.get_template(tid)
+                        tpl["id"] = tid
+                        items.append(tpl)
+                    return 200, self._ok({"items": items, "count": len(items)})
+                if method == "POST" and len(parts) == 6 and parts[5] == "create":
+                    values = self._only(payload, {"title", "price_paise"})
+                    sid = templates.create_service_from_template(
+                        self._auth, self._state, token, parts[4], operation_key=key, **values
+                    )
+                    return 201, self._ok({"id": sid, "template_id": parts[4]})
+                return 405, self._error("method_not_allowed", "Service template route is not supported.")
+
+            if resource == "proposals" and len(parts) == 5 and parts[4] == "ai-draft":
+                if method != "POST":
+                    return 405, self._error("method_not_allowed", "Proposal AI draft requires POST.")
+                values = self._only(payload, {"service_id", "customer_id", "prompt"})
+                if not isinstance(values.get("service_id"), str) or not values["service_id"]:
+                    raise WorkspaceAPIError("service_id is required.")
+                pid = self.proposals.generate_ai_draft(
+                    token,
+                    values["service_id"],
+                    operation_key=key,
+                    customer_id=values.get("customer_id") or None,
+                    prompt=values.get("prompt") or None,
+                )
+                return 201, self._ok({"id": pid, "ai_generated": True})
+
+            if resource == "connectors":
+                auth = getattr(self, "_auth", None)
+                if auth is not None:
+                    auth.profile(token)
+                if method == "GET" and len(parts) == 4:
+                    return 200, self._ok({
+                        "items": [
+                            {"id": "gmail", "name": "Gmail Leads", "mode": "sandbox", "scopes": ["gmail.readonly"], "status": "ready"},
+                            {"id": "drive", "name": "Google Drive Briefs", "mode": "sandbox", "scopes": ["drive.readonly"], "status": "ready"},
+                            {"id": "github", "name": "GitHub Issues", "mode": "sandbox", "scopes": ["public_repo"], "status": "ready"},
+                        ],
+                        "count": 3,
+                    })
+                if method == "POST" and len(parts) == 6 and parts[5] in {"preview", "import"}:
+                    kind = parts[4].lower()
+                    values = self._only(payload, {"limit"})
+                    limit = values.get("limit", 5)
+                    if type(limit) is not int or not 1 <= limit <= 20:
+                        raise WorkspaceAPIError("limit must be an integer 1..20.")
+                    conn_stub = self._sandbox_connector(kind)
+                    conn_stub.validate_config()
+                    if parts[5] == "preview":
+                        items = conn_stub.fetch(limit=limit)
+                        return 200, self._ok({"connector": kind, "mode": "sandbox", "items": items, "count": len(items)})
+                    prefix = "conn_" + kind + "_" + key[:24]
+                    ids = self.opportunities.import_from_connector(token, conn_stub, limit=limit, operation_key_prefix=prefix)
+                    return 201, self._ok({"connector": kind, "imported_ids": ids, "count": len(ids)})
+                return 405, self._error("method_not_allowed", "Connector route is not supported.")
+
+            if resource == "customers" and len(parts) == 5 and parts[4] == "import":
+                if method != "POST":
+                    return 405, self._error("method_not_allowed", "Customer CSV import requires POST.")
+                values = self._only(payload, {"csv_text"})
+                if not isinstance(values.get("csv_text"), str) or not values["csv_text"].strip():
+                    raise WorkspaceAPIError("csv_text is required.")
+                res = self.customers.import_csv(token, values["csv_text"], operation_key_prefix="webcsv_" + key[:24])
+                return 201, self._ok({"created": res.get("created", []), "count": len(res.get("created", []))})
+
+            if resource == "customers" and len(parts) == 6 and parts[5] == "timeline":
+                if method != "GET":
+                    return 405, self._error("method_not_allowed", "Customer timeline is read-only.")
+                timeline = getattr(self, "customer_timeline", None)
+                if timeline is None:
+                    raise WorkspaceAPIError("Customer timeline is unavailable.")
+                limit = self._int_param(params, "limit", 100)
+                rows = timeline.get(token, parts[4], limit=limit)
+                return 200, self._ok({"items": rows, "count": len(rows)})
 
             if resource == "customers" and len(parts) == 6 and parts[5] in {"notes", "requirements"}:
                 customer_id = parts[4]
@@ -89,12 +354,16 @@ class WorkspaceAPI:
                         raise WorkspaceAPIError(field + " is required.")
                     return 201, self._ok({"id": service.add(token, customer_id, values[field], operation_key=key)})
                 return 405, self._error("method_not_allowed", "Client detail method is not supported.")
+
             if resource == "projects":
                 if method == "GET" and len(parts) == 4:
                     page = self._page(params)
                     rows = self.customer_projects.list_all(token, **page)
-                    return 200, self._ok({"items": rows, "count": len(rows),
-                        "next_cursor": rows[-1]["id"] if len(rows) == page.get("limit", 20) else None})
+                    return 200, self._ok({
+                        "items": rows,
+                        "count": len(rows),
+                        "next_cursor": rows[-1]["id"] if len(rows) == page.get("limit", 20) else None,
+                    })
                 if method == "POST" and len(parts) == 4:
                     values = self._only(payload, {"customer_id", "title", "description", "priority", "deadline_at", "estimated_duration_seconds"})
                     if not isinstance(values.get("customer_id"), str) or not values["customer_id"]:
@@ -104,53 +373,79 @@ class WorkspaceAPI:
                     self.customers.get(token, values["customer_id"])
                     import hashlib
                     suffix = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
-                    task_id = self.tasks.create(token, values["title"],
-                        description=values.get("description", ""), priority=values.get("priority", 5),
+                    task_id = self.tasks.create(
+                        token,
+                        values["title"],
+                        description=values.get("description", ""),
+                        priority=values.get("priority", 5),
                         deadline_at=values.get("deadline_at", 0),
                         estimated_duration_seconds=values.get("estimated_duration_seconds", 0),
-                        operation_key="p3-task-" + suffix)
-                    link_id = self.customer_projects.link(token, values["customer_id"], task_id,
-                        operation_key="p3-link-" + suffix)
+                        operation_key="p3-task-" + suffix,
+                    )
+                    link_id = self.customer_projects.link(
+                        token, values["customer_id"], task_id, operation_key="p3-link-" + suffix
+                    )
                     return 201, self._ok({"id": task_id, "task_id": task_id, "link_id": link_id})
                 if method == "POST" and len(parts) == 7 and parts[5] == "actions":
                     return 200, self._ok({"id": self._project_action(parts[6], token, ident or "", payload, key), "action": parts[6]})
                 return 405, self._error("method_not_allowed", "Project route is not supported.")
+
             if method == "GET":
                 if resource == "ledger" and len(parts) == 5 and parts[4] == "summary":
                     return 200, self._ok({"summary": self.ledger.net(token)})
                 if len(parts) == 4:
                     page = self._page(params)
                     rows = self._list(resource, token, page)
-                    return 200, self._ok({"items": rows, "count": len(rows), "next_cursor": rows[-1]["id"] if len(rows) == page.get("limit", 20) else None})
+                    return 200, self._ok({
+                        "items": rows,
+                        "count": len(rows),
+                        "next_cursor": rows[-1]["id"] if len(rows) == page.get("limit", 20) else None,
+                    })
                 if len(parts) == 5:
                     return 200, self._ok({"item": self._get(resource, token, ident or "")})
                 return 404, self._error("not_found", "Workspace route not found.")
+
             if method == "POST" and len(parts) == 4:
                 created = self._create(resource, token, self._only(payload, self._create_fields(resource)), key)
                 return 201, self._ok({"id": created})
+
             if method == "PATCH" and len(parts) == 5 and resource == "services":
                 fields = self._only(payload, {"title", "scope", "deliverable", "price_paise", "delivery_days", "revisions"})
                 self.service_editor.update(token, ident or "", operation_key=key, **fields)
                 return 200, self._ok({"id": ident, "updated": True})
+
             if method == "POST" and len(parts) == 7 and parts[5] == "actions":
                 action = parts[6]
                 result = self._action(resource, action, token, ident or "", payload, key)
                 return 200, self._ok({"id": result, "action": action})
+
             return 405, self._error("method_not_allowed", "Method is not supported for this workspace route.")
         except WorkspaceAPIError as exc:
             return 400, self._error("invalid_request", str(exc))
         except Exception as exc:
-            if type(exc).__name__ in {"OpportunityError", "ServiceError", "ServiceWorkspaceError", "CustomerError", "CRMError", "ProductError", "ProjectTaskError", "OrderError", "InvoiceError", "FinanceError", "LedgerError", "DraftError"}:
+            if type(exc).__name__ == "ProductWorkspaceError" and str(exc) == "Product not found.":
+                return 404, self._error("not_found", "Record not found.")
+            if type(exc).__name__ in {
+                "OpportunityError", "ServiceError", "ServiceWorkspaceError",
+                "CustomerError", "CRMError", "ProductError", "ProjectTaskError",
+                "FollowupError", "CommunicationError", "OrderError", "InvoiceError",
+                "FinanceError", "LedgerError", "DraftError", "AuditQueryError",
+                "RevenueAnalyticsError", "ConnectorError", "ProductWorkspaceError",
+            }:
                 return 400, self._error("domain_validation", str(exc))
             if type(exc).__name__ == "AccessDenied":
                 return 404, self._error("not_found", "Record not found.")
             return 503, self._error("workspace_unavailable", "Workspace operation is temporarily unavailable.")
 
-
     def _project_action(self, action: str, token: str, task_id: str, payload: dict, key: str) -> str:
-        actions = {"submit_for_review": self.tasks.submit_for_review, "approve": self.tasks.approve,
-                   "reject": self.tasks.reject, "start": self.tasks.start,
-                   "complete": self.tasks.complete, "cancel": self.tasks.cancel}
+        actions = {
+            "submit_for_review": self.tasks.submit_for_review,
+            "approve": self.tasks.approve,
+            "reject": self.tasks.reject,
+            "start": self.tasks.start,
+            "complete": self.tasks.complete,
+            "cancel": self.tasks.cancel,
+        }
         fn = actions.get(action)
         if fn is None:
             raise WorkspaceAPIError("This project action is not supported.")
@@ -174,7 +469,10 @@ class WorkspaceAPI:
             "proposals": {"service_id", "title", "description", "price_paise", "delivery_days", "customer_id", "ai_generated"},
             "customers": {"name", "contact", "source"},
             "products": {"title", "description", "version", "price_paise"},
+            "product-ideas": {"title", "description"},
             "tasks": {"title", "description", "opportunity_id", "parent_task_id", "priority", "deadline_at", "estimated_duration_seconds"},
+            "followups": {"customer_id", "due_at", "note"},
+            "communications": {"customer_id", "channel", "body"},
             "orders": {"title", "proposed_amount_paise", "proposal_id"},
             "invoices": {"order_id", "due_at", "billing_name", "billing_contact", "billing_address", "tax_rate_bps", "tax_amount_paise"},
             "payments": {"amount_paise", "provider", "provider_ref", "invoice_id", "order_id"},
@@ -194,16 +492,14 @@ class WorkspaceAPI:
         return result
 
     def _list(self, resource: str, token: str, page: dict) -> list[dict]:
-        services = {"opportunities": self.opportunities, "services": self.services, "proposals": self.proposals, "customers": self.customers, "products": self.products, "tasks": self.tasks, "orders": self.orders, "invoices": self.invoices, "payments": self.payments, "expenses": self.expenses, "ledger": self.ledger}
-        service = services.get(resource)
+        service = self._resource_services().get(resource)
         if service is None:
             raise WorkspaceAPIError("Listing is not supported for this resource.")
         rows = service.list(token, **page)
         return [self._public_record(resource, row) for row in rows]
 
     def _get(self, resource: str, token: str, ident: str | None) -> dict:
-        services = {"opportunities": self.opportunities, "services": self.services, "proposals": self.proposals, "customers": self.customers, "products": self.products, "tasks": self.tasks, "orders": self.orders, "invoices": self.invoices, "payments": self.payments, "expenses": self.expenses, "ledger": self.ledger}
-        service = services.get(resource)
+        service = self._resource_services().get(resource)
         if service is None or not ident:
             raise WorkspaceAPIError("Record lookup is not supported.")
         return self._public_record(resource, service.get(token, ident))
@@ -219,7 +515,10 @@ class WorkspaceAPI:
             "proposals": lambda: self.proposals.create(token, operation_key=key, **data),
             "customers": lambda: self.customers.create(token, operation_key=key, **data),
             "products": lambda: self.products.create(token, operation_key=key, **data),
+            "product-ideas": lambda: self.product_ideas.create(token, operation_key=key, **data),
             "tasks": lambda: self.tasks.create(token, operation_key=key, **data),
+            "followups": lambda: self.followups.create(token, operation_key=key, **data),
+            "communications": lambda: self.communications.create(token, operation_key=key, **data),
             "orders": lambda: self.orders.create(token, operation_key=key, **data),
             "invoices": lambda: self.invoices.create(token, operation_key=key, **data),
             "payments": lambda: self.payments.create(token, operation_key=key, **data),
@@ -232,17 +531,66 @@ class WorkspaceAPI:
         return create()
 
     def _action(self, resource: str, action: str, token: str, ident: str, payload: dict, key: str) -> str:
-        actions = {
-            "opportunities": {"vetted": self.opportunities.vetted, "pursuing": self.opportunities.pursuing},
+        actions: dict[str, dict[str, Any]] = {
+            "opportunities": {
+                "vetted": self.opportunities.vetted,
+                "pursuing": self.opportunities.pursuing,
+                "archived": self.opportunities.archived,
+                "dismissed": self.opportunities.dismissed,
+            },
             "services": {"publish": self.services.publish, "archive": self.services.archive},
-            "proposals": {"send": self.proposals.send, "accept": self.proposals.accept, "reject": self.proposals.reject, "cancel": self.proposals.cancel, "archive": self.proposals.archive},
-            "customers": {"contacted": self.customers.contacted, "converted": self.customers.converted, "rejected": self.customers.rejected},
+            "proposals": {
+                "send": self.proposals.send,
+                "accept": self.proposals.accept,
+                "reject": self.proposals.reject,
+                "cancel": self.proposals.cancel,
+                "archive": self.proposals.archive,
+            },
+            "customers": {
+                "contacted": self.customers.contacted,
+                "converted": self.customers.converted,
+                "rejected": self.customers.rejected,
+            },
             "products": {"publish": self.products.publish, "archive": self.products.archive},
-            "tasks": {"approve": self.tasks.approve, "reject": self.tasks.reject, "start": self.tasks.start, "complete": self.tasks.complete, "cancel": self.tasks.cancel, "submit_for_review": self.tasks.submit_for_review},
+            "tasks": {
+                "approve": self.tasks.approve,
+                "reject": self.tasks.reject,
+                "start": self.tasks.start,
+                "complete": self.tasks.complete,
+                "cancel": self.tasks.cancel,
+                "submit_for_review": self.tasks.submit_for_review,
+            },
             "orders": {"cancel": self.orders.cancel},
-            "invoices": {"issue": self.invoices.issued},
-            "payments": {"received": self.payments.mark_received, "settled": self.payments.mark_settled, "failed": self.payments.mark_failed, "refunded": self.payments.mark_refunded, "verify": self.payments.set_verified},
+            "invoices": {
+                "issue": self.invoices.issued,
+                "paid": self.invoices.paid,
+                "overdue": self.invoices.overdue,
+                "void": self.invoices.voided,
+            },
+            "payments": {
+                "received": self.payments.mark_received,
+                "settled": self.payments.mark_settled,
+                "failed": self.payments.mark_failed,
+                "refunded": self.payments.mark_refunded,
+                "verify": self.payments.set_verified,
+            },
         }
+        if getattr(self, "followups", None) is not None:
+            actions["followups"] = {
+                "complete": self.followups.completed,
+                "cancel": self.followups.cancelled,
+            }
+        if getattr(self, "communications", None) is not None:
+            actions["communications"] = {
+                "send": self.communications.sent,
+                "archive": self.communications.archive,
+            }
+        if getattr(self, "product_ideas", None) is not None:
+            actions["product-ideas"] = {
+                "validate": self.product_ideas.validate,
+                "reject": self.product_ideas.reject,
+                "archive": self.product_ideas.archive,
+            }
         fn = actions.get(resource, {}).get(action)
         if fn is None:
             raise WorkspaceAPIError("This action is not supported for the resource.")

@@ -49,13 +49,11 @@ class DashboardMetrics:
         self._state = state
 
     def get(self, token: str) -> dict:
-        # P0-5: fetch UI display_name before locks (read-only profile, never for isolation)
+        # Fetch UI display_name before locks (read-only profile, never for isolation)
         display_name = None
         username = None
-        _owner_via_profile = None
         try:
             _prof = self._auth.profile(token)
-            _owner_via_profile = _prof.get("id")
             username = _prof.get("username")
             display_name = _prof.get("display_name")
         except Exception:
@@ -425,8 +423,6 @@ class DashboardMetrics:
                 ).fetchall()
                 approv_statuses = {row[0]: {"count": row[1]} for row in approv_rows}
                 # virtual expired count: pending rows past expires_at
-                import time as _time
-                int(_time.time())
                 # use DB now already captured as `now` in transaction; treat pending expired logically
                 try:
                     pending_expired = conn.execute(
