@@ -923,6 +923,7 @@ async function loadLiveResource(resource) {
     const rows = result.items || [];
     liveRecordCache[resource]=rows;
     populateLiveSelects();
+    if (resource === "products") populateProductSelectors(rows);
     const list = rows.length
       ? rows.map((item) =>
           '<article class="live-record" data-record-id="' + escapeHtml(item.id) + '"><div class="live-record-main"><strong>' +
@@ -1006,6 +1007,7 @@ function clearLiveResources() {
   if (connPreview) connPreview.innerHTML = "";
   const port = $("portfolioPreview");
   if (port) port.innerHTML = '<div class="empty">Sign in to preview your packaged service portfolio.</div>';
+  clearEarnOsEngines();
 }
 
 async function refreshLiveResources() {
@@ -1515,6 +1517,7 @@ async function refreshAllSignedInData() {
     refreshServiceTemplates(),
     refreshPortfolio(),
     refreshConnectorsSandbox(),
+    refreshEarnOsEngines(),
   ]);
 }
 
@@ -1952,6 +1955,546 @@ function initSettingsForm() {
   }
 }
 
+function populateProductSelectors(products) {
+  ["factoryProductSelect", "mpProductSelect"].forEach((selId) => {
+    const sel = $(selId);
+    if (!sel) return;
+    const prev = sel.value;
+    const rows = Array.isArray(products) ? products : [];
+    sel.innerHTML = '<option value="">Select a digital product</option>' +
+      rows.map((p) => '<option value="' + escapeHtml(p.id) + '">' + escapeHtml(p.title) + " · " + rupees(p.price_paise || 0) + "</option>").join("");
+    if (prev && rows.some((p) => p.id === prev)) sel.value = prev;
+  });
+}
+
+function clearEarnOsEngines() {
+  ["intelSourcesList", "intelSyncRunsList", "intelRadarList", "productResearchList", "factoryJobsList", "mpChannelsSummary", "mpListingsList", "marketingAssetsList", "orchRunsList", "earningsIntelRows"].forEach((id) => {
+    const el = $(id);
+    if (el) el.innerHTML = '<div class="empty">Sign in to view live Earn OS data.</div>';
+  });
+  populateProductSelectors([]);
+}
+
+async function refreshEarnOsEngines() {
+  if (!apiState.account) return;
+  const safeGet = (url) => apiJson(url).catch(() => null);
+  const [profRes, srcRes, runsRes, radarRes, prRes, jobsRes, chanRes, listRes, mktRes, agentsRes, earnRes] = await Promise.all([
+    safeGet("/api/v1/workspace/intel/profile"),
+    safeGet("/api/v1/workspace/intel/sources"),
+    safeGet("/api/v1/workspace/intel/sync-runs?limit=15"),
+    safeGet("/api/v1/workspace/intel/radar?limit=20"),
+    safeGet("/api/v1/workspace/product-research?limit=20"),
+    safeGet("/api/v1/workspace/factory/jobs?limit=20"),
+    safeGet("/api/v1/workspace/marketplace/channels"),
+    safeGet("/api/v1/workspace/marketplace/listings?limit=20"),
+    safeGet("/api/v1/workspace/marketing/assets?limit=20"),
+    safeGet("/api/v1/workspace/agents"),
+    safeGet("/api/v1/workspace/earnings-intel"),
+  ]);
+
+  if (profRes && profRes.profile) {
+    const p = profRes.profile;
+    if ($("profHeadline") && !document.activeElement?.isSameNode($("profHeadline"))) $("profHeadline").value = p.bio || "";
+    if ($("profSkills") && !document.activeElement?.isSameNode($("profSkills"))) $("profSkills").value = (p.skills || []).join(", ");
+    if ($("profRate") && !document.activeElement?.isSameNode($("profRate"))) $("profRate").value = String(p.min_budget_paise || 0);
+  }
+
+  const srcEl = $("intelSourcesList");
+  if (srcEl && srcRes) {
+    const srcs = srcRes.items || [];
+    srcEl.innerHTML = srcs.length
+      ? srcs.map((s) =>
+          '<article class="live-record"><div class="live-record-main"><strong>' + escapeHtml(s.source_name) + "</strong>" +
+          "<small>" + escapeHtml((s.config && s.config.kind) || s.source_id) + " · status: " + escapeHtml(s.status) + (s.paused ? " (paused)" : "") + "</small></div>" +
+          '<div class="live-record-actions">' +
+          '<button type="button" class="button" data-src-act="sync" data-src-id="' + escapeHtml(s.id) + '">Sync now</button>' +
+          (!s.paused && s.status !== "revoked"
+            ? '<button type="button" class="button ghost" data-src-act="pause" data-src-id="' + escapeHtml(s.id) + '">Pause</button>'
+            : s.paused && s.status !== "revoked"
+            ? '<button type="button" class="button ghost" data-src-act="resume" data-src-id="' + escapeHtml(s.id) + '">Resume</button>'
+            : "") +
+          "</div></article>"
+        ).join("")
+      : '<div class="empty">No sources registered yet. Register a GitHub repo, RSS feed, or manual URL above.</div>';
+  }
+
+  const syncRunsEl = $("intelSyncRunsList");
+  if (syncRunsEl && runsRes) {
+    const runs = runsRes.items || [];
+    syncRunsEl.innerHTML = runs.length
+      ? runs.map((r) =>
+          '<article class="live-record"><div class="live-record-main"><strong>Run ' + escapeHtml(r.id.slice(0, 8)) + " · " + escapeHtml(r.status) + "</strong>" +
+          "<small>Fetched " + count(r.fetched_count || 0) + " · Imported " + count(r.imported_count || 0) + " · Deduped " + count(r.deduplicated_count || 0) +
+          (r.error_detail ? " · " + escapeHtml(r.error_detail) : "") + "</small></div>" +
+          '<div class="live-record-actions">' +
+          (r.status === "running"
+            ? '<button type="button" class="button ghost" data-sync-cancel="' + escapeHtml(r.id) + '">Cancel</button>'
+            : "") +
+          "</div></article>"
+        ).join("")
+      : '<div class="empty">No sync runs recorded yet.</div>';
+  }
+
+  const radarEl = $("intelRadarList");
+  if (radarEl && radarRes) {
+    const items = radarRes.items || [];
+    setText("radarStatus", items.length + " ranked opportunity(ies)");
+    radarEl.innerHTML = items.length
+      ? items.map((it) => {
+          const rd = it.radar || {};
+          return '<article class="live-record"><div class="live-record-main"><strong>' + escapeHtml(it.title) + "</strong>" +
+            "<small>Radar score: " + escapeHtml(String(rd.overall_score || 0)) + "/100 · Verification: " + escapeHtml(rd.verification_state || "discovered") +
+            " · Risk: " + escapeHtml(it.risk_level || "unknown") + " · " + rupees(it.budget_paise || 0) + "</small>" +
+            '<div class="live-record-details"><span>Matched skills: ' + escapeHtml((rd.matched_skills || []).join(", ") || "none") + "</span></div></div>" +
+            '<div class="live-record-actions">' +
+            '<button type="button" class="button ghost" data-opp-analyze="' + escapeHtml(it.id) + '">Analyze fit</button>' +
+            '<button type="button" class="button" data-opp-draft="' + escapeHtml(it.id) + '">Prepare draft</button>' +
+            "</div></article>";
+        }).join("")
+      : '<div class="empty">No opportunities ranked yet. Sync a source or create an opportunity below.</div>';
+  }
+
+  const prEl = $("productResearchList");
+  if (prEl && prRes) {
+    const reps = prRes.items || [];
+    prEl.innerHTML = reps.length
+      ? reps.map((r) =>
+          '<article class="live-record"><div class="live-record-main"><strong>' + escapeHtml(r.customer_problem || "Research report") + "</strong>" +
+          "<small>Target: " + escapeHtml(r.target_buyer || "") + " · Score: " + escapeHtml(String(r.score_total || 0)) + "/100 · Recommendation: " +
+          escapeHtml(r.recommendation) + " · " + escapeHtml(r.verification) + "</small></div></article>"
+        ).join("")
+      : '<div class="empty">No product research reports yet.</div>';
+  }
+
+  const jobsEl = $("factoryJobsList");
+  if (jobsEl && jobsRes) {
+    const jobs = jobsRes.items || [];
+    jobsEl.innerHTML = jobs.length
+      ? jobs.map((j) => {
+          const qa = j.qa_report || {};
+          const checks = Array.isArray(qa.checks)
+            ? qa.checks.map((c) => escapeHtml((c.name || "check") + ":" + (c.passed ? "ok" : "fail"))).join(", ")
+            : "";
+          return '<article class="live-record"><div class="live-record-main"><strong>' + escapeHtml(j.product_type) + " · " + escapeHtml(j.stage) + "</strong>" +
+            "<small>Status: " + escapeHtml(j.status) + " · Attempts: " + escapeHtml(String(j.attempts || 0)) +
+            (qa.passed ? " · QA PASSED" : (qa.passed === false ? " · QA FAILED" : "")) + "</small>" +
+            (checks || j.error_detail
+              ? '<div class="live-record-details"><span>' + (checks ? "QA checks: " + checks : "") + (j.error_detail ? " · Error: " + escapeHtml(j.error_detail) : "") + "</span></div>"
+              : "") +
+            "</div>" +
+            '<div class="live-record-actions">' +
+            (j.stage === "generation_queued" || j.stage === "failed"
+              ? '<button type="button" class="button" data-job-act="run" data-job-id="' + escapeHtml(j.id) + '">' + (j.stage === "failed" ? "Retry build &amp; QA" : "Run build &amp; QA") + "</button>"
+              : "") +
+            (j.stage === "quality_review"
+              ? '<button type="button" class="button primary" data-job-act="approve" data-job-id="' + escapeHtml(j.id) + '">Approve ready_to_sell</button>'
+              : "") +
+            (j.has_package
+              ? '<a class="button ghost" href="/api/v1/workspace/factory/jobs/' + encodeURIComponent(j.id) + '/download" download>Download ZIP</a>'
+              : "") +
+            "</div></article>";
+        }).join("")
+      : '<div class="empty">No factory build jobs queued yet.</div>';
+  }
+
+  const chEl = $("mpChannelsSummary");
+  if (chEl && chanRes) {
+    chEl.innerHTML = (chanRes.items || []).map((c) =>
+      '<div class="row"><div><b>' + escapeHtml(c.label) + "</b><small>" + escapeHtml(c.notes) + "</small></div>" +
+      "<strong>" + (c.supports_api_publish ? (c.configured ? "API configured" : "API (unconfigured -> Manual)") : "Manual export pack") + "</strong></div>"
+    ).join("");
+  }
+
+  const mpEl = $("mpListingsList");
+  if (mpEl && listRes) {
+    const ls = listRes.items || [];
+    mpEl.innerHTML = ls.length
+      ? ls.map((l) =>
+          '<article class="live-record"><div class="live-record-main"><strong>' + escapeHtml(l.title) + "</strong>" +
+          "<small>" + escapeHtml(l.provider || l.channel) + " · " + escapeHtml(l.status) + " (" + escapeHtml(l.verification) + ") · " + rupees(l.price_paise || 0) + "</small>" +
+          (l.external_url || l.manual_export_path
+            ? '<div class="live-record-details"><span>' + escapeHtml(l.external_url || ("Export: " + l.manual_export_path)) + "</span></div>"
+            : "") +
+          "</div>" +
+          '<div class="live-record-actions">' +
+          (l.status === "draft" || l.status === "publish_failed"
+            ? '<button type="button" class="button" data-mp-publish="' + escapeHtml(l.id) + '">Prepare / Publish</button>'
+            : "") +
+          (l.status === "manual_publication_required"
+            ? '<input class="input" type="url" placeholder="https://..." aria-label="External listing URL" data-mp-confirm-url="' + escapeHtml(l.id) + '">' +
+              '<button type="button" class="button primary" data-mp-confirm="' + escapeHtml(l.id) + '">Confirm published URL</button>'
+            : "") +
+          "</div></article>"
+        ).join("")
+      : '<div class="empty">No marketplace listings drafted yet.</div>';
+  }
+
+  const mkEl = $("marketingAssetsList");
+  if (mkEl && mktRes) {
+    const assets = mktRes.items || [];
+    mkEl.innerHTML = assets.length
+      ? assets.map((a) =>
+          '<article class="live-record"><div class="live-record-main"><strong>' + escapeHtml(a.title) + "</strong>" +
+          "<small>" + escapeHtml(a.asset_type) + " · " + escapeHtml(a.status) + "</small>" +
+          '<pre class="ai-output">' + escapeHtml(a.content || "") + "</pre></div></article>"
+        ).join("")
+      : '<div class="empty">No marketing assets generated yet.</div>';
+  }
+
+  const orchEl = $("orchRunsList");
+  if (orchEl && agentsRes) {
+    setText("orchEmergencyPill", agentsRes.emergency_stop ? "EMERGENCY STOP ACTIVE" : "Automation ready");
+    const runs = agentsRes.runs || [];
+    orchEl.innerHTML = runs.length
+      ? runs.map((r) =>
+          '<article class="live-record"><div class="live-record-main"><strong>' + escapeHtml(r.agent_name) + " (" + escapeHtml(r.permission_tier) + ")</strong>" +
+          "<small>Status: " + escapeHtml(r.status) + "</small></div>" +
+          '<div class="live-record-actions">' +
+          (r.status === "approval_required"
+            ? '<button type="button" class="button primary" data-orch-approve="' + escapeHtml(r.id) + '" data-orch-token="' + escapeHtml(r.approval_token || "") + '">Approve consequential run</button>'
+            : "") +
+          "</div></article>"
+        ).join("")
+      : '<div class="empty">No agent runs recorded yet.</div>';
+  }
+
+  const earnEl = $("earningsIntelRows");
+  if (earnEl && earnRes && earnRes.pipeline_vs_verified) {
+    const p = earnRes.pipeline_vs_verified;
+    const conv = earnRes.conversion_metrics || {};
+    const dpm = earnRes.digital_product_metrics || {};
+    const roi = Array.isArray(earnRes.source_roi) ? earnRes.source_roi : [];
+    const roiRows = roi.map((r) =>
+      '<div class="row"><div><b>Source: ' + escapeHtml(r.source) + "</b><small>" + count(r.opportunities_count || 0) + " opps · " + count(r.active_count || 0) + " active</small></div><strong>" + rupees(r.estimated_pipeline_paise || 0) + " pipeline</strong></div>"
+    ).join("");
+    earnEl.innerHTML =
+      '<div class="row"><div><b>Estimated active pipeline</b><small>Unverified opportunities</small></div><strong>' + rupees(p.estimated_pipeline_paise || 0) + "</strong></div>" +
+      '<div class="row"><div><b>Proposed / Accepted orders</b><small>Proposed ' + rupees(p.proposed_paise || 0) + " · Orders " + rupees(p.accepted_orders_paise || 0) + "</small></div><strong>" + rupees(p.invoiced_paise || 0) + " invoiced</strong></div>" +
+      '<div class="row"><div><b>Unverified payments</b><small>Initiated ' + rupees(p.initiated_unverified_paise || 0) + ' · Settled-unverified ' + rupees(p.settled_unverified_paise || 0) + '</small></div><strong class="tone-warn">Unverified</strong></div>' +
+      '<div class="row"><div><b>Verified received income</b><small class="tone-ok">Ledger verified credits minus costs (' + rupees(p.expenses_paise || 0) + ' exp, ' + rupees(p.fees_paise || 0) + ' fees)</small></div><strong class="tone-ok">' + rupees(p.verified_received_paise || 0) + ' (Net ' + rupees(p.net_profit_paise || 0) + ')</strong></div>' +
+      '<div class="row"><div><b>Digital product sales</b><small>Verified ' + rupees(dpm.verified_sales_paise || 0) + ' · Unverified ' + rupees(dpm.unverified_sales_paise || 0) + '</small></div><strong>' + count(dpm.published_listings_count || 0) + ' / ' + count(dpm.listings_count || 0) + ' live listings</strong></div>' +
+      '<div class="row"><div><b>Proposal win rate</b><small>' + count(conv.proposals_accepted || 0) + ' / ' + count(conv.proposals_total || 0) + ' proposals</small></div><strong>' + escapeHtml(String(Math.round((conv.proposal_win_rate || 0) * 100))) + '%</strong></div>' +
+      roiRows;
+  }
+
+  const intEl = $("integrationStatus");
+  if (intEl && (srcRes || chanRes)) {
+    const srcItems = (srcRes && srcRes.items) || [];
+    const chanItems = (chanRes && chanRes.items) || [];
+    const rows = [
+      ...srcItems.map((s) => '<div class="row"><div><b>Source: ' + escapeHtml(s.source_name) + "</b><small>" + escapeHtml(s.source_id) + "</small></div><strong>" + escapeHtml(s.status) + "</strong></div>"),
+      ...chanItems.map((c) => '<div class="row"><div><b>Channel: ' + escapeHtml(c.label) + "</b><small>" + escapeHtml(c.auth_type) + "</small></div><strong>" + (c.configured ? "configured" : "manual export") + "</strong></div>"),
+    ];
+    if (rows.length) intEl.innerHTML = rows.join("");
+  }
+}
+
+function initEarnOsEngines() {
+  const hdrs = () => ({ "Content-Type": "application/json", "X-CSRF-Token": apiState.csrf, "Idempotency-Key": liveIdempotencyKey() });
+
+  const profForm = $("ownerProfileForm");
+  if (profForm) {
+    profForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!apiState.account) { showToast("Sign in first.", "error"); return; }
+      const skills = ($("profSkills").value || "").split(",").map((s) => s.trim()).filter(Boolean);
+      try {
+        await apiJson("/api/v1/workspace/intel/profile", {
+          method: "POST",
+          headers: hdrs(),
+          body: JSON.stringify({
+            headline: $("profHeadline").value.trim(),
+            skills,
+            hourly_rate_paise: Number($("profRate").value || 0),
+          }),
+        });
+        showToast("Skill profile saved.", "success");
+        await refreshEarnOsEngines();
+      } catch (err) { showToast(err.message, "error"); }
+    });
+  }
+
+  const srcForm = $("sourceRegisterForm");
+  if (srcForm) {
+    srcForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!apiState.account) { showToast("Sign in first.", "error"); return; }
+      const kind = $("srcAdapter").value;
+      const target = $("srcConfigTarget").value.trim();
+      const config = kind === "github_public" ? { repo: target } : { url: target };
+      try {
+        await apiJson("/api/v1/workspace/intel/sources", {
+          method: "POST",
+          headers: hdrs(),
+          body: JSON.stringify({ adapter_kind: kind, source_name: $("srcName").value.trim(), config }),
+        });
+        srcForm.reset();
+        showToast("Source registered.", "success");
+        await refreshEarnOsEngines();
+      } catch (err) { showToast(err.message, "error"); }
+    });
+  }
+
+  const refreshRadar = $("refreshRadarBtn");
+  if (refreshRadar) refreshRadar.addEventListener("click", () => refreshEarnOsEngines());
+
+  const runDueBtn = $("runDueSyncsBtn");
+  if (runDueBtn) {
+    runDueBtn.addEventListener("click", async () => {
+      if (!apiState.account) { showToast("Sign in first.", "error"); return; }
+      try {
+        const res = await apiJson("/api/v1/workspace/intel/sources/run-due", {
+          method: "POST",
+          headers: hdrs(),
+          body: "{}",
+        });
+        showToast("Ran " + count((res.runs || []).length) + " due source sync(s).", "success");
+        await Promise.all([refreshEarnOsEngines(), loadLiveResource("opportunities")]);
+      } catch (err) { showToast(err.message, "error"); }
+    });
+  }
+
+  const syncRunsList = $("intelSyncRunsList");
+  if (syncRunsList) {
+    syncRunsList.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-sync-cancel]");
+      if (!btn || !apiState.account) return;
+      try {
+        await apiJson("/api/v1/workspace/intel/sync-runs/" + encodeURIComponent(btn.dataset.syncCancel) + "/cancel", {
+          method: "POST",
+          headers: hdrs(),
+          body: "{}",
+        });
+        showToast("Sync run cancelled.", "success");
+        await refreshEarnOsEngines();
+      } catch (err) { showToast(err.message, "error"); }
+    });
+  }
+
+  const srcList = $("intelSourcesList");
+  if (srcList) {
+    srcList.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-src-act]");
+      if (!btn || !apiState.account) return;
+      try {
+        await apiJson("/api/v1/workspace/intel/sources/" + encodeURIComponent(btn.dataset.srcId) + "/" + encodeURIComponent(btn.dataset.srcAct), {
+          method: "POST",
+          headers: hdrs(),
+          body: "{}",
+        });
+        showToast("Source action completed.", "success");
+        await Promise.all([refreshEarnOsEngines(), loadLiveResource("opportunities")]);
+      } catch (err) { showToast(err.message, "error"); }
+    });
+  }
+
+  const radarList = $("intelRadarList");
+  if (radarList) {
+    radarList.addEventListener("click", async (e) => {
+      const anBtn = e.target.closest("[data-opp-analyze]");
+      const drBtn = e.target.closest("[data-opp-draft]");
+      if (!apiState.account) return;
+      const out = $("oppAgentOutput");
+      if (anBtn) {
+        try {
+          const res = await apiJson("/api/v1/workspace/opp-agent/analyze", {
+            method: "POST",
+            headers: hdrs(),
+            body: JSON.stringify({ opportunity_id: anBtn.dataset.oppAnalyze }),
+          });
+          if (out) out.textContent = JSON.stringify(res.analysis, null, 2);
+          showToast("Fit & risk analysis ready.", "success");
+        } catch (err) { showToast(err.message, "error"); }
+      } else if (drBtn) {
+        try {
+          const res = await apiJson("/api/v1/workspace/opp-agent/draft", {
+            method: "POST",
+            headers: hdrs(),
+            body: JSON.stringify({ opportunity_id: drBtn.dataset.oppDraft }),
+          });
+          if (out) out.textContent = res.proposal_draft ? (res.proposal_draft.description || JSON.stringify(res, null, 2)) : JSON.stringify(res, null, 2);
+          showToast("Editable proposal draft saved (not sent).", "success");
+          await loadLiveResource("proposals");
+        } catch (err) { showToast(err.message, "error"); }
+      }
+    });
+  }
+
+  const prForm = $("productResearchForm");
+  if (prForm) {
+    prForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!apiState.account) { showToast("Sign in first.", "error"); return; }
+      try {
+        await apiJson("/api/v1/workspace/product-research", {
+          method: "POST",
+          headers: hdrs(),
+          body: JSON.stringify({
+            title: $("prTitle").value.trim(),
+            product_type: $("prType").value,
+            problem: $("prProblem").value.trim(),
+            target_customer: $("prTarget").value.trim(),
+            proposed_price_paise: Number($("prPrice").value || 0),
+          }),
+        });
+        prForm.reset();
+        showToast("Product research evaluated.", "success");
+        await refreshEarnOsEngines();
+      } catch (err) { showToast(err.message, "error"); }
+    });
+  }
+
+  const facForm = $("factoryCreateForm");
+  if (facForm) {
+    facForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!apiState.account) { showToast("Sign in first.", "error"); return; }
+      try {
+        await apiJson("/api/v1/workspace/factory/jobs", {
+          method: "POST",
+          headers: hdrs(),
+          body: JSON.stringify({
+            product_id: $("factoryProductSelect").value,
+            product_type: $("factoryTypeSelect").value,
+            spec: { target_customer: $("factorySpecBuyer").value.trim() || "Independent operators" },
+          }),
+        });
+        showToast("Product build job queued.", "success");
+        await refreshEarnOsEngines();
+      } catch (err) { showToast(err.message, "error"); }
+    });
+  }
+
+  const jobsList = $("factoryJobsList");
+  if (jobsList) {
+    jobsList.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-job-act]");
+      if (!btn || !apiState.account) return;
+      try {
+        await apiJson("/api/v1/workspace/factory/jobs/" + encodeURIComponent(btn.dataset.jobId) + "/" + encodeURIComponent(btn.dataset.jobAct), {
+          method: "POST",
+          headers: hdrs(),
+          body: "{}",
+        });
+        showToast("Factory job updated.", "success");
+        await refreshEarnOsEngines();
+      } catch (err) { showToast(err.message, "error"); }
+    });
+  }
+
+  const mpForm = $("mpListingForm");
+  if (mpForm) {
+    mpForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!apiState.account) { showToast("Sign in first.", "error"); return; }
+      try {
+        await apiJson("/api/v1/workspace/marketplace/listings", {
+          method: "POST",
+          headers: hdrs(),
+          body: JSON.stringify({
+            product_id: $("mpProductSelect").value,
+            channel: $("mpChannelSelect").value,
+          }),
+        });
+        showToast("Marketplace listing draft created.", "success");
+        await refreshEarnOsEngines();
+      } catch (err) { showToast(err.message, "error"); }
+    });
+  }
+
+  const mkBtn = $("generateMarketingPackBtn");
+  if (mkBtn) {
+    mkBtn.addEventListener("click", async () => {
+      if (!apiState.account) { showToast("Sign in first.", "error"); return; }
+      const pid = $("mpProductSelect") ? $("mpProductSelect").value : "";
+      if (!pid) { showToast("Select a product first.", "error"); return; }
+      try {
+        await apiJson("/api/v1/workspace/marketing/pack", {
+          method: "POST",
+          headers: hdrs(),
+          body: JSON.stringify({ product_id: pid }),
+        });
+        showToast("Marketing pack drafts generated.", "success");
+        await refreshEarnOsEngines();
+      } catch (err) { showToast(err.message, "error"); }
+    });
+  }
+
+  const mpList = $("mpListingsList");
+  if (mpList) {
+    mpList.addEventListener("click", async (e) => {
+      const pubBtn = e.target.closest("[data-mp-publish]");
+      const confBtn = e.target.closest("[data-mp-confirm]");
+      if (!apiState.account) return;
+      if (pubBtn) {
+        try {
+          await apiJson("/api/v1/workspace/marketplace/listings/" + encodeURIComponent(pubBtn.dataset.mpPublish) + "/publish", {
+            method: "POST",
+            headers: hdrs(),
+            body: JSON.stringify({ confirm_publish: true }),
+          });
+          showToast("Listing processed.", "success");
+          await refreshEarnOsEngines();
+        } catch (err) { showToast(err.message, "error"); }
+      } else if (confBtn) {
+        const lid = confBtn.dataset.mpConfirm;
+        const urlInput = mpList.querySelector('[data-mp-confirm-url="' + CSS.escape(lid) + '"]');
+        const externalUrl = urlInput ? urlInput.value.trim() : "";
+        if (!externalUrl.startsWith("https://")) {
+          showToast("Enter a valid https:// external listing URL.", "error");
+          return;
+        }
+        try {
+          await apiJson("/api/v1/workspace/marketplace/listings/" + encodeURIComponent(lid) + "/confirm-manual", {
+            method: "POST",
+            headers: hdrs(),
+            body: JSON.stringify({ external_url: externalUrl }),
+          });
+          showToast("Manual publication URL confirmed.", "success");
+          await refreshEarnOsEngines();
+        } catch (err) { showToast(err.message, "error"); }
+      }
+    });
+  }
+
+  const orchForm = $("agentDispatchForm");
+  if (orchForm) {
+    orchForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!apiState.account) { showToast("Sign in first.", "error"); return; }
+      let payloadObj = {};
+      try { payloadObj = JSON.parse($("orchPayloadInput").value || "{}"); }
+      catch (_) { showToast("Invalid payload JSON.", "error"); return; }
+      try {
+        await apiJson("/api/v1/workspace/agents/run", {
+          method: "POST",
+          headers: hdrs(),
+          body: JSON.stringify({ agent_name: $("orchAgentSelect").value, payload: payloadObj }),
+        });
+        showToast("Agent dispatched.", "success");
+        await refreshEarnOsEngines();
+      } catch (err) { showToast(err.message, "error"); }
+    });
+  }
+
+  const orchList = $("orchRunsList");
+  if (orchList) {
+    orchList.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-orch-approve]");
+      if (!btn || !apiState.account) return;
+      try {
+        await apiJson("/api/v1/workspace/agents/runs/" + encodeURIComponent(btn.dataset.orchApprove) + "/approve", {
+          method: "POST",
+          headers: hdrs(),
+          body: JSON.stringify({ approval_token: btn.dataset.orchToken }),
+        });
+        showToast("Consequential agent run approved.", "success");
+        await refreshEarnOsEngines();
+      } catch (err) { showToast(err.message, "error"); }
+    });
+  }
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   initTheme();
   initNavToggle();
@@ -1962,6 +2505,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initSettingsForm();
   initWorkspaceCrud();
   initPlatformEnhancements();
+  initEarnOsEngines();
   initAiWorkspace();
   renderEmpty();
   initLocalApi();

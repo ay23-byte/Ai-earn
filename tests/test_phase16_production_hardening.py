@@ -222,7 +222,8 @@ class ProductionHardeningTests(unittest.TestCase):
             auth.register("alice", "StrongPass123!")
             token = auth.login("alice", "StrongPass123!")
         state = StateStorage(state_db, create=True, confirmed=True)
-        for v in range(2, 31):
+        from ai_earn.state_storage import LATEST_SCHEMA_VERSION
+        for v in range(2, LATEST_SCHEMA_VERSION + 1):
             m = getattr(state, f"migrate_to_v{v}", None)
             if m:
                 m(private / f"before-v{v}.sqlite3", confirmed=True)
@@ -254,7 +255,7 @@ class ProductionHardeningTests(unittest.TestCase):
         from unittest.mock import patch
         from ai_earn.auth_storage import AuthStorage
         from ai_earn.auth import AuthService
-        from ai_earn.state_storage import StateStorage
+        from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage
         from ai_earn.opportunities import Opportunities
         from ai_earn.account_deletion import prepare_deletion_backup, confirm_deletion
         tmp = tempfile.mkdtemp()
@@ -272,7 +273,7 @@ class ProductionHardeningTests(unittest.TestCase):
             auth.register("bob", "StrongPass123!")
             token = auth.login("bob", "StrongPass123!")
         state = StateStorage(state_db, create=True, confirmed=True)
-        for v in range(2, 31):
+        for v in range(2, LATEST_SCHEMA_VERSION + 1):
             m = getattr(state, f"migrate_to_v{v}", None)
             if m:
                 m(private / f"before-v{v}.sqlite3", confirmed=True)

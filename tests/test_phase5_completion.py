@@ -273,8 +273,8 @@ class Phase5Tests(unittest.TestCase):
         self.assertEqual(claimed["id"], claimed_dup["id"])
 
     def test_transactional_migrations_and_integrity(self):
-        # Verify LATEST is 25 and backups count
-        self.assertEqual(LATEST_SCHEMA_VERSION, 30)
+        # Verify LATEST is 31 and backups count
+        self.assertEqual(LATEST_SCHEMA_VERSION, 31)
         with StateStorage(self.state_path).transaction() as conn:
             self.assertEqual(_validate_schema(conn), LATEST_SCHEMA_VERSION)
             _check_integrity(conn)

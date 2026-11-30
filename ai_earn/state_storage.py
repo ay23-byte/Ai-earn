@@ -113,12 +113,29 @@ from .migrations.v27 import (
 from .migrations import v28 as _migration_v28
 from .migrations import v29 as _migration_v29
 from .migrations import v30 as _migration_v30
+from .migrations import v31 as _migration_v31
 from .migrations.v29 import (
     _V29_AI_CONFIG_INDEX,
     _V29_AI_USAGE_INDEX,
     _V29_SETTLEMENT_INDEX,
 )
 from .migrations.v30 import _V30_PROPOSAL_ORDER_INDEX, _V30_SCHEMA
+from .migrations.v31 import (
+    _V31_AGENT_RUNS_IDX,
+    _V31_MARKETPLACE_ID_IDX,
+    _V31_MARKETPLACE_PROD_IDX,
+    _V31_MARKETING_PROD_IDX,
+    _V31_OPP_ANALYSIS_IDX,
+    _V31_OPP_SOURCES_ID_IDX,
+    _V31_OPP_SOURCES_SRC_IDX,
+    _V31_OPP_SYNC_ID_IDX,
+    _V31_OPP_SYNC_SRC_IDX,
+    _V31_OWNER_PROFILE_IDX,
+    _V31_PROD_JOBS_ID_IDX,
+    _V31_PROD_JOBS_PROD_IDX,
+    _V31_PROD_RESEARCH_IDX,
+    _V31_SCHEMA,
+)
 from .migrations.v28 import (
     _V28_TAX_INDEX,
     _V28_BILLING_ID_INDEX,
@@ -163,10 +180,11 @@ _apply_v27 = _migration_v27.apply
 _apply_v28 = _migration_v28.apply
 _apply_v29 = _migration_v29.apply
 _apply_v30 = _migration_v30.apply
+_apply_v31 = _migration_v31.apply
 
 APPLICATION_ID = 0x41494533  # AIE3, distinct from the auth-only database.
 SCHEMA_VERSION = 1  # New files still bootstrap as version 1; upgrades are explicit.
-LATEST_SCHEMA_VERSION = 30
+LATEST_SCHEMA_VERSION = 31
 SUPPORTED_STATE_VERSIONS = frozenset(range(1, LATEST_SCHEMA_VERSION + 1))
 
 
@@ -563,6 +581,70 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
             ("order_id", "TEXT", 1, 1), ("proposal_id", "TEXT", 1, 0),
             ("owner_id", "TEXT", 1, 0), ("created_at", "INTEGER", 1, 0),
         ]
+    if version >= 31:
+        expected_columns["owner_profiles"] = [
+            ("owner_id", "TEXT", 1, 1), ("skills_json", "TEXT", 1, 0),
+            ("preferred_categories_json", "TEXT", 1, 0), ("min_budget_paise", "INTEGER", 1, 0),
+            ("max_hours_per_week", "INTEGER", 1, 0), ("currency", "TEXT", 1, 0),
+            ("bio", "TEXT", 1, 0), ("created_at", "INTEGER", 1, 0), ("updated_at", "INTEGER", 1, 0),
+        ]
+        expected_columns["opportunity_sources"] = [
+            ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0), ("source_id", "TEXT", 1, 0),
+            ("source_name", "TEXT", 1, 0), ("categories_json", "TEXT", 1, 0), ("config_json", "TEXT", 1, 0),
+            ("schedule_minutes", "INTEGER", 1, 0), ("enabled", "INTEGER", 1, 0), ("paused", "INTEGER", 1, 0),
+            ("status", "TEXT", 1, 0), ("last_sync_at", "INTEGER", 1, 0), ("last_success_at", "INTEGER", 1, 0),
+            ("next_sync_at", "INTEGER", 1, 0), ("error_status", "TEXT", 1, 0), ("consecutive_failures", "INTEGER", 1, 0),
+            ("created_at", "INTEGER", 1, 0), ("updated_at", "INTEGER", 1, 0),
+        ]
+        expected_columns["opportunity_sync_runs"] = [
+            ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0), ("source_row_id", "TEXT", 1, 0),
+            ("status", "TEXT", 1, 0), ("lease_id", "TEXT", 1, 0), ("leased_until", "INTEGER", 1, 0),
+            ("fetched_count", "INTEGER", 1, 0), ("imported_count", "INTEGER", 1, 0),
+            ("deduplicated_count", "INTEGER", 1, 0), ("error_detail", "TEXT", 1, 0),
+            ("started_at", "INTEGER", 1, 0), ("finished_at", "INTEGER", 1, 0),
+        ]
+        expected_columns["opportunity_analyses"] = [
+            ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0), ("opportunity_id", "TEXT", 1, 0),
+            ("match_score", "INTEGER", 1, 0), ("effort_hours", "INTEGER", 1, 0), ("recommendation", "TEXT", 1, 0),
+            ("skill_gaps_json", "TEXT", 1, 0), ("risks_json", "TEXT", 1, 0), ("project_plan_json", "TEXT", 1, 0),
+            ("cover_letter_draft", "TEXT", 1, 0), ("verification", "TEXT", 1, 0), ("created_at", "INTEGER", 1, 0),
+        ]
+        expected_columns["product_research_reports"] = [
+            ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0), ("idea_id", "TEXT", 0, 0),
+            ("customer_problem", "TEXT", 1, 0), ("target_buyer", "TEXT", 1, 0), ("alternatives_json", "TEXT", 1, 0),
+            ("pricing_notes", "TEXT", 1, 0), ("demand_indicators", "TEXT", 1, 0), ("evidence_urls_json", "TEXT", 1, 0),
+            ("effort_hours", "INTEGER", 1, 0), ("cost_paise", "INTEGER", 1, 0), ("score_total", "INTEGER", 1, 0),
+            ("score_breakdown_json", "TEXT", 1, 0), ("recommendation", "TEXT", 1, 0), ("verification", "TEXT", 1, 0),
+            ("created_at", "INTEGER", 1, 0),
+        ]
+        expected_columns["product_jobs"] = [
+            ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0), ("product_id", "TEXT", 1, 0),
+            ("idea_id", "TEXT", 0, 0), ("product_type", "TEXT", 1, 0), ("stage", "TEXT", 1, 0),
+            ("status", "TEXT", 1, 0), ("spec_json", "TEXT", 1, 0), ("qa_report_json", "TEXT", 1, 0),
+            ("package_path", "TEXT", 1, 0), ("error_detail", "TEXT", 1, 0), ("attempts", "INTEGER", 1, 0),
+            ("lease_id", "TEXT", 1, 0), ("leased_until", "INTEGER", 1, 0),
+            ("created_at", "INTEGER", 1, 0), ("updated_at", "INTEGER", 1, 0),
+        ]
+        expected_columns["marketplace_listings"] = [
+            ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0), ("product_id", "TEXT", 1, 0),
+            ("provider", "TEXT", 1, 0), ("title", "TEXT", 1, 0), ("description", "TEXT", 1, 0),
+            ("tags_json", "TEXT", 1, 0), ("price_paise", "INTEGER", 1, 0), ("status", "TEXT", 1, 0),
+            ("external_listing_id", "TEXT", 1, 0), ("external_url", "TEXT", 1, 0), ("manual_export_path", "TEXT", 1, 0),
+            ("verification", "TEXT", 1, 0), ("evidence_json", "TEXT", 1, 0), ("approval_id", "TEXT", 1, 0),
+            ("created_at", "INTEGER", 1, 0), ("updated_at", "INTEGER", 1, 0),
+        ]
+        expected_columns["marketing_assets"] = [
+            ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0), ("product_id", "TEXT", 0, 0),
+            ("asset_type", "TEXT", 1, 0), ("title", "TEXT", 1, 0), ("content", "TEXT", 1, 0),
+            ("tags_json", "TEXT", 1, 0), ("status", "TEXT", 1, 0),
+            ("created_at", "INTEGER", 1, 0), ("updated_at", "INTEGER", 1, 0),
+        ]
+        expected_columns["agent_runs"] = [
+            ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0), ("agent_name", "TEXT", 1, 0),
+            ("permission_scope", "TEXT", 1, 0), ("status", "TEXT", 1, 0), ("input_json", "TEXT", 1, 0),
+            ("output_json", "TEXT", 1, 0), ("approval_id", "TEXT", 1, 0), ("error_detail", "TEXT", 1, 0),
+            ("started_at", "INTEGER", 1, 0), ("finished_at", "INTEGER", 1, 0),
+        ]
     if version >= 29:
         expected_columns["ai_provider_configs"] = [
             ("owner_id", "TEXT", 1, 1), ("provider", "TEXT", 1, 0), ("model", "TEXT", 1, 0), ("base_url", "TEXT", 1, 0), ("api_key_hash", "BLOB", 0, 0), ("created_at", "INTEGER", 1, 0), ("updated_at", "INTEGER", 1, 0),
@@ -662,6 +744,22 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
         expected_objects.append(("index", "fee_records_payment_idx"))
     if version >= 30:
         expected_objects.append(("index", "proposal_orders_proposal_idx"))
+    if version >= 31:
+        expected_objects.extend([
+            ("index", "owner_profiles_owner_idx"),
+            ("index", "opportunity_sources_id_owner_idx"),
+            ("index", "opportunity_sources_src_owner_idx"),
+            ("index", "opportunity_sync_runs_id_owner_idx"),
+            ("index", "opportunity_sync_runs_src_idx"),
+            ("index", "opportunity_analyses_opp_idx"),
+            ("index", "product_research_reports_idea_idx"),
+            ("index", "product_jobs_id_owner_idx"),
+            ("index", "product_jobs_prod_idx"),
+            ("index", "marketplace_listings_id_owner_idx"),
+            ("index", "marketplace_listings_prod_idx"),
+            ("index", "marketing_assets_prod_idx"),
+            ("index", "agent_runs_owner_idx"),
+        ])
     if version >= 29:
         expected_objects.append(("index", "ai_provider_configs_owner_idx"))
         expected_objects.append(("index", "ai_token_usage_owner_idx"))
@@ -675,6 +773,25 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
         row = conn.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name='proposal_orders_proposal_idx'").fetchone()
         if row is None or row[0] != _V30_PROPOSAL_ORDER_INDEX:
             raise StateStorageError("State database schema constraints are incompatible.")
+    if version >= 31:
+        for idx_name, idx_sql in (
+            ("owner_profiles_owner_idx", _V31_OWNER_PROFILE_IDX),
+            ("opportunity_sources_id_owner_idx", _V31_OPP_SOURCES_ID_IDX),
+            ("opportunity_sources_src_owner_idx", _V31_OPP_SOURCES_SRC_IDX),
+            ("opportunity_sync_runs_id_owner_idx", _V31_OPP_SYNC_ID_IDX),
+            ("opportunity_sync_runs_src_idx", _V31_OPP_SYNC_SRC_IDX),
+            ("opportunity_analyses_opp_idx", _V31_OPP_ANALYSIS_IDX),
+            ("product_research_reports_idea_idx", _V31_PROD_RESEARCH_IDX),
+            ("product_jobs_id_owner_idx", _V31_PROD_JOBS_ID_IDX),
+            ("product_jobs_prod_idx", _V31_PROD_JOBS_PROD_IDX),
+            ("marketplace_listings_id_owner_idx", _V31_MARKETPLACE_ID_IDX),
+            ("marketplace_listings_prod_idx", _V31_MARKETPLACE_PROD_IDX),
+            ("marketing_assets_prod_idx", _V31_MARKETING_PROD_IDX),
+            ("agent_runs_owner_idx", _V31_AGENT_RUNS_IDX),
+        ):
+            row = conn.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name=?", (idx_name,)).fetchone()
+            if row is None or row[0] != idx_sql:
+                raise StateStorageError("State database schema constraints are incompatible.")
     if version >= 6:
         row = conn.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name='order_drafts_id_owner_idx'").fetchone()
         if row is None or row[0] != _V6_INDEX:
@@ -903,6 +1020,8 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
         schemas.append(_V28_SCHEMA)
     if version >= 30:
         schemas.append(_V30_SCHEMA)
+    if version >= 31:
+        schemas.append(_V31_SCHEMA)
     for schema in schemas:
         for name, statement in schema.items():
             # v24 alters project_tasks via ALTER TABLE; sql formatting differs from CREATE literal, so rely on PRAGMA table_info instead
@@ -1964,6 +2083,19 @@ class StateStorage:
             self.backup_to(backup, confirmed=True)
             _apply_v30(conn)
             if _validate_schema(conn) != 30:
+                raise StateStorageError("Migration produced an incompatible schema.")
+            _check_integrity(conn)
+
+    def migrate_to_v31(self, backup: Path, *, confirmed: bool = False) -> None:
+        """Upgrade version 30 only after a checked non-overwriting backup."""
+        if confirmed is not True:
+            raise StateStorageError("Explicit confirmation is required to migrate state.")
+        with self.transaction() as conn:
+            if _validate_schema(conn) != 30:
+                raise StateStorageError("Only version 30 can be upgraded to version 31.")
+            self.backup_to(backup, confirmed=True)
+            _apply_v31(conn)
+            if _validate_schema(conn) != 31:
                 raise StateStorageError("Migration produced an incompatible schema.")
             _check_integrity(conn)
 

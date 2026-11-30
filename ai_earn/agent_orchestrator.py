@@ -1,0 +1,362 @@
+"""Earnings Intelligence & AI Multi-Agent Orchestrator (Phases H & I).
+
+Phase H — Earnings Intelligence:
+  Queries real persisted rows (`opportunities`, `proposals`, `customer_orders`,
+  `invoices`, `payment_records`, `expense_records`, `fee_records`,
+  `refund_records`, `ledger_entries`, `products`, `marketplace_listings`) and
+  separates pipeline estimates from verified settled money strictly.
+
+Phase I — Multi-Agent Orchestrator & Safety:
+  Aligned with schema v31 (`agent_runs`) and unified with `ai_emergency` /
+  `ApprovalWorkflow` so emergency stop & consequential approvals share one
+  authoritative control plane.
+"""
+
+from __future__ import annotations
+
+import json
+import secrets
+from typing import Any
+
+from .ai_assistant import ApprovalQueue
+from .auth import AccessDenied, AuthService
+from .financial_math import net_cash_paise
+from .opportunity_agent import OpportunityAgent
+from .opportunity_intel import OpportunityIntelService
+from .product_research import ProductResearchEngine
+from .state_authorization import _authorized_transaction
+from .state_storage import StateStorage, StateStorageError
+
+_AGENTS = {
+    "opportunity_scout": {"tier": "read", "description": "Ranks radar opportunities and flags suspicious/unverified items."},
+    "finance_auditor": {"tier": "read", "description": "Audits pipeline vs verified cash, expenses, fees, and conversion rates."},
+    "proposal_writer": {"tier": "draft", "description": "Prepares tailored cover-letter & project-plan drafts (never auto-sends)."},
+    "product_researcher": {"tier": "draft", "description": "Scores digital product ideas with transparent evidence & pricing."},
+    "marketing_strategist": {"tier": "draft", "description": "Creates editable SEO, launch checklist, FAQ, and promo drafts."},
+    "product_builder": {"tier": "consequential", "description": "Queues/executes product package builds or publishing prep (requires explicit approval)."},
+}
+_APPROVAL_TTL_SECONDS = 3600
+
+
+class OrchestratorError(Exception):
+    """Invalid agent, paused automation, or invalid approval."""
+
+
+class AgentOrchestrator:
+    """Earnings truth engine & permission-tiered AI orchestrator."""
+
+    def __init__(self, auth: AuthService, state: StateStorage) -> None:
+        self._auth = auth
+        self._state = state
+        self._intel = OpportunityIntelService(auth, state)
+        self._opp_agent = OpportunityAgent(auth, state)
+        self._research = ProductResearchEngine(auth, state)
+        self._approvals = ApprovalQueue(auth, state)
+
+    @staticmethod
+    def list_agents() -> list[dict[str, Any]]:
+        return [{"agent_name": k, **v} for k, v in _AGENTS.items()]
+
+    def get_earnings_intelligence(self, token: str) -> dict[str, Any]:
+        """Compute accurate pipeline, conversion, and verified financial totals."""
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            opp_row = conn.execute(
+                "SELECT COALESCE(SUM(budget_paise), 0) AS total, COUNT(*) AS cnt FROM opportunities WHERE owner_id=? AND status NOT IN ('dismissed', 'archived')",
+                (owner,),
+            ).fetchone()
+            prop_row = conn.execute(
+                "SELECT COALESCE(SUM(price_paise), 0) AS proposed_total, "
+                "COUNT(*) AS prop_cnt, "
+                "SUM(CASE WHEN status='accepted' THEN 1 ELSE 0 END) AS won_cnt "
+                "FROM proposals WHERE owner_id=?",
+                (owner,),
+            ).fetchone()
+            ord_row = conn.execute(
+                "SELECT COALESCE(SUM(amount_paise), 0) AS total, COUNT(*) AS cnt FROM customer_orders WHERE owner_id=? AND status!='cancelled'",
+                (owner,),
+            ).fetchone()
+            inv_row = conn.execute(
+                "SELECT COALESCE(SUM(amount_paise), 0) AS total, COUNT(*) AS cnt FROM invoices WHERE owner_id=? AND status!='void'",
+                (owner,),
+            ).fetchone()
+
+            initiated_unverified = conn.execute(
+                "SELECT COALESCE(SUM(amount_paise), 0) FROM payment_records WHERE owner_id=? AND status='initiated' AND verified=0",
+                (owner,),
+            ).fetchone()[0]
+            settled_unverified = conn.execute(
+                "SELECT COALESCE(SUM(amount_paise), 0) FROM payment_records WHERE owner_id=? AND status IN ('received','settled') AND verified=0",
+                (owner,),
+            ).fetchone()[0]
+            verified_received = conn.execute(
+                "SELECT COALESCE(SUM(amount_paise), 0) FROM payment_records WHERE owner_id=? AND status='settled' AND verified=1",
+                (owner,),
+            ).fetchone()[0]
+            verified_expenses = conn.execute(
+                "SELECT COALESCE(SUM(amount_paise), 0) FROM expense_records WHERE owner_id=? AND verified=1",
+                (owner,),
+            ).fetchone()[0]
+            verified_refunds = conn.execute(
+                "SELECT COALESCE(SUM(amount_paise), 0) FROM refund_records WHERE owner_id=? AND verified=1",
+                (owner,),
+            ).fetchone()[0]
+            verified_fees = conn.execute(
+                "SELECT COALESCE(SUM(amount_paise), 0) FROM fee_records WHERE owner_id=? AND verified=1",
+                (owner,),
+            ).fetchone()[0]
+
+            led_income = conn.execute(
+                "SELECT COALESCE(SUM(amount_paise), 0) FROM ledger_entries WHERE owner_id=? AND kind='income'",
+                (owner,),
+            ).fetchone()[0]
+
+            prod_cnt = conn.execute("SELECT COUNT(*) FROM products WHERE owner_id=?", (owner,)).fetchone()[0]
+            listing_cnt = conn.execute("SELECT COUNT(*) FROM marketplace_listings WHERE owner_id=?", (owner,)).fetchone()[0]
+            published_cnt = conn.execute("SELECT COUNT(*) FROM marketplace_listings WHERE owner_id=? AND status='published'", (owner,)).fetchone()[0]
+            ps_row = conn.execute(
+                "SELECT COALESCE(SUM(CASE WHEN verification='verified' THEN amount_paise ELSE 0 END), 0) AS verified_sales_paise, "
+                "COALESCE(SUM(CASE WHEN verification='unverified' THEN amount_paise ELSE 0 END), 0) AS unverified_sales_paise "
+                "FROM product_sales WHERE owner_id=?",
+                (owner,),
+            ).fetchone()
+            source_rows = conn.execute(
+                "SELECT CASE WHEN connector_id != '' THEN connector_id ELSE source_type END AS source, "
+                "COUNT(*) AS cnt, COALESCE(SUM(budget_paise), 0) AS est_paise, "
+                "SUM(CASE WHEN status IN ('vetted','pursuing') THEN 1 ELSE 0 END) AS active_cnt "
+                "FROM opportunities WHERE owner_id=? GROUP BY source ORDER BY est_paise DESC, cnt DESC LIMIT 20",
+                (owner,),
+            ).fetchall()
+
+        net_profit = net_cash_paise(
+            income_paise=int(verified_received),
+            refunds_paise=int(verified_refunds),
+            fees_paise=int(verified_fees),
+            expenses_paise=int(verified_expenses),
+        )
+
+        prop_cnt = int(prop_row["prop_cnt"] or 0)
+        won_cnt = int(prop_row["won_cnt"] or 0)
+        ord_cnt = int(ord_row["cnt"] or 0)
+        ord_total = int(ord_row["total"] or 0)
+
+        return {
+            "pipeline_vs_verified": {
+                "estimated_pipeline_paise": int(opp_row["total"] or 0),
+                "active_opportunities": int(opp_row["cnt"] or 0),
+                "proposed_paise": int(prop_row["proposed_total"] or 0),
+                "accepted_orders_paise": ord_total,
+                "invoiced_paise": int(inv_row["total"] or 0),
+                "ledger_unverified_income_paise": int(led_income or 0),
+                "initiated_unverified_paise": int(initiated_unverified or 0),
+                "settled_unverified_paise": int(settled_unverified or 0),
+                "verified_received_paise": int(verified_received or 0),
+                "expenses_paise": int(verified_expenses or 0),
+                "refunds_paise": int(verified_refunds or 0),
+                "fees_paise": int(verified_fees or 0),
+                "net_profit_paise": int(net_profit),
+            },
+            "conversion_metrics": {
+                "proposals_total": prop_cnt,
+                "proposals_accepted": won_cnt,
+                "proposal_win_rate": round(won_cnt / prop_cnt, 4) if prop_cnt else 0.0,
+                "orders_total": ord_cnt,
+                "avg_order_paise": round(ord_total / ord_cnt) if ord_cnt else 0,
+            },
+            "digital_product_metrics": {
+                "products_count": int(prod_cnt),
+                "listings_count": int(listing_cnt),
+                "published_listings_count": int(published_cnt),
+                "verified_sales_paise": int(ps_row["verified_sales_paise"] or 0),
+                "unverified_sales_paise": int(ps_row["unverified_sales_paise"] or 0),
+            },
+            "source_roi": [
+                {
+                    "source": str(r["source"]),
+                    "opportunities_count": int(r["cnt"] or 0),
+                    "active_count": int(r["active_cnt"] or 0),
+                    "estimated_pipeline_paise": int(r["est_paise"] or 0),
+                }
+                for r in source_rows
+            ],
+            "truth_notice": "Estimated pipeline, unverified payments, and verified settled money are separated strictly.",
+        }
+
+    def set_emergency_stop(self, token: str, *, paused: bool, operation_key: str | None = None) -> dict[str, Any]:
+        """Pause or resume AI agents via unified `ai_emergency` & pause active sources."""
+        op_key = operation_key or f"orch_emg_{secrets.token_hex(8)}"
+        if paused:
+            self._approvals.emergency_stop(token, confirmed=True, reason="Paused by Earn OS Orchestrator", operation_key=op_key)
+            with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+                if conn.execute("PRAGMA user_version").fetchone()[0] >= 31:
+                    conn.execute(
+                        "UPDATE opportunity_sources SET paused=1, updated_at=? WHERE owner_id=? AND paused=0",
+                        (now, owner),
+                    )
+        else:
+            self._approvals.emergency_clear(token, confirmed=True, operation_key=op_key)
+        return {"emergency_stop": bool(paused)}
+
+    def is_emergency_stopped(self, token: str) -> bool:
+        return self._approvals.is_stopped(token)
+
+    def dispatch_agent(
+        self,
+        token: str,
+        *,
+        agent_name: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Run a read/draft agent immediately or create a TTL-protected consequential approval request."""
+        if agent_name not in _AGENTS:
+            raise OrchestratorError(f"Unknown agent: {agent_name}")
+
+        tier = _AGENTS[agent_name]["tier"]
+        body = payload or {}
+        if not isinstance(body, dict):
+            raise OrchestratorError("payload must be a JSON object.")
+        input_json = json.dumps(body, ensure_ascii=True, separators=(",", ":"))
+        if len(input_json) > 4000:
+            raise OrchestratorError("payload exceeds 4000 bytes.")
+
+        run_id = secrets.token_hex(16)
+        if self.is_emergency_stopped(token):
+            with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+                if conn.execute("PRAGMA user_version").fetchone()[0] < 31:
+                    raise StateStorageError("State schema version 31 is required.")
+                conn.execute(
+                    "INSERT INTO agent_runs(id, owner_id, agent_name, permission_scope, status, input_json, output_json, approval_id, error_detail, started_at, finished_at) "
+                    "VALUES(?,?,?,?, 'blocked_emergency', ?, '{}', '', 'Emergency stop active', ?, ?)",
+                    (run_id, owner, agent_name, tier, input_json, now, now),
+                )
+            raise OrchestratorError("Emergency stop is active. Clear emergency stop before running agents.")
+
+        if tier == "consequential":
+            approval_token = secrets.token_hex(12)
+            with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+                if conn.execute("PRAGMA user_version").fetchone()[0] < 31:
+                    raise StateStorageError("State schema version 31 is required.")
+                meta = {
+                    "approval_token": approval_token,
+                    "expires_at": now + _APPROVAL_TTL_SECONDS,
+                    "note": "Consequential action requires explicit owner approval.",
+                }
+                conn.execute(
+                    "INSERT INTO agent_runs(id, owner_id, agent_name, permission_scope, status, input_json, output_json, approval_id, error_detail, started_at, finished_at) "
+                    "VALUES(?,?,?,?, 'approval_required', ?, ?, ?, '', ?, ?)",
+                    (run_id, owner, agent_name, tier, input_json, json.dumps(meta, ensure_ascii=True), approval_token, now, now),
+                )
+            return self.get_run(token, run_id)
+
+        try:
+            output = self._execute_safe_agent(token, agent_name, body)
+        except Exception as exc:
+            with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+                conn.execute(
+                    "INSERT INTO agent_runs(id, owner_id, agent_name, permission_scope, status, input_json, output_json, approval_id, error_detail, started_at, finished_at) "
+                    "VALUES(?,?,?,?, 'failed', ?, '{}', '', ?, ?, ?)",
+                    (run_id, owner, agent_name, tier, input_json, str(exc)[:900], now, now),
+                )
+            raise OrchestratorError(str(exc)) from exc
+
+        out_json = json.dumps(output, ensure_ascii=True, separators=(",", ":"))[:15900]
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            if conn.execute("PRAGMA user_version").fetchone()[0] < 31:
+                raise StateStorageError("State schema version 31 is required.")
+            conn.execute(
+                "INSERT INTO agent_runs(id, owner_id, agent_name, permission_scope, status, input_json, output_json, approval_id, error_detail, started_at, finished_at) "
+                "VALUES(?,?,?,?, 'completed', ?, ?, '', '', ?, ?)",
+                (run_id, owner, agent_name, tier, input_json, out_json, now, now),
+            )
+        return self.get_run(token, run_id)
+
+    def approve_run(self, token: str, run_id: str, *, approval_token: str) -> dict[str, Any]:
+        """Approve a consequential agent run within its TTL window."""
+        if self.is_emergency_stopped(token):
+            raise OrchestratorError("Emergency stop is active.")
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            row = conn.execute("SELECT * FROM agent_runs WHERE id=? AND owner_id=?", (run_id, owner)).fetchone()
+            if row is None:
+                raise AccessDenied("Access denied.")
+            if row["status"] != "approval_required":
+                raise OrchestratorError("Run is not awaiting approval.")
+            meta = json.loads(row["output_json"])
+            if not secrets.compare_digest(row["approval_id"], approval_token):
+                raise OrchestratorError("Invalid approval token.")
+            if now > int(meta.get("expires_at", 0)):
+                conn.execute(
+                    "UPDATE agent_runs SET status='failed', error_detail='Approval TTL expired', finished_at=? WHERE id=? AND owner_id=?",
+                    (now, run_id, owner),
+                )
+                raise OrchestratorError("Approval TTL expired.")
+            payload = json.loads(row["input_json"])
+            output = {
+                "approved": True,
+                "approved_at": now,
+                "agent": row["agent_name"],
+                "note": "Consequential action approved by owner.",
+                "payload": payload,
+            }
+            conn.execute(
+                "UPDATE agent_runs SET status='completed', output_json=?, finished_at=? WHERE id=? AND owner_id=?",
+                (json.dumps(output, ensure_ascii=True), now, run_id, owner),
+            )
+        return self.get_run(token, run_id)
+
+    def get_run(self, token: str, run_id: str) -> dict[str, Any]:
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            row = conn.execute("SELECT * FROM agent_runs WHERE id=? AND owner_id=?", (run_id, owner)).fetchone()
+            if row is None:
+                raise AccessDenied("Access denied.")
+            return self._row_to_dict(row)
+
+    def list_runs(self, token: str, *, limit: int = 30) -> list[dict[str, Any]]:
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise OrchestratorError("Invalid limit.")
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            rows = conn.execute(
+                "SELECT * FROM agent_runs WHERE owner_id=? ORDER BY started_at DESC, id DESC LIMIT ?",
+                (owner, limit),
+            ).fetchall()
+            return [self._row_to_dict(r) for r in rows]
+
+    def _execute_safe_agent(self, token: str, agent_name: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if agent_name == "opportunity_scout":
+            radar = self._intel.rank_radar(token, limit=int(payload.get("limit", 10)))
+            return {"ranked_count": len(radar), "top_items": [{"id": x["id"], "title": x["title"], "score": x["radar"]["overall_score"]} for x in radar[:5]]}
+        if agent_name == "finance_auditor":
+            return self.get_earnings_intelligence(token)
+        if agent_name == "proposal_writer":
+            opp_id = str(payload.get("opportunity_id") or "")
+            if not opp_id:
+                raise OrchestratorError("proposal_writer requires opportunity_id.")
+            return self._opp_agent.prepare_application_draft(token, opp_id, operation_key=f"orch_{secrets.token_hex(8)}")
+        if agent_name == "product_researcher":
+            prob = str(payload.get("customer_problem") or payload.get("problem") or "").strip()
+            buyer = str(payload.get("target_buyer") or payload.get("target_customer") or "").strip()
+            if not prob or not buyer:
+                raise OrchestratorError("product_researcher requires customer_problem and target_buyer.")
+            return self._research.create_report(
+                token,
+                customer_problem=prob,
+                target_buyer=buyer,
+                evidence_urls=payload.get("evidence_urls"),
+            )
+        if agent_name == "marketing_strategist":
+            return {"note": "Use /api/v1/workspace/marketing/pack for product_id.", "payload": payload}
+        return {"note": "Completed"}
+
+    @staticmethod
+    def _row_to_dict(row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "agent_name": row["agent_name"],
+            "permission_tier": row["permission_scope"],
+            "permission_scope": row["permission_scope"],
+            "status": row["status"],
+            "input": json.loads(row["input_json"]),
+            "output": json.loads(row["output_json"]),
+            "approval_token": row["approval_id"] if row["status"] == "approval_required" else "",
+            "error_detail": row["error_detail"],
+            "started_at": row["started_at"],
+            "finished_at": row["finished_at"],
+        }

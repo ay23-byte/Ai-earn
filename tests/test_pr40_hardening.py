@@ -27,7 +27,7 @@ def _disposable_pair(tmp_root: Path):
     state_db = private / "state.sqlite3"
     from ai_earn.auth_storage import AuthStorage
     from ai_earn.auth import AuthService
-    from ai_earn.state_storage import StateStorage
+    from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage
     with patch("ai_earn.auth.PASSWORD_ITERATIONS", 1000):
         store = AuthStorage(auth_db)
         auth = AuthService(store)
@@ -37,7 +37,7 @@ def _disposable_pair(tmp_root: Path):
         t_bob = auth.login("bob", "StrongPass123!")
         # capture owner_ids via _authorized_transaction
         state = StateStorage(state_db, create=True, confirmed=True)
-        for v in range(2, 31):
+        for v in range(2, LATEST_SCHEMA_VERSION + 1):
             m = getattr(state, f"migrate_to_v{v}", None)
             if m:
                 m(private / f"before-v{v}.sqlite3", confirmed=True)
