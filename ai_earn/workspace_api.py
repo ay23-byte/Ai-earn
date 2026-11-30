@@ -3,6 +3,7 @@ from __future__ import annotations
 import secrets
 from typing import Any
 from urllib.parse import parse_qs
+from .agent_orchestrator import AgentOrchestrator
 from .communications import Communications
 from .connectors.drive import DriveConnector
 from .connectors.github import GitHubConnector
@@ -13,9 +14,14 @@ from .finance import ExpenseRecords, PaymentRecords
 from .followups import Followups
 from .invoices import Invoices
 from .ledger import Ledger
+from .marketplace_engine import MarketplaceEngine
 from .onboarding import OnboardingChecklist
 from .opportunities import Opportunities
+from .opportunity_agent import OpportunityAgent
+from .opportunity_intel import OpportunityIntelService
 from .order_drafts import OrderDrafts
+from .product_factory import ProductFactory
+from .product_research import ProductResearchEngine
 from .product_workspace import ProductDocumentation, ProductIdeas
 from .products import Products
 from .project_tasks import ProjectTasks
@@ -59,6 +65,12 @@ class WorkspaceAPI:
         self.onboarding = OnboardingChecklist(auth, state)
         self.audit = StateAudit(auth, state)
         self.analytics = RevenueAnalytics(auth, state)
+        self.intel = OpportunityIntelService(auth, state)
+        self.opp_agent = OpportunityAgent(auth, state)
+        self.product_research = ProductResearchEngine(auth, state)
+        self.product_factory = ProductFactory(auth, state)
+        self.marketplace = MarketplaceEngine(auth, state)
+        self.orchestrator = AgentOrchestrator(auth, state)
 
     def _resource_services(self) -> dict[str, Any]:
         candidates = {
@@ -156,6 +168,22 @@ class WorkspaceAPI:
             if type(exc).__name__ in {"RevenueAnalyticsError", "AnalyticsError"}:
                 return 400, self._error("domain_validation", str(exc))
             return 503, self._error("workspace_unavailable", "Analytics CSV export is temporarily unavailable.")
+
+    def factory_package_zip(self, token: str, job_id: str) -> tuple[int, bytes | dict, str]:
+        """Return (status, zip_bytes_or_error_dict, safe_filename) for a generated product job."""
+        try:
+            factory = getattr(self, "product_factory", None)
+            if factory is None:
+                return 503, self._error("workspace_unavailable", "Product factory is unavailable."), ""
+            data, filename = factory.read_package_bytes(token, job_id)
+            safe_name = "".join(c for c in filename if c.isalnum() or c in "-_.") or "deliverable.zip"
+            return 200, data, safe_name
+        except Exception as exc:
+            if type(exc).__name__ == "AccessDenied":
+                return 404, self._error("not_found", "Record not found."), ""
+            if type(exc).__name__ == "ProductFactoryError":
+                return 400, self._error("domain_validation", str(exc)), ""
+            return 503, self._error("workspace_unavailable", "Package download is temporarily unavailable."), ""
 
     @staticmethod
     def _sandbox_connector(kind: str):
@@ -390,6 +418,228 @@ class WorkspaceAPI:
                     return 200, self._ok({"id": self._project_action(parts[6], token, ident or "", payload, key), "action": parts[6]})
                 return 405, self._error("method_not_allowed", "Project route is not supported.")
 
+            if resource == "intel":
+                intel = getattr(self, "intel", None)
+                if intel is None:
+                    raise WorkspaceAPIError("Opportunity intelligence is unavailable.")
+                if len(parts) == 5 and parts[4] == "profile":
+                    if method == "GET":
+                        return 200, self._ok({"profile": intel.get_profile(token)})
+                    if method == "POST":
+                        values = self._only(payload, {"skills", "preferred_categories", "min_budget_paise", "max_hours_per_week", "bio", "headline", "hourly_rate_paise"})
+                        skills = values.get("skills") if "skills" in values else []
+                        bio = values.get("bio") if "bio" in values else values.get("headline", "")
+                        min_budget = values.get("min_budget_paise") if "min_budget_paise" in values else values.get("hourly_rate_paise", 0)
+                        prof = intel.update_profile(
+                            token,
+                            skills=skills,
+                            preferred_categories=values.get("preferred_categories"),
+                            min_budget_paise=min_budget,
+                            max_hours_per_week=values.get("max_hours_per_week", 20),
+                            bio=bio,
+                        )
+                        return 200, self._ok({"profile": prof})
+                if len(parts) == 5 and parts[4] == "sources":
+                    if method == "GET":
+                        return 200, self._ok({"items": intel.list_sources(token)})
+                    if method == "POST":
+                        values = self._only(payload, {"source_id", "source_kind", "adapter_kind", "source_name", "config", "categories", "schedule_minutes"})
+                        skind = values.get("source_kind") or values.get("adapter_kind")
+                        sname = values.get("source_name")
+                        if not skind or not sname:
+                            raise WorkspaceAPIError("source_kind and source_name are required.")
+                        cfg = dict(values.get("config") or {})
+                        if skind == "rss_feed" and "feed_url" not in cfg and "url" in cfg:
+                            cfg["feed_url"] = cfg.pop("url")
+                        if skind == "github_public" and "query" not in cfg and "repo" in cfg:
+                            cfg["query"] = f"repo:{cfg['repo']} is:issue is:open"
+                        sid = values.get("source_id") or ("".join(c if c.isalnum() or c in "-_" else "-" for c in sname.lower()).strip("-")[:48] or skind)
+                        src = intel.register_source(
+                            token,
+                            source_id=sid,
+                            source_name=sname,
+                            source_kind=skind,
+                            config=cfg,
+                            categories=values.get("categories"),
+                            schedule_minutes=values.get("schedule_minutes", 60),
+                        )
+                        return 201, self._ok({"source": src, "id": src["id"]})
+                if len(parts) == 7 and parts[4] == "sources" and method == "POST":
+                    src_id, act = parts[5], parts[6]
+                    if act == "sync":
+                        values = self._only(payload, {"limit"})
+                        return 200, self._ok(intel.sync_source(token, src_id, limit=values.get("limit", 15)))
+                    if act in {"pause", "resume", "revoke"}:
+                        return 200, self._ok({"source": intel.set_source_state(token, src_id, act)})
+                if len(parts) == 5 and parts[4] == "radar" and method == "GET":
+                    limit = self._int_param(params, "limit", 30)
+                    return 200, self._ok({"items": intel.rank_radar(token, limit=limit)})
+                if len(parts) == 5 and parts[4] == "sync-runs" and method == "GET":
+                    limit = self._int_param(params, "limit", 20)
+                    return 200, self._ok({"items": intel.list_sync_runs(token, limit=limit)})
+                return 404, self._error("not_found", "Intelligence route not found.")
+
+            if resource == "opp-agent":
+                agent = getattr(self, "opp_agent", None)
+                if agent is None:
+                    raise WorkspaceAPIError("Opportunity agent is unavailable.")
+                if len(parts) == 5 and parts[4] == "analyses" and method == "GET":
+                    limit = self._int_param(params, "limit", 30)
+                    return 200, self._ok({"items": agent.list_analyses(token, limit=limit)})
+                if len(parts) == 5 and parts[4] == "analyze" and method == "POST":
+                    values = self._only(payload, {"opportunity_id", "extra_notes"})
+                    if not values.get("opportunity_id"):
+                        raise WorkspaceAPIError("opportunity_id is required.")
+                    return 201, self._ok({"analysis": agent.analyze(token, values["opportunity_id"], extra_notes=values.get("extra_notes", ""))})
+                if len(parts) == 5 and parts[4] == "draft" and method == "POST":
+                    values = self._only(payload, {"opportunity_id", "service_id", "customer_id"})
+                    if not values.get("opportunity_id"):
+                        raise WorkspaceAPIError("opportunity_id is required.")
+                    return 201, self._ok(
+                        agent.prepare_application_draft(
+                            token,
+                            values["opportunity_id"],
+                            service_id=values.get("service_id"),
+                            customer_id=values.get("customer_id"),
+                            operation_key=key,
+                        )
+                    )
+                return 404, self._error("not_found", "Opportunity agent route not found.")
+
+            if resource == "product-research":
+                pr = getattr(self, "product_research", None)
+                if pr is None:
+                    raise WorkspaceAPIError("Product research is unavailable.")
+                if len(parts) == 4 and method == "GET":
+                    limit = self._int_param(params, "limit", 30)
+                    return 200, self._ok({"items": pr.list_reports(token, limit=limit)})
+                if len(parts) == 4 and method == "POST":
+                    values = self._only(payload, {"idea_id", "customer_problem", "target_buyer", "alternatives", "pricing_notes", "demand_indicators", "evidence_urls", "effort_hours", "cost_paise", "factors", "use_ai_summary", "title", "problem", "target_customer"})
+                    prob = values.get("customer_problem") or values.get("problem") or values.get("title")
+                    buyer = values.get("target_buyer") or values.get("target_customer")
+                    if not prob or not buyer:
+                        raise WorkspaceAPIError("customer_problem and target_buyer are required.")
+                    rep = pr.create_report(
+                        token,
+                        idea_id=values.get("idea_id"),
+                        customer_problem=prob,
+                        target_buyer=buyer,
+                        alternatives=values.get("alternatives"),
+                        pricing_notes=values.get("pricing_notes", "Suggested range pending validation"),
+                        demand_indicators=values.get("demand_indicators", "Pending evidence check"),
+                        evidence_urls=values.get("evidence_urls"),
+                        effort_hours=values.get("effort_hours", 16),
+                        cost_paise=values.get("cost_paise", 0),
+                        factors=values.get("factors"),
+                        use_ai_summary=bool(values.get("use_ai_summary", False)),
+                    )
+                    return 201, self._ok({"report": rep, "id": rep["id"]})
+                return 404, self._error("not_found", "Product research route not found.")
+
+            if resource == "factory":
+                factory = getattr(self, "product_factory", None)
+                if factory is None:
+                    raise WorkspaceAPIError("Product factory is unavailable.")
+                if len(parts) == 5 and parts[4] == "jobs":
+                    if method == "GET":
+                        limit = self._int_param(params, "limit", 30)
+                        pid = params["product_id"][0] if "product_id" in params else None
+                        return 200, self._ok({"items": factory.list_jobs(token, product_id=pid, limit=limit)})
+                    if method == "POST":
+                        values = self._only(payload, {"product_id", "product_type", "spec", "idea_id"})
+                        if not values.get("product_id") or not values.get("product_type"):
+                            raise WorkspaceAPIError("product_id and product_type are required.")
+                        job = factory.create_job(token, product_id=values["product_id"], product_type=values["product_type"], spec=values.get("spec") or {}, idea_id=values.get("idea_id"))
+                        return 201, self._ok({"job": job, "id": job["id"]})
+                if len(parts) == 7 and parts[4] == "jobs" and method == "POST":
+                    jid, act = parts[5], parts[6]
+                    if act == "run":
+                        return 200, self._ok({"job": factory.run_job(token, jid)})
+                    if act == "approve":
+                        return 200, self._ok({"job": factory.approve_job(token, jid)})
+                return 404, self._error("not_found", "Product factory route not found.")
+
+            if resource == "marketplace":
+                mp = getattr(self, "marketplace", None)
+                if mp is None:
+                    raise WorkspaceAPIError("Marketplace engine is unavailable.")
+                if len(parts) == 5 and parts[4] == "channels" and method == "GET":
+                    return 200, self._ok({"items": mp.list_supported_channels()})
+                if len(parts) == 5 and parts[4] == "listings":
+                    if method == "GET":
+                        pid = params["product_id"][0] if "product_id" in params else None
+                        return 200, self._ok({"items": mp.list_listings(token, product_id=pid)})
+                    if method == "POST":
+                        values = self._only(payload, {"product_id", "provider", "channel", "title", "description", "tags", "price_paise"})
+                        prov = values.get("provider") or values.get("channel")
+                        if not values.get("product_id") or not prov:
+                            raise WorkspaceAPIError("product_id and provider are required.")
+                        listing = mp.create_listing_draft(
+                            token,
+                            product_id=values["product_id"],
+                            provider=prov,
+                            title=values.get("title"),
+                            description=values.get("description"),
+                            tags=values.get("tags"),
+                            price_paise=values.get("price_paise"),
+                        )
+                        return 201, self._ok({"listing": listing, "id": listing["id"]})
+                if len(parts) == 7 and parts[4] == "listings" and method == "POST":
+                    lid, act = parts[5], parts[6]
+                    if act == "publish":
+                        values = self._only(payload, {"confirm_publish"})
+                        return 200, self._ok({"listing": mp.approve_and_publish(token, lid, confirm_publish=bool(values.get("confirm_publish")))})
+                    if act == "confirm-manual":
+                        values = self._only(payload, {"external_url", "external_id"})
+                        return 200, self._ok({"listing": mp.record_manual_publication(token, lid, external_url=values.get("external_url", ""), external_id=values.get("external_id", ""))})
+                return 404, self._error("not_found", "Marketplace route not found.")
+
+            if resource == "marketing":
+                mp = getattr(self, "marketplace", None)
+                if mp is None:
+                    raise WorkspaceAPIError("Marketing studio is unavailable.")
+                if len(parts) == 5 and parts[4] == "assets" and method == "GET":
+                    pid = params["product_id"][0] if "product_id" in params else None
+                    return 200, self._ok({"items": mp.list_marketing_assets(token, product_id=pid)})
+                if len(parts) == 5 and parts[4] == "pack" and method == "POST":
+                    values = self._only(payload, {"product_id", "audience", "tone"})
+                    if not values.get("product_id"):
+                        raise WorkspaceAPIError("product_id is required.")
+                    return 201, self._ok(mp.generate_marketing_pack(token, **values))
+                if len(parts) == 6 and parts[4] == "assets" and method == "PATCH":
+                    values = self._only(payload, {"title", "content", "status"})
+                    return 200, self._ok({"asset": mp.update_marketing_asset(token, parts[5], **values)})
+                return 404, self._error("not_found", "Marketing route not found.")
+
+            if resource == "earnings-intel" and len(parts) == 4 and method == "GET":
+                orch = getattr(self, "orchestrator", None)
+                if orch is None:
+                    raise WorkspaceAPIError("Earnings intelligence is unavailable.")
+                return 200, self._ok(orch.get_earnings_intelligence(token))
+
+            if resource == "agents":
+                orch = getattr(self, "orchestrator", None)
+                if orch is None:
+                    raise WorkspaceAPIError("Agent orchestrator is unavailable.")
+                if len(parts) == 4 and method == "GET":
+                    return 200, self._ok({
+                        "agents": orch.list_agents(),
+                        "runs": orch.list_runs(token),
+                        "emergency_stop": orch.is_emergency_stopped(token),
+                    })
+                if len(parts) == 5 and parts[4] == "run" and method == "POST":
+                    values = self._only(payload, {"agent_name", "payload"})
+                    if not values.get("agent_name"):
+                        raise WorkspaceAPIError("agent_name is required.")
+                    return 201, self._ok({"run": orch.dispatch_agent(token, agent_name=values["agent_name"], payload=values.get("payload"))})
+                if len(parts) == 5 and parts[4] == "emergency-stop" and method == "POST":
+                    values = self._only(payload, {"paused"})
+                    return 200, self._ok(orch.set_emergency_stop(token, paused=bool(values.get("paused", True))))
+                if len(parts) == 7 and parts[4] == "runs" and parts[6] == "approve" and method == "POST":
+                    values = self._only(payload, {"approval_token"})
+                    return 200, self._ok({"run": orch.approve_run(token, parts[5], approval_token=str(values.get("approval_token") or ""))})
+                return 404, self._error("not_found", "Agents route not found.")
+
             if method == "GET":
                 if resource == "ledger" and len(parts) == 5 and parts[4] == "summary":
                     return 200, self._ok({"summary": self.ledger.net(token)})
@@ -431,6 +681,9 @@ class WorkspaceAPI:
                 "FollowupError", "CommunicationError", "OrderError", "InvoiceError",
                 "FinanceError", "LedgerError", "DraftError", "AuditQueryError",
                 "RevenueAnalyticsError", "ConnectorError", "ProductWorkspaceError",
+                "SourceAdapterError", "OpportunityIntelError", "OpportunityAgentError",
+                "ProductResearchError", "ProductFactoryError", "MarketplaceEngineError",
+                "OrchestratorError",
             }:
                 return 400, self._error("domain_validation", str(exc))
             if type(exc).__name__ == "AccessDenied":

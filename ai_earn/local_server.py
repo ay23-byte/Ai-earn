@@ -183,6 +183,19 @@ class EarnOSHandler(BaseHTTPRequestHandler):
                     self._error(401, "authentication_required", "Sign in to continue.")
                     return
                 parts = [p for p in path.split("/") if p]
+                if len(parts) == 7 and parts[3] == "factory" and parts[4] == "jobs" and parts[6] == "download":
+                    status, zip_or_err, filename = self.server.workspace_api.factory_package_zip(token, parts[5])
+                    if status == 200 and isinstance(zip_or_err, bytes):
+                        self._headers(
+                            200,
+                            "application/zip",
+                            len(zip_or_err),
+                            [("Content-Disposition", f'attachment; filename="{filename}"')],
+                        )
+                        self.wfile.write(zip_or_err)
+                    else:
+                        self._send_json(status, cast(dict, zip_or_err))
+                    return
                 if len(parts) == 6 and parts[3] == "invoices" and parts[5] == "pdf":
                     status, payload_or_err, filename = self.server.workspace_api.invoice_pdf(token, parts[4])
                     if status == 200 and isinstance(payload_or_err, bytes):

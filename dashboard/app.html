@@ -206,6 +206,29 @@
         <div class="rows" id="oppByStatus"><div class="empty">No snapshot loaded — statuses appear after you create opportunities.</div></div>
         <div class="chart-wrap" id="oppChart" aria-hidden="true"></div>
       </div>
+      <div class="panel" id="oppIntelPanel">
+        <div class="panel-head">
+          <h2>Opportunity Intelligence Radar &amp; Skill Profile</h2>
+          <span class="pill" id="radarStatus">Sign in to sync permitted sources</span>
+        </div>
+        <form id="ownerProfileForm" class="live-form-grid">
+          <label class="live-field">Your headline<input id="profHeadline" name="headline" maxlength="160" placeholder="e.g. Python &amp; Automation Engineer" required></label>
+          <label class="live-field">Skills (comma-separated)<input id="profSkills" name="skills" maxlength="400" placeholder="python, fastapi, sqlite, automation"></label>
+          <label class="live-field">Hourly rate (paise)<input id="profRate" name="hourly_rate_paise" type="number" min="0" step="100" value="150000"></label>
+          <div class="form-actions"><button class="button primary" type="submit">Save skill profile</button></div>
+        </form>
+        <h3 class="space-top-md">Permitted Opportunity Sources</h3>
+        <form id="sourceRegisterForm" class="live-form-grid">
+          <label class="live-field">Adapter<select id="srcAdapter" name="adapter_kind"><option value="github_public">GitHub Public Issues</option><option value="rss_feed">Public RSS / Atom Feed</option><option value="manual_url">Manual URL Import</option></select></label>
+          <label class="live-field">Source name<input id="srcName" name="source_name" maxlength="120" placeholder="e.g. GitHub OSS Bounties" required></label>
+          <label class="live-field">Source URL / Repo (owner/repo or https://)<input id="srcConfigTarget" name="target" maxlength="500" placeholder="e.g. python/cpython or https://example.com/feed.xml" required></label>
+          <div class="form-actions"><button class="button" type="submit">Register source</button><button class="button ghost" type="button" id="refreshRadarBtn">Refresh radar</button></div>
+        </form>
+        <div id="intelSourcesList" class="live-record-list space-top-sm"><div class="empty">Sign in to register and sync opportunity sources.</div></div>
+        <h3 class="space-top-md">Ranked Opportunity Radar (Score separated from external verification)</h3>
+        <div id="intelRadarList" class="live-record-list"><div class="empty">No ranked opportunities yet.</div></div>
+        <div id="oppAgentOutput" class="ai-output space-top-sm" aria-live="polite">Select an opportunity above to run Fit &amp; Risk Analysis or prepare an editable Proposal Draft.</div>
+      </div>
       <div class="panel live-crud-panel" data-live-resource="opportunities"></div>
     </section>
 
@@ -381,6 +404,21 @@
         <p class="muted">The stop blocks new approval requests and consequential execution through the existing approval engine. Clearing it requires explicit confirmation.</p>
         <div class="live-record-actions"><button class="button danger" type="button" id="aiEmergencyStop">Activate emergency stop</button><button class="button ghost" type="button" id="aiEmergencyClear">Clear emergency stop</button></div>
       </div>
+      <div class="panel ai-panel" id="agentOrchestratorPanel">
+        <div class="panel-head"><h3>Multi-Agent Orchestrator (Read / Draft / Consequential TTL)</h3><span class="pill" id="orchEmergencyPill">Status unknown</span></div>
+        <form id="agentDispatchForm" class="live-form-grid">
+          <label class="live-field">Specialized agent<select id="orchAgentSelect" name="agent_name">
+            <option value="opportunity_scout">opportunity_scout (read)</option>
+            <option value="finance_auditor">finance_auditor (read)</option>
+            <option value="product_researcher">product_researcher (draft)</option>
+            <option value="proposal_writer">proposal_writer (draft)</option>
+            <option value="product_builder">product_builder (consequential — TTL approval)</option>
+          </select></label>
+          <label class="live-field">Payload JSON<input id="orchPayloadInput" name="payload" value="{}" spellcheck="false"></label>
+          <div class="form-actions"><button class="button primary" type="submit">Dispatch agent</button></div>
+        </form>
+        <div id="orchRunsList" class="live-record-list space-top-sm"><div class="empty">Sign in to inspect specialized agent runs.</div></div>
+      </div>
     </section>
 
     <!-- Digital Products -->
@@ -394,6 +432,53 @@
         <h3>By status</h3>
         <div class="rows" id="prodByStatus"><div class="empty">No snapshot loaded — create digital products below.</div></div>
       </div>
+      <div class="panel" id="productResearchPanel">
+        <div class="panel-head">
+          <h2>AI Product Research &amp; Evidence Validation</h2>
+          <span class="pill">Transparent scoring · evidence_checked vs unverified</span>
+        </div>
+        <form id="productResearchForm" class="live-form-grid">
+          <label class="live-field">Product idea title<input id="prTitle" name="title" maxlength="160" required placeholder="e.g. Freelance Tax &amp; Cashflow Calculator"></label>
+          <label class="live-field">Deliverable format<select id="prType" name="product_type"><option value="pdf_ebook">PDF eBook / Guide</option><option value="spreadsheet_xlsx">Excel / OOXML Spreadsheet (.xlsx)</option><option value="notion_template">Notion + CSV Template</option><option value="python_tool">Python Utility Package</option><option value="website_asset">Website / HTML+CSS+JS Asset</option></select></label>
+          <label class="live-field">Core problem<input id="prProblem" name="problem" maxlength="300" required placeholder="e.g. Tracking multi-client invoices and fees"></label>
+          <label class="live-field">Target customer<input id="prTarget" name="target_customer" maxlength="200" required placeholder="e.g. Independent consultants"></label>
+          <label class="live-field">Proposed price (paise)<input id="prPrice" name="proposed_price_paise" type="number" min="0" step="100" value="99900"></label>
+          <div class="form-actions"><button class="button primary" type="submit">Evaluate viability</button></div>
+        </form>
+        <div id="productResearchList" class="live-record-list space-top-sm"><div class="empty">Sign in to run product research evaluations.</div></div>
+      </div>
+
+      <div class="panel" id="productFactoryPanel">
+        <div class="panel-head">
+          <h2>Product Factory Studio — Real Generators, QA &amp; ZIP Packager</h2>
+          <span class="pill">Generates real PDF / XLSX / Notion / Python / Web ZIPs</span>
+        </div>
+        <form id="factoryCreateForm" class="live-form-grid">
+          <label class="live-field">Product<select id="factoryProductSelect" name="product_id" required><option value="">Select a digital product</option></select></label>
+          <label class="live-field">Deliverable type<select id="factoryTypeSelect" name="product_type"><option value="pdf_ebook">PDF eBook</option><option value="spreadsheet_xlsx">OOXML Spreadsheet (.xlsx)</option><option value="notion_template">Notion + CSV Template</option><option value="python_tool">Python Utility Package</option><option value="website_asset">Website Asset Pack</option></select></label>
+          <label class="live-field">Target buyer / spec summary<input id="factorySpecBuyer" name="target_customer" maxlength="200" placeholder="e.g. Solo operators"></label>
+          <div class="form-actions"><button class="button primary" type="submit">Queue build job</button></div>
+        </form>
+        <div id="factoryJobsList" class="live-record-list space-top-sm"><div class="empty">Sign in to queue, build, QA-verify, and download product deliverables.</div></div>
+      </div>
+
+      <div class="panel" id="marketplaceStudioPanel">
+        <div class="panel-head">
+          <h2>Marketplace Distribution &amp; Marketing Studio</h2>
+          <span class="pill">Honest API vs Manual Export status · Draft-only marketing copy</span>
+        </div>
+        <div id="mpChannelsSummary" class="rows space-bottom-sm"><div class="empty">Sign in to view marketplace channel capabilities.</div></div>
+        <form id="mpListingForm" class="live-form-grid">
+          <label class="live-field">Product<select id="mpProductSelect" name="product_id" required><option value="">Select a digital product</option></select></label>
+          <label class="live-field">Marketplace channel<select id="mpChannelSelect" name="channel"><option value="manual_export">Manual Export Pack</option><option value="gumroad">Gumroad (read API + manual upload)</option><option value="lemonsqueezy">Lemon Squeezy (read API + manual upload)</option><option value="etsy">Etsy Open API v3</option><option value="shopify">Shopify Admin API</option></select></label>
+          <div class="form-actions"><button class="button primary" type="submit">Create listing draft</button><button class="button" type="button" id="generateMarketingPackBtn">Generate Marketing Pack</button></div>
+        </form>
+        <h3 class="space-top-sm">Listings</h3>
+        <div id="mpListingsList" class="live-record-list"><div class="empty">No marketplace listings drafted yet.</div></div>
+        <h3 class="space-top-sm">Marketing Assets (Editable Drafts)</h3>
+        <div id="marketingAssetsList" class="live-record-list"><div class="empty">No marketing assets generated yet.</div></div>
+      </div>
+
       <div class="panel live-crud-panel" data-live-resource="products"></div>
       <div class="panel live-crud-panel" data-live-resource="product-ideas"></div>
     </section>
@@ -466,6 +551,13 @@
 
     <!-- Analytics -->
     <section class="view" id="view-analytics" data-view="analytics" aria-labelledby="h-analytics" hidden>
+      <div class="panel" id="earningsIntelPanel">
+        <div class="panel-head">
+          <h2>Earnings Intelligence — Pipeline vs Verified Money</h2>
+          <span class="pill" id="earningsTruthPill">Strictly separated · zero fabricated figures</span>
+        </div>
+        <div id="earningsIntelRows" class="rows"><div class="empty">Sign in to inspect pipeline, conversion, and verified ledger earnings.</div></div>
+      </div>
       <div class="panel">
         <h2 id="h-analytics">Analytics — funnel / MRR / conversion</h2>
         <div class="rows">
