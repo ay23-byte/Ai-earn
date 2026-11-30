@@ -790,7 +790,7 @@ class ProductFactory:
             tasks_buf = io.StringIO()
             tw = csv.writer(tasks_buf, lineterminator="\n")
             tw.writerow(["Task", "Category", "Stage", "Priority", "Effort_Hours", "Acceptance_Criteria", "Sample_Note"])
-            for row in (
+            for task_row in (
                 ("[SAMPLE] Client Discovery & Scope Lock", "Intake", "Ready", "High", 2, "Signed scope summary", "Replace with real task"),
                 ("[SAMPLE] Core Asset Drafting", "Production", "In Progress", "High", 6, "All sections complete", "Weekly milestone"),
                 ("[SAMPLE] Quality Assurance & Link Audit", "QA", "Backlog", "High", 1, "Zero broken links or secrets", "Mandatory gate"),
@@ -798,16 +798,16 @@ class ProductFactory:
                 ("[SAMPLE] Customer Onboarding Email", "Support", "Backlog", "Medium", 1, "Quick-start steps attached", "Reusable template"),
                 ("[SAMPLE] Settlement & Fee Reconciliation", "Finance", "Backlog", "High", 1, "Bank statement matched", "Friday ritual"),
             ):
-                tw.writerow(row)
+                tw.writerow(task_row)
             metrics_buf = io.StringIO()
             mw = csv.writer(metrics_buf, lineterminator="\n")
             mw.writerow(["Metric", "Target", "Current", "Cadence", "Notes"])
-            for row in (
+            for metric_row in (
                 ("[SAMPLE] Effective Hourly Rate (INR)", "2500", "0", "Weekly", "Net revenue / total hours"),
                 ("[SAMPLE] On-Time Delivery %", "95%", "0%", "Weekly", "Completed before promised SLA"),
                 ("[SAMPLE] Refund Rate %", "<2%", "0%", "Monthly", "Monitor support friction"),
             ):
-                mw.writerow(row)
+                mw.writerow(metric_row)
             sop_md = (
                 f"# {title} — Standard Operating Checklist\n\n"
                 "## Pre-Delivery Gate\n"
