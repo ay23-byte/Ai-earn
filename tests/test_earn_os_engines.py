@@ -78,9 +78,17 @@ def _setup_env(tmp_dir: str):
 
 class EarnOSEnginesTests(unittest.TestCase):
     def setUp(self):
+        self._prev_artifacts_dir = os.environ.get("AI_EARN_ARTIFACTS_DIR")
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
+        self.addCleanup(self._restore_env)
         self.auth, self.state, self.t1, self.t2 = _setup_env(self._tmp.name)
+
+    def _restore_env(self) -> None:
+        if self._prev_artifacts_dir is None:
+            os.environ.pop("AI_EARN_ARTIFACTS_DIR", None)
+        else:
+            os.environ["AI_EARN_ARTIFACTS_DIR"] = self._prev_artifacts_dir
 
     def test_ssrf_validation_rejects_local_and_private_urls(self):
         for bad in (
@@ -297,8 +305,13 @@ class EarnOSEnginesTests(unittest.TestCase):
         )
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
-        self.addCleanup(server.shutdown)
-        self.addCleanup(server.server_close)
+
+        def _stop_server() -> None:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+
+        self.addCleanup(_stop_server)
         base = f"http://127.0.0.1:{server.server_port}"
 
         cj = urllib.request.HTTPCookieProcessor()

@@ -77,6 +77,7 @@ def _artifacts_root() -> Path:
     if not root.exists():
         if os.name == "nt":
             from .windows_security import create_private_directory
+            root.parent.mkdir(parents=True, exist_ok=True)
             create_private_directory(root)
         else:
             root.mkdir(mode=0o700, parents=True, exist_ok=True)
