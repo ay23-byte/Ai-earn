@@ -1020,6 +1020,8 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
         schemas.append(_V28_SCHEMA)
     if version >= 30:
         schemas.append(_V30_SCHEMA)
+    if version >= 31:
+        schemas.append(_V31_SCHEMA)
     for schema in schemas:
         for name, statement in schema.items():
             # v24 alters project_tasks via ALTER TABLE; sql formatting differs from CREATE literal, so rely on PRAGMA table_info instead

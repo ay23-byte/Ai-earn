@@ -417,7 +417,7 @@ class OpportunityIntelService:
                     int(item.get("budget_paise") or 0),
                     operation_key=op_key,
                     deadline_at=int(item.get("deadline_at") or 0),
-                    risk_level=item.get("risk_level") if item.get("risk_level") in {"low", "medium", "high", "unknown"} else "unknown",
+                    risk_level=str(item.get("risk_level")) if item.get("risk_level") in {"low", "medium", "high", "unknown"} else "unknown",
                     skill_tags=str(item.get("required_skills") or "")[:500],
                     source_type="connector",
                     connector_id=src_dict["source_id"][:64],

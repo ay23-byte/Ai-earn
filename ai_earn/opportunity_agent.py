@@ -66,7 +66,7 @@ class OpportunityAgent:
         profile = self._intel.get_profile(token)
         radar_list = self._intel.rank_radar(token, limit=100)
         radar_match = next((r for r in radar_list if r["id"] == opportunity_id), None)
-        radar = radar_match["radar"] if radar_match else {
+        radar: dict[str, Any] = dict(radar_match["radar"]) if radar_match else {
             "overall_score": 40,
             "matched_skills": [],
             "missing_skills": [],

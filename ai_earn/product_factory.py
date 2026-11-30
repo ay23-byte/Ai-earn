@@ -164,10 +164,10 @@ def build_pdf_ebook(title: str, spec: dict[str, Any]) -> bytes:
     out = io.BytesIO()
     out.write(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
     offsets: list[int] = [0]
-    for obj_id, body in enumerate(objects, start=1):
+    for obj_id, obj_bytes in enumerate(objects, start=1):
         offsets.append(out.tell())
         out.write(f"{obj_id} 0 obj\n".encode("ascii"))
-        out.write(body)
+        out.write(obj_bytes)
         out.write(b"\nendobj\n")
     xref_pos = out.tell()
     out.write(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode("ascii"))
@@ -246,10 +246,10 @@ def build_spreadsheet_xlsx(title: str, spec: dict[str, Any]) -> bytes:
 
     # Sheet 1: Tracker & Budget Calculator
     headers = ["Item (SAMPLE DATA)", "Category", "Hours", "Rate (INR)", "Estimated Value (Formula)", "Status Check (Formula)"]
-    sample_rows = [
-        ["[SAMPLE] Discovery Audit", "Consulting", 4, 1500],
-        ["[SAMPLE] Automation Script", "Delivery", 8, 2000],
-        ["[SAMPLE] Documentation Pack", "Docs", 3, 1200],
+    sample_rows: list[tuple[str, str, int, int]] = [
+        ("[SAMPLE] Discovery Audit", "Consulting", 4, 1500),
+        ("[SAMPLE] Automation Script", "Delivery", 8, 2000),
+        ("[SAMPLE] Documentation Pack", "Docs", 3, 1200),
     ]
     sheet1_rows: list[str] = []
     # Title row 1
