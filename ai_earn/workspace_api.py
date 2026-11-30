@@ -524,6 +524,7 @@ class WorkspaceAPI:
                         {
                             "idea_id", "customer_problem", "target_buyer", "alternatives",
                             "pricing_notes", "demand_indicators", "evidence_urls",
+                            "competitor_query", "verify_evidence",
                             "effort_hours", "cost_paise", "factors", "use_ai_summary",
                             "title", "problem", "target_customer", "product_type", "proposed_price_paise",
                         },
@@ -544,12 +545,16 @@ class WorkspaceAPI:
                         pricing_notes=values.get("pricing_notes", default_pricing),
                         demand_indicators=values.get("demand_indicators", "Pending evidence check"),
                         evidence_urls=values.get("evidence_urls"),
+                        competitor_query=str(values.get("competitor_query") or ""),
+                        verify_evidence=bool(values.get("verify_evidence", True)),
                         effort_hours=values.get("effort_hours", 16),
                         cost_paise=values.get("cost_paise", 0),
                         factors=values.get("factors"),
                         use_ai_summary=bool(values.get("use_ai_summary", False)),
                     )
                     return 201, self._ok({"report": rep, "id": rep["id"]})
+                if len(parts) == 6 and parts[5] == "verify" and method == "POST":
+                    return 200, self._ok({"report": pr.verify_report_evidence(token, parts[4])})
                 return 404, self._error("not_found", "Product research route not found.")
 
             if resource == "factory":
@@ -581,6 +586,19 @@ class WorkspaceAPI:
                     raise WorkspaceAPIError("Marketplace engine is unavailable.")
                 if len(parts) == 5 and parts[4] == "channels" and method == "GET":
                     return 200, self._ok({"items": mp.list_supported_channels()})
+                if len(parts) == 5 and parts[4] == "sales-sync" and method == "POST":
+                    values = self._only(payload, {"provider", "channel", "product_id", "limit"})
+                    prov = values.get("provider") or values.get("channel")
+                    if not prov:
+                        raise WorkspaceAPIError("provider is required.")
+                    return 200, self._ok(
+                        mp.sync_marketplace_sales(
+                            token,
+                            provider=str(prov),
+                            product_id=values.get("product_id"),
+                            limit=int(values.get("limit", 50)),
+                        )
+                    )
                 if len(parts) == 5 and parts[4] == "listings":
                     if method == "GET":
                         pid = params["product_id"][0] if "product_id" in params else None
@@ -603,11 +621,26 @@ class WorkspaceAPI:
                 if len(parts) == 7 and parts[4] == "listings" and method == "POST":
                     lid, act = parts[5], parts[6]
                     if act == "publish":
-                        values = self._only(payload, {"confirm_publish"})
-                        return 200, self._ok({"listing": mp.approve_and_publish(token, lid, confirm_publish=bool(values.get("confirm_publish")))})
+                        values = self._only(payload, {"confirm_publish", "publish_active"})
+                        return 200, self._ok({
+                            "listing": mp.approve_and_publish(
+                                token,
+                                lid,
+                                confirm_publish=bool(values.get("confirm_publish")),
+                                publish_active=bool(values.get("publish_active", False)),
+                            )
+                        })
                     if act == "confirm-manual":
-                        values = self._only(payload, {"external_url", "external_id"})
-                        return 200, self._ok({"listing": mp.record_manual_publication(token, lid, external_url=values.get("external_url", ""), external_id=values.get("external_id", ""))})
+                        values = self._only(payload, {"external_url", "external_id", "verify_url"})
+                        return 200, self._ok({
+                            "listing": mp.record_manual_publication(
+                                token,
+                                lid,
+                                external_url=values.get("external_url", ""),
+                                external_id=values.get("external_id", ""),
+                                verify_url=bool(values.get("verify_url", False)),
+                            )
+                        })
                 return 404, self._error("not_found", "Marketplace route not found.")
 
             if resource == "marketing":
@@ -648,6 +681,19 @@ class WorkspaceAPI:
                     if not values.get("agent_name"):
                         raise WorkspaceAPIError("agent_name is required.")
                     return 201, self._ok({"run": orch.dispatch_agent(token, agent_name=values["agent_name"], payload=values.get("payload"))})
+                if len(parts) == 5 and parts[4] == "cycle" and method == "POST":
+                    values = self._only(payload, {"sync_sources", "force_sync", "max_scout_items"})
+                    return 200, self._ok(
+                        orch.run_scheduled_cycle(
+                            token,
+                            sync_sources=bool(values.get("sync_sources", True)),
+                            force_sync=bool(values.get("force_sync", False)),
+                            max_scout_items=int(values.get("max_scout_items", 10)),
+                        )
+                    )
+                if len(parts) == 5 and parts[4] == "recover" and method == "POST":
+                    values = self._only(payload, {"stale_seconds"})
+                    return 200, self._ok(orch.recover_stale_runs(token, stale_seconds=int(values.get("stale_seconds", 300))))
                 if len(parts) == 5 and parts[4] == "emergency-stop" and method == "POST":
                     values = self._only(payload, {"paused"})
                     return 200, self._ok(orch.set_emergency_stop(token, paused=bool(values.get("paused", True))))

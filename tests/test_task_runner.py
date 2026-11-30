@@ -20,6 +20,20 @@ from ai_earn.task_associations import TaskAssociations, AssociationError
 from ai_earn.task_runner import ManagedTaskRunner, RunnerError
 
 
+class _Clock:
+    def __init__(self, start: int = 1_750_000_000) -> None:
+        self._lock = threading.Lock()
+        self.now = float(start)
+
+    def __call__(self) -> float:
+        with self._lock:
+            return self.now
+
+    def advance(self, seconds: float) -> None:
+        with self._lock:
+            self.now += seconds
+
+
 @unittest.skipUnless(os.name in {"posix", "nt"}, "requires private filesystem")
 class TaskRunnerTests(unittest.TestCase):
     def setUp(self):
@@ -37,7 +51,8 @@ class TaskRunnerTests(unittest.TestCase):
         patcher = patch("ai_earn.auth.PASSWORD_ITERATIONS", 1000)
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.auth = AuthService(AuthStorage(self.auth_path))
+        self.clock = _Clock()
+        self.auth = AuthService(AuthStorage(self.auth_path), self.clock)
         self.auth.register("alice", "disposable test password")
         self.token = self.auth.login("alice", "disposable test password")
         state = StateStorage(self.state_path, create=True, confirmed=True)
@@ -99,15 +114,15 @@ class TaskRunnerTests(unittest.TestCase):
         self.assertIn(wf["status"], ("in_progress", "planned"))  # should be in_progress after claim
 
     def test_lease_fence_blocks_submit_after_expiry(self):
-        # Use short lease and handler that sleeps past expiry
+        # Advance deterministic clock past lease_until during handler execution.
         qid, wid, aid = self._create_managed("expiry", priority=5)
 
         def slow_handler(ctx):
-            time.sleep(2)  # lease is 1 sec, so will expire before submit
+            self.clock.advance(5)
             return "slow output"
 
         with self.assertRaises(RunnerError) as cm:
-            self.runner.run_once(self.token, slow_handler, lease_seconds=1, operation_key="expiry1")
+            self.runner.run_once(self.token, slow_handler, lease_seconds=2, operation_key="expiry1")
         self.assertIn("lease fence", str(cm.exception).lower() + str(cm.exception))
         # Queue should still be leased (expired) but not yet recovered; submit failed, so queue remains leased with expired lease_until
         q = self.queue.get(self.token, qid)

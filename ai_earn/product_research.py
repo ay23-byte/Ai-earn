@@ -9,16 +9,28 @@ research stays labelled `unverified` until evidence URLs are checked).
 
 from __future__ import annotations
 
+import html
 import json
+import re
 import secrets
-from typing import Any
+import urllib.parse
+import urllib.request
+from typing import Any, Callable
 
 from .ai_assistant import AIAssistant
 from .auth import AccessDenied, AuthService
-from .connectors.sources import canonicalize_url
+from .connectors.sources import canonicalize_url, validate_public_fetch_url
 from .product_workspace import ProductIdeas
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
+
+_HTTP_TIMEOUT_SECONDS = 10
+_MAX_EVIDENCE_BYTES = 128 * 1024
+_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+
+
+def _default_research_opener(req: urllib.request.Request, timeout: int = _HTTP_TIMEOUT_SECONDS) -> Any:
+    return urllib.request.urlopen(req, timeout=timeout)  # nosec B310 - validated via validate_public_fetch_url
 
 
 class ProductResearchError(Exception):
@@ -34,11 +46,80 @@ def _bounded_int(val: Any, lo: int, hi: int, name: str) -> int:
 class ProductResearchEngine:
     """Owner-scoped product opportunity research and transparent scoring."""
 
-    def __init__(self, auth: AuthService, state: StateStorage) -> None:
+    def __init__(
+        self,
+        auth: AuthService,
+        state: StateStorage,
+        *,
+        opener: Callable[..., Any] | None = None,
+    ) -> None:
         self._auth = auth
         self._state = state
         self._ideas = ProductIdeas(auth, state)
         self._ai = AIAssistant(auth, state)
+        self._opener: Callable[..., Any] = opener if opener is not None else _default_research_opener
+
+    def _fetch_evidence_url(self, url: str) -> dict[str, Any]:
+        try:
+            validate_public_fetch_url(url)
+        except Exception as exc:
+            return {"url": url, "ok": False, "status": 0, "title": "", "error": f"Blocked URL: {exc}"[:200]}
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "ai-earn-research/1.0", "Accept": "text/html,application/json,text/plain;q=0.8"},
+            method="GET",
+        )
+        try:
+            resp = self._opener(req, timeout=_HTTP_TIMEOUT_SECONDS)
+            try:
+                status = resp.getcode()
+                raw = resp.read(_MAX_EVIDENCE_BYTES)
+            finally:
+                resp.close()
+            if type(status) is not int or not 200 <= status < 300:
+                return {"url": url, "ok": False, "status": int(status or 0), "title": "", "error": f"HTTP {status}"}
+            text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else ""
+            m = _TITLE_RE.search(text)
+            title = html.unescape(re.sub(r"\s+", " ", m.group(1)).strip())[:160] if m else ""
+            return {"url": url, "ok": True, "status": status, "title": title, "bytes": len(raw)}
+        except Exception as exc:
+            return {"url": url, "ok": False, "status": 0, "title": "", "error": str(exc)[:200]}
+
+    def _fetch_competitor_signals(self, query: str) -> list[dict[str, Any]]:
+        clean_q = re.sub(r"\s+", " ", query).strip()[:120]
+        if not clean_q:
+            return []
+        url = "https://api.github.com/search/repositories?sort=stars&per_page=5&q=" + urllib.parse.quote(clean_q)
+        try:
+            validate_public_fetch_url(url)
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": "ai-earn-research/1.0", "Accept": "application/vnd.github+json"},
+                method="GET",
+            )
+            resp = self._opener(req, timeout=_HTTP_TIMEOUT_SECONDS)
+            try:
+                status = resp.getcode()
+                raw = resp.read(_MAX_EVIDENCE_BYTES)
+            finally:
+                resp.close()
+            if type(status) is not int or not 200 <= status < 300 or not isinstance(raw, bytes):
+                return []
+            payload = json.loads(raw.decode("utf-8", errors="replace"))
+            items = payload.get("items") or []
+            signals: list[dict[str, Any]] = []
+            for item in items[:5]:
+                if not isinstance(item, dict):
+                    continue
+                signals.append({
+                    "name": str(item.get("full_name") or "")[:120],
+                    "url": str(item.get("html_url") or "")[:300],
+                    "stars": int(item.get("stargazers_count") or 0),
+                    "description": str(item.get("description") or "")[:200],
+                })
+            return signals
+        except Exception:
+            return []
 
     def create_report(
         self,
@@ -51,6 +132,8 @@ class ProductResearchEngine:
         pricing_notes: str = "Suggested range pending validation",
         demand_indicators: str = "Pending evidence check",
         evidence_urls: list[str] | None = None,
+        competitor_query: str = "",
+        verify_evidence: bool = True,
         effort_hours: int = 16,
         cost_paise: int = 0,
         factors: dict[str, int] | None = None,
@@ -65,9 +148,26 @@ class ProductResearchEngine:
         for u in (evidence_urls or [])[:20]:
             if isinstance(u, str) and u.strip():
                 try:
-                    clean_urls.append(canonicalize_url(u.strip()))
+                    canon = canonicalize_url(u.strip())
+                    validate_public_fetch_url(canon)
+                    clean_urls.append(canon)
                 except Exception as exc:
-                    raise ProductResearchError(f"Invalid evidence URL: {u}") from exc
+                    raise ProductResearchError(f"Invalid or unsafe evidence URL: {u}") from exc
+
+        evidence_checks: list[dict[str, Any]] = []
+        verified_urls: list[str] = []
+        if clean_urls and verify_evidence:
+            for u in clean_urls[:10]:
+                chk = self._fetch_evidence_url(u)
+                evidence_checks.append(chk)
+                if chk.get("ok"):
+                    verified_urls.append(u)
+
+        competitor_signals = self._fetch_competitor_signals(competitor_query) if competitor_query.strip() else []
+        for sig in competitor_signals:
+            label = f"{sig['name']} ({sig['stars']} stars)"
+            if label not in alts and len(alts) < 15:
+                alts.append(label[:200])
 
         eff_h = _bounded_int(effort_hours, 1, 10000, "effort_hours")
         cost_p = _bounded_int(cost_paise, 0, 1_000_000_000_000, "cost_paise")
@@ -75,7 +175,7 @@ class ProductResearchEngine:
         # 9 transparent factors (each 1..10 except complexity/maintenance inverted)
         f = dict(factors or {})
         f_problem = _bounded_int(f.get("problem_severity", 7), 1, 10, "problem_severity")
-        f_demand = _bounded_int(f.get("demand_evidence", 8 if clean_urls else 4), 1, 10, "demand_evidence")
+        f_demand = _bounded_int(f.get("demand_evidence", 8 if verified_urls else 4), 1, 10, "demand_evidence")
         f_comp = _bounded_int(f.get("competition_headroom", 6), 1, 10, "competition_headroom")
         f_wtp = _bounded_int(f.get("willingness_to_pay", 7), 1, 10, "willingness_to_pay")
         f_diff = _bounded_int(f.get("differentiation", 7), 1, 10, "differentiation")
@@ -97,7 +197,7 @@ class ProductResearchEngine:
         )
         score_total = max(0, min(100, int(round(weighted))))
 
-        if score_total >= 70 and clean_urls:
+        if score_total >= 70 and verified_urls:
             recommendation = "build_now"
         elif score_total >= 50:
             recommendation = "research_further"
@@ -106,9 +206,9 @@ class ProductResearchEngine:
         else:
             recommendation = "reject"
 
-        verification = "evidence_checked" if clean_urls else "unverified"
+        verification = "evidence_checked" if verified_urls else "unverified"
         p_notes = str(pricing_notes or "Suggested range pending validation").strip()[:2000]
-        d_ind = str(demand_indicators or "Pending evidence check").strip()[:2000]
+        d_ind = str(demand_indicators or ("Verified via live HTTP fetch" if verified_urls else "Pending evidence check")).strip()[:2000]
 
         if use_ai_summary:
             try:
@@ -134,10 +234,12 @@ class ProductResearchEngine:
                 "low_maintenance": f_maint,
                 "low_cost": f_cost,
             },
+            "evidence_checks": evidence_checks,
+            "competitor_signals": competitor_signals,
             "assumptions": [
                 "Weights: problem(1.5), demand(1.6), wtp(1.4), diff(1.1), comp/dist/simplicity(1.0), maint/cost(0.7).",
                 "No search volume, competitor revenue, or review counts were fabricated.",
-                "Status is 'evidence_checked' only when permitted evidence URLs are attached.",
+                "Status is 'evidence_checked' only after SSRF-validated evidence URLs return HTTP 2xx.",
             ],
         }
 
@@ -174,6 +276,53 @@ class ProductResearchEngine:
                     verification,
                     now,
                 ),
+            )
+        return self.get_report(token, report_id)
+
+    def verify_report_evidence(self, token: str, report_id: str) -> dict[str, Any]:
+        """Re-fetch attached evidence URLs and update verification/score/recommendation honestly."""
+        rep = self.get_report(token, report_id)
+        urls = list(rep.get("evidence_urls") or [])
+        checks: list[dict[str, Any]] = []
+        verified_urls: list[str] = []
+        for u in urls[:10]:
+            chk = self._fetch_evidence_url(str(u))
+            checks.append(chk)
+            if chk.get("ok"):
+                verified_urls.append(str(u))
+        breakdown = dict(rep.get("score_breakdown") or {})
+        breakdown["evidence_checks"] = checks
+        factors = dict(breakdown.get("factors_1_to_10") or {})
+        if verified_urls:
+            factors["demand_evidence"] = max(8, int(factors.get("demand_evidence", 4)))
+        else:
+            factors["demand_evidence"] = min(4, int(factors.get("demand_evidence", 4)))
+        breakdown["factors_1_to_10"] = factors
+        weighted = (
+            int(factors.get("problem_severity", 7)) * 1.5
+            + int(factors.get("demand_evidence", 4)) * 1.6
+            + int(factors.get("competition_headroom", 6)) * 1.0
+            + int(factors.get("willingness_to_pay", 7)) * 1.4
+            + int(factors.get("differentiation", 7)) * 1.1
+            + int(factors.get("distribution_feasibility", 7)) * 1.0
+            + int(factors.get("build_simplicity", 7)) * 1.0
+            + int(factors.get("low_maintenance", 8)) * 0.7
+            + int(factors.get("low_cost", 8)) * 0.7
+        )
+        score_total = max(0, min(100, int(round(weighted))))
+        verification = "evidence_checked" if verified_urls else "unverified"
+        if score_total >= 70 and verified_urls:
+            rec = "build_now"
+        elif score_total >= 50:
+            rec = "research_further"
+        elif score_total >= 35:
+            rec = "revisit_later"
+        else:
+            rec = "reject"
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            conn.execute(
+                "UPDATE product_research_reports SET score_total=?, score_breakdown_json=?, verification=?, recommendation=? WHERE id=? AND owner_id=?",
+                (score_total, json.dumps(breakdown, ensure_ascii=True)[:4000], verification, rec, report_id, owner),
             )
         return self.get_report(token, report_id)
 

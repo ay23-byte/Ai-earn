@@ -929,6 +929,27 @@ class FeeRecords:
             rows = conn.execute(query, tuple(params)).fetchall()
             return [dict(self._owned(conn, owner, r["id"])) for r in rows]
 
+    def set_verified(
+        self, token: str, fee_id: str, verified: int, *, operation_key: str
+    ) -> str:
+        fid = _input(_record_id, fee_id)
+        key = _input(_key, operation_key)
+        ver = _input(_verified, verified)
+        digest = _request("fee_verify", [fid, ver])
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            _version_check(conn)
+            existing = _retry(conn, owner, key, digest, _RES_FEE, "fee_records")
+            if existing:
+                return fid
+            self._owned(conn, owner, fid)
+            conn.execute(
+                "UPDATE fee_records SET verified=?, updated_at=? WHERE id=? AND owner_id=?",
+                (ver, now, fid, owner),
+            )
+            _audit(conn, now, owner, "fee_verified", _RES_FEE, fid)
+            _remember(conn, owner, key, digest, _RES_FEE, fid)
+            return fid
+
 
 class FinancialReports:
     def __init__(self, auth: AuthService, state: StateStorage):
