@@ -110,26 +110,49 @@ Use a real browser, not only the jsdom/axe automated checks:
 
 Record browser, screen reader/version, viewport sizes, issues and evidence. A passing automated axe/jsdom result is not a substitute for this review.
 
-## 6. Disposable backup and restore drill
+## 6. Disposable backup, encryption, and restore drill
 
 Keep the synthetic environment. Do not overwrite either active database. Create a new destination that does not already exist:
 
 ```powershell
 $restoreCopy = Join-Path $private "state-restore-drill.sqlite3"
-.\.venv\Scripts\python.exe -c "from pathlib import Path; import os; from ai_earn.state_storage import StateStorage; StateStorage(Path(os.environ['AI_EARN_STATE_DB']), create=False).backup_to(Path(r'$restoreCopy'), confirmed=True)"
+$encCopy = "$restoreCopy.enc"
+$decryptedRestore = Join-Path $private "state-restored-decrypted.sqlite3"
+$drillKey = [byte[]](1..32)
+
+.\.venv\Scripts\python.exe -c "from pathlib import Path; import os; from ai_earn.backup import create_backup, encrypt_backup, decrypt_backup, verify_backup; src = Path(os.environ['AI_EARN_STATE_DB']); dst = Path(r'$restoreCopy'); dec = Path(r'$decryptedRestore'); key = bytes(range(1, 33)); create_backup(src, dst, confirmed=True); enc = encrypt_backup(dst, key=key, confirmed=True); decrypt_backup(enc, dec, key=key, confirmed=True); print(verify_backup(dec))"
 
 $originalState = $env:AI_EARN_STATE_DB
-$env:AI_EARN_STATE_DB = $restoreCopy
+$env:AI_EARN_STATE_DB = $decryptedRestore
 .\.venv\Scripts\python.exe -m ai_earn health --json
 .\.venv\Scripts\python.exe -m ai_earn doctor --json
 $env:AI_EARN_STATE_DB = $originalState
 ```
 
-Expected: the backup call succeeds without overwriting; health and doctor validate the copied state database. Confirm the original state path is restored in the shell. This is a disposable state-store restore check, not a full disaster-recovery proof for auth + state together.
+Expected: the backup call succeeds without overwriting; encrypted round-trip + `verify_backup` return `status: ok`; health and doctor validate the restored state database. Confirm the original state path is restored in the shell.
+
+## 7. Earn OS End-to-End API Acceptance Sequence (15-Step Disposable Verification)
+
+With `.\.venv\Scripts\python.exe -m ai_earn serve` running against the disposable DBs, run an automated local loopback smoke script (synthetic data only) or UI walkthrough verifying all 15 steps:
+1. Private directory ACL & health/doctor baseline (`v31` schema + 30 migration backups).
+2. Loopback `GET /api/v1/csrf` + `POST /api/v1/auth/login` + security header checks (`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy: same-origin`, `Permissions-Policy`).
+3. Update owner skill profile (`POST /api/v1/workspace/intel/profile`) and register public source (`POST /api/v1/workspace/intel/sources`).
+4. Sync source / create manual opportunity (`POST /api/v1/workspace/opportunities`) and verify Radar ranking (`GET /api/v1/workspace/intel/radar`).
+5. Analyze opportunity (`POST /api/v1/workspace/intel/opportunities/{id}/analyze`) and prepare draft proposal (`prepare-draft`, `status='draft'`).
+6. Create product research report (`POST /api/v1/workspace/product-research`) and verify live evidence / confidence score (`stale_evidence` flag).
+7. Create product (`POST /api/v1/workspace/products`), queue & run factory build (`POST /api/v1/workspace/factory/jobs`, `/run`), verify QA pass + `MANIFEST.json` + download ZIP (`/download`), and approve (`/approve`).
+8. Create marketplace listing draft (`POST /api/v1/workspace/marketplace/listings`), approve/export (`publish` -> `manual_publication_required` when unconfigured, or read-back verified when configured), and confirm manual URL (`confirm-manual`).
+9. Generate & update marketing pack (`POST /api/v1/workspace/marketing/pack`, `PATCH /api/v1/workspace/marketing/assets/{id}`).
+10. Record or sync marketplace order (`POST /api/v1/workspace/payments`) and confirm `verified=0` before bank reconciliation.
+11. Upload disposable CSV statement (`POST /api/v1/workspace/settlement/reconcile`) and explicitly confirm settlement (`POST /api/v1/workspace/settlement/{id}/confirm`).
+12. Inspect 11-dimension financial reconciliation report (`GET /api/v1/workspace/reconciliation`) and earnings intelligence (`GET /api/v1/workspace/earnings-intel`) for separated gross, fees, refunds, taxes, expenses, and realized profit.
+13. Dispatch read/draft and consequential agent roles (`GET`/`POST /api/v1/workspace/agents*`), verify approval requirement, test `cancel` and bounded `retry`.
+14. Trigger `emergency-stop` (`POST /api/v1/workspace/agents/emergency-stop`) and confirm blocked cycle/run, then clear stop.
+15. Sign out (`POST /api/v1/auth/logout`) and verify protected routes return `401`.
 
 If any command fails, preserve the disposable files for diagnosis and stop. Do not delete the original database or attempt repair in place.
 
-## 7. Evidence record
+## 8. Evidence record
 
 | Check | Result (PASS / FAIL / NOT RUN) | Evidence / issue reference |
 |---|---|---|

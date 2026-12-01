@@ -1,9 +1,9 @@
 # Current Release Checkpoint
 
 **Checkpoint date:** 2026-11-30
-**Audited code baseline:** `main` at PR #93 merge commit `a6453516d13c4172279b746b184d0fb0334eae7e` plus branch `arena/a94d0c38-ai-earn` reliability & E2E integration updates
+**Audited code baseline:** `main` at PR #94 merge commit `4b47fe2c014ac6bec14f1089db44d301f99b6853` plus branch `arena/1af641d7-ai-earn` (Final Completion Milestone Stages 1–7)
 **State schema:** v31 (`LATEST_SCHEMA_VERSION = 31`)
-**Release candidate:** not approved. PR #93 is merged at `a6453516d13c4172279b746b184d0fb0334eae7e` (schema v31, Earn OS intelligence, product research, product factory, marketplace adapters, and orchestrator). Subsequent reliability work on `arena/a94d0c38-ai-earn` hardens deterministic Windows lease tests, truthful Shopify/Etsy draft vs active states and Etsy digital file uploads, marketplace sales/order reconciliation, live HTTP verification for product research evidence, commercial-grade deliverable templates across all 5 factory formats, scheduled background cycle execution with stale-run recovery, dashboard controls, and full E2E coverage. This is automated test evidence, not human dashboard acceptance or production approval.
+**Release candidate:** not approved for hosted SaaS or unverified live-money use. PR #94 merged at `4b47fe2c014ac6bec14f1089db44d301f99b6853` (4/4 CI jobs passed in run `46459538276` including Windows Python 3.13). Subsequent work on `arena/1af641d7-ai-earn` delivers mandatory marketplace read-back verification, 429/5xx backoff, pagination, Etsy OAuth refresh, FX currency warnings, 11-dimension financial reconciliation with duplicate-ref detection and HTTP settlement routes, all 10 agent roles with cancel/bounded-retry/scheduler pause, reproducible factory `MANIFEST.json` + placeholder QA blocking, research confidence & stale-evidence warnings, security headers (`Permissions-Policy`, `Cross-Origin-Resource-Policy`), disposable backup/encrypt/restore drill coverage, and documentation updates. This is automated test evidence, not human dashboard acceptance or live merchant credential verification.
 
 ## Product boundary
 

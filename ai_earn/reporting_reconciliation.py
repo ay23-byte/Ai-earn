@@ -168,10 +168,11 @@ class ReportingReconciliation:
                 "WHERE p.owner_id=? AND p.status='settled' AND s.id IS NULL ORDER BY p.created_at DESC LIMIT 50",
                 (owner,),
             ).fetchall()
-            settlement_summary = {
+            missing_ev_ids: list[str] = [str(r[0]) for r in missing_ev_rows]
+            settlement_summary: dict[str, Any] = {
                 "matched_evidence_count": int(ev_row[0]),
                 "confirmed_evidence_count": int(ev_row[1]),
-                "settled_without_evidence_ids": [str(r[0]) for r in missing_ev_rows],
+                "settled_without_evidence_ids": missing_ev_ids,
             }
 
             # 7. Duplicate external payment reference detection
@@ -216,9 +217,9 @@ class ReportingReconciliation:
                 warnings.append(
                     f"{payments_summary['settled_unverified_count']} settled payment(s) ({payments_summary['settled_unverified_paise']} paise) await human bank-statement verification."
                 )
-            if settlement_summary["settled_without_evidence_ids"]:
+            if missing_ev_ids:
                 warnings.append(
-                    f"{len(settlement_summary['settled_without_evidence_ids'])} settled payment(s) have no matched bank-statement CSV row yet."
+                    f"{len(missing_ev_ids)} settled payment(s) have no matched bank-statement CSV row yet."
                 )
             if fees_summary["unverified_fees_paise"] > 0:
                 warnings.append(

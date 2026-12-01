@@ -43,7 +43,27 @@ All workspace routes are served only by the local loopback server started with t
 
 Initial resource adapters: opportunities, services, proposals, customers, products, tasks, customer-linked projects, order drafts (create/get only), invoices, payments, expenses and ledger entries. Client notes and requirements are exposed as owner-scoped customer subresources. Supported transitions are intentionally allowlisted in the adapter and enforced again by each domain service. Financial amounts are integer paise. Verified status is never inferred from payment status.
 
-The current domain model does not expose generic deletion for these resources, so the HTTP API does not invent delete endpoints. Project records are represented by existing project_tasks linked to customers through customer_projects; the API creates the task and relationship using deterministic idempotency keys. Binary file uploads and private document storage are not yet exposed; existing attachment tables are metadata-only. Connector account management and non-AI integration settings remain outside this API surface. The AI provider settings described below are the limited local exception.
+The current domain model does not expose generic deletion for these resources, so the HTTP API does not invent delete endpoints. Project records are represented by existing project_tasks linked to customers through customer_projects; the API creates the task and relationship using deterministic idempotency keys.
+
+### Earn OS Intelligence, Product Factory, Marketplace, Reconciliation & Agents (v1)
+
+- `GET /api/v1/workspace/intel/profile`, `POST /api/v1/workspace/intel/profile`
+- `GET /api/v1/workspace/intel/sources`, `POST /api/v1/workspace/intel/sources`
+- `POST /api/v1/workspace/intel/sources/{id}/sync`, `/pause`, `/resume`
+- `GET /api/v1/workspace/intel/sync-runs`, `GET /api/v1/workspace/intel/radar`
+- `POST /api/v1/workspace/intel/opportunities/{id}/analyze`, `POST /api/v1/workspace/intel/opportunities/{id}/prepare-draft`
+- `GET /api/v1/workspace/product-research`, `POST /api/v1/workspace/product-research`, `POST /api/v1/workspace/product-research/{id}/verify`
+- `GET /api/v1/workspace/factory/jobs`, `POST /api/v1/workspace/factory/jobs`, `POST /api/v1/workspace/factory/jobs/{id}/run`, `POST /api/v1/workspace/factory/jobs/{id}/approve`, `GET /api/v1/workspace/factory/jobs/{id}/download`
+- `GET /api/v1/workspace/marketplace/channels`, `POST /api/v1/workspace/marketplace/channels/{provider}/validate`
+- `GET /api/v1/workspace/marketplace/listings`, `POST /api/v1/workspace/marketplace/listings`
+- `POST /api/v1/workspace/marketplace/listings/{id}/publish`, `POST /api/v1/workspace/marketplace/listings/{id}/confirm-manual`, `POST /api/v1/workspace/marketplace/listings/{id}/verify`
+- `POST /api/v1/workspace/marketplace/sales-sync`
+- `GET /api/v1/workspace/marketing/assets`, `POST /api/v1/workspace/marketing/pack`, `PATCH /api/v1/workspace/marketing/assets/{id}`
+- `GET /api/v1/workspace/reconciliation` — 11-dimension financial verification & discrepancy report (orders, fees by type, refunds, taxes, expenses, duplicate ref detection, settlement evidence, realized profit)
+- `POST /api/v1/workspace/settlement/reconcile`, `POST /api/v1/workspace/settlement/{payment_id}/confirm`, `GET /api/v1/workspace/settlement/{payment_id}/evidence`
+- `GET /api/v1/workspace/earnings-intel`
+- `GET /api/v1/workspace/agents`, `POST /api/v1/workspace/agents/run`, `POST /api/v1/workspace/agents/cycle`, `POST /api/v1/workspace/agents/recover`, `POST /api/v1/workspace/agents/emergency-stop`
+- `POST /api/v1/workspace/agents/runs/{id}/approve`, `POST /api/v1/workspace/agents/runs/{id}/cancel`, `POST /api/v1/workspace/agents/runs/{id}/retry`
 
 ## AI assistant API
 
