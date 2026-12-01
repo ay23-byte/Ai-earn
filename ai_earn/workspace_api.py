@@ -670,7 +670,7 @@ class WorkspaceAPI:
                     values = self._only(payload, {"csv_text"})
                     if not isinstance(values.get("csv_text"), str):
                         raise WorkspaceAPIError("csv_text is required.")
-                    return 200, self._ok(stl.reconcile_statement(token, values["csv_text"], operation_key=key))
+                    return 200, self._ok(stl.reconcile_statement(token, values["csv_text"], operation_key=key, include_details=True))
                 if len(parts) == 6 and parts[5] == "confirm" and method == "POST":
                     values = self._only(payload, {"confirmed"})
                     pid = stl.confirm_verified(token, parts[4], confirmed=bool(values.get("confirmed", False)), operation_key=key)

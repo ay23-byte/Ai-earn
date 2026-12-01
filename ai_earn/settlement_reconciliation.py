@@ -104,7 +104,9 @@ class SettlementReconciliation:
         self._auth = auth
         self._state = state
 
-    def reconcile_statement(self, token: str, csv_text: str, *, operation_key: str) -> dict:
+    def reconcile_statement(
+        self, token: str, csv_text: str, *, operation_key: str, include_details: bool = False
+    ) -> dict:
         """Record match evidence for settled, unverified payments. Never verifies."""
         key = _input(_key, operation_key)
         rows = _parse_statement(csv_text)
@@ -113,7 +115,9 @@ class SettlementReconciliation:
             _version(conn)
             existing = _retry(conn, owner, key, digest)
             if existing is not None:
-                return {"matched": 0, "unmatched": 0, "replayed": True, "duplicates": [], "mismatches": [], "unmatched_refs": []}
+                if include_details:
+                    return {"matched": 0, "unmatched": 0, "replayed": True, "duplicates": [], "mismatches": [], "unmatched_refs": []}
+                return {"matched": 0, "unmatched": 0, "replayed": True}
             matched = unmatched = 0
             seen_csv_refs: set[str] = set()
             duplicates: list[dict] = []
@@ -173,14 +177,16 @@ class SettlementReconciliation:
                     _audit(conn, now, owner, "settlement_matched", ident)
                 matched += 1
             _remember(conn, owner, key, digest, owner)
-            return {
-                "matched": matched,
-                "unmatched": unmatched,
-                "replayed": False,
-                "duplicates": duplicates,
-                "mismatches": mismatches,
-                "unmatched_refs": unmatched_refs,
-            }
+            if include_details:
+                return {
+                    "matched": matched,
+                    "unmatched": unmatched,
+                    "replayed": False,
+                    "duplicates": duplicates,
+                    "mismatches": mismatches,
+                    "unmatched_refs": unmatched_refs,
+                }
+            return {"matched": matched, "unmatched": unmatched, "replayed": False}
 
     def confirm_verified(self, token: str, payment_id: str, *, confirmed: bool, operation_key: str) -> str:
         """Human sign-off: mark a matched settled payment verified. Idempotent."""
