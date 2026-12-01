@@ -29,6 +29,7 @@ from .ai_api import AIWorkspaceAPI
 SESSION_COOKIE = "ai_earn_session"
 CSRF_COOKIE = "ai_earn_csrf"
 MAX_BODY = 16 * 1024
+MAX_IMPORT_BODY = 1_048_576
 SESSION_MAX_AGE = 30 * 60
 DASHBOARD_ROOT = Path(__file__).resolve().parent.parent / "dashboard"
 
@@ -118,9 +119,9 @@ class EarnOSHandler(BaseHTTPRequestHandler):
         header = self.headers.get("X-CSRF-Token", "")
         return _safe_equal(cookie, header)
 
-    def _body(self) -> dict:
+    def _body(self, *, max_bytes: int = MAX_BODY) -> dict:
         raw_length = self.headers.get("Content-Length", "")
-        if not raw_length.isdigit() or int(raw_length) > MAX_BODY:
+        if not raw_length.isdigit() or int(raw_length) > max_bytes:
             raise ValueError("Invalid request body.")
         raw = self.rfile.read(int(raw_length))
         if not raw:
@@ -266,8 +267,13 @@ class EarnOSHandler(BaseHTTPRequestHandler):
         if not self._csrf_ok():
             self._error(403, "csrf_rejected", "Refresh the page and try again.")
             return
+        max_bytes = (
+            MAX_IMPORT_BODY
+            if path in {"/api/v1/workspace/settlement/reconcile", "/api/v1/workspace/customers/import"}
+            else MAX_BODY
+        )
         try:
-            payload = self._body()
+            payload = self._body(max_bytes=max_bytes)
         except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
             self._error(400, "invalid_request", "A valid JSON object is required.")
             return

@@ -10,7 +10,7 @@ from .connectors.github import GitHubConnector
 from .connectors.gmail import GmailConnector
 from .crm import ActivityTimeline, CustomerNotes, CustomerProjects, CustomerRequirements
 from .customers import Customers
-from .finance import ExpenseRecords, PaymentRecords
+from .finance import ExpenseRecords, FeeRecords, PaymentRecords, RefundRecords
 from .followups import Followups
 from .invoices import Invoices
 from .ledger import Ledger
@@ -62,6 +62,8 @@ class WorkspaceAPI:
         self.orders = OrderDrafts(auth, state)
         self.invoices = Invoices(auth, state)
         self.payments = PaymentRecords(auth, state)
+        self.refunds = RefundRecords(auth, state)
+        self.fees = FeeRecords(auth, state)
         self.expenses = ExpenseRecords(auth, state)
         self.ledger = Ledger(auth, state)
         self.onboarding = OnboardingChecklist(auth, state)
@@ -90,6 +92,8 @@ class WorkspaceAPI:
             "orders": getattr(self, "orders", None),
             "invoices": getattr(self, "invoices", None),
             "payments": getattr(self, "payments", None),
+            "refunds": getattr(self, "refunds", None),
+            "fees": getattr(self, "fees", None),
             "expenses": getattr(self, "expenses", None),
             "ledger": getattr(self, "ledger", None),
         }
@@ -494,7 +498,8 @@ class WorkspaceAPI:
                     raise WorkspaceAPIError("Opportunity agent is unavailable.")
                 if len(parts) == 5 and parts[4] == "analyses" and method == "GET":
                     limit = self._int_param(params, "limit", 30)
-                    return 200, self._ok({"items": agent.list_analyses(token, limit=limit)})
+                    opp_id = params["opportunity_id"][0] if "opportunity_id" in params else None
+                    return 200, self._ok({"items": agent.list_analyses(token, opportunity_id=opp_id, limit=limit)})
                 if len(parts) == 5 and parts[4] == "analyze" and method == "POST":
                     values = self._only(payload, {"opportunity_id", "extra_notes"})
                     if not values.get("opportunity_id"):
@@ -665,7 +670,7 @@ class WorkspaceAPI:
                     values = self._only(payload, {"csv_text"})
                     if not isinstance(values.get("csv_text"), str):
                         raise WorkspaceAPIError("csv_text is required.")
-                    return 200, self._ok(stl.reconcile_statement(token, values["csv_text"], operation_key=key))
+                    return 200, self._ok(stl.reconcile_statement(token, values["csv_text"], operation_key=key, include_details=True))
                 if len(parts) == 6 and parts[5] == "confirm" and method == "POST":
                     values = self._only(payload, {"confirmed"})
                     pid = stl.confirm_verified(token, parts[4], confirmed=bool(values.get("confirmed", False)), operation_key=key)
@@ -761,6 +766,11 @@ class WorkspaceAPI:
                 self.service_editor.update(token, ident or "", operation_key=key, **fields)
                 return 200, self._ok({"id": ident, "updated": True})
 
+            if method == "PATCH" and len(parts) == 5 and resource == "proposals":
+                fields = self._only(payload, {"title", "description", "price_paise", "delivery_days"})
+                self.proposals.update(token, ident or "", operation_key=key, **fields)
+                return 200, self._ok({"id": ident, "updated": True})
+
             if method == "POST" and len(parts) == 7 and parts[5] == "actions":
                 action = parts[6]
                 result = self._action(resource, action, token, ident or "", payload, key)
@@ -826,6 +836,8 @@ class WorkspaceAPI:
             "orders": {"title", "proposed_amount_paise", "proposal_id"},
             "invoices": {"order_id", "due_at", "billing_name", "billing_contact", "billing_address", "tax_rate_bps", "tax_amount_paise"},
             "payments": {"amount_paise", "provider", "provider_ref", "invoice_id", "order_id"},
+            "refunds": {"payment_id", "amount_paise", "reason", "verified"},
+            "fees": {"amount_paise", "fee_type", "note", "payment_id", "verified"},
             "expenses": {"amount_paise", "category", "note", "incurred_at", "verified"},
             "ledger": {"kind", "amount_paise", "note"},
         }
@@ -872,6 +884,8 @@ class WorkspaceAPI:
             "orders": lambda: self.orders.create(token, operation_key=key, **data),
             "invoices": lambda: self.invoices.create(token, operation_key=key, **data),
             "payments": lambda: self.payments.create(token, operation_key=key, **data),
+            "refunds": lambda: self.refunds.create(token, operation_key=key, **data),
+            "fees": lambda: self.fees.create(token, operation_key=key, **data),
             "expenses": lambda: self.expenses.create(token, operation_key=key, **data),
             "ledger": lambda: self.ledger.add(token, operation_key=key, **data),
         }
@@ -925,6 +939,8 @@ class WorkspaceAPI:
                 "verify": self.payments.set_verified,
             },
         }
+        if getattr(self, "fees", None) is not None:
+            actions["fees"] = {"verify": self.fees.set_verified}
         if getattr(self, "followups", None) is not None:
             actions["followups"] = {
                 "complete": self.followups.completed,
@@ -946,7 +962,7 @@ class WorkspaceAPI:
             raise WorkspaceAPIError("This action is not supported for the resource.")
         if resource == "payments" and action in {"received", "settled"}:
             return fn(token, ident, operation_key=key, **self._only(payload, {"verified"}))
-        if resource == "payments" and action == "verify":
+        if resource in {"payments", "fees"} and action == "verify":
             values = self._only(payload, {"verified"})
             if "verified" not in values:
                 raise WorkspaceAPIError("verified is required.")

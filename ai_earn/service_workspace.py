@@ -31,6 +31,7 @@ _PACKAGE_STATUSES: frozenset = frozenset()  # packages have no FSM, just CRUD
 _PROPOSAL_STATUSES = frozenset({"draft","sent","accepted","rejected","cancelled","archived"})
 _PROPOSAL_TRANSITIONS = {
     (None, "proposal_created"): "draft",
+    ("draft", "proposal_updated"): "draft",
     ("draft", "proposal_sent"): "sent",
     ("draft", "proposal_cancelled"): "cancelled",
     ("sent", "proposal_accepted"): "accepted",
@@ -673,6 +674,67 @@ class Proposals:
 
     def send(self, token: str, proposal_id: str, *, operation_key: str) -> str:
         return self._transition(token, proposal_id, "sent", "proposal_sent", operation_key)
+
+    def update(
+        self,
+        token: str,
+        proposal_id: str,
+        *,
+        operation_key: str,
+        title: str | None = None,
+        description: str | None = None,
+        price_paise: int | None = None,
+        delivery_days: int | None = None,
+    ) -> str:
+        """Edit an editable draft proposal before sending. Idempotent on operation_key."""
+        pid = _input(_record_id, proposal_id)
+        key = _input(_key, operation_key)
+        title_v = _input(_title, title) if title is not None else None
+        desc_v = _input(_description, description) if description is not None else None
+        price_v = _input(_price, price_paise) if price_paise is not None else None
+        dd_v = _input(_delivery_days, delivery_days) if delivery_days is not None else None
+        if title_v is None and desc_v is None and price_v is None and dd_v is None:
+            raise ServiceWorkspaceError("No proposal fields to update.")
+        digest = _request(
+            "proposal_update",
+            [
+                pid,
+                title_v if title_v is not None else "",
+                desc_v if desc_v is not None else "",
+                price_v if price_v is not None else -1,
+                dd_v if dd_v is not None else -1,
+            ],
+        )
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            _version(conn)
+            row = self._owned(conn, owner, pid)
+            existing = _retry(conn, owner, key, digest, _RESOURCE_PROPOSAL)
+            if existing is not None:
+                return pid
+            if row["status"] != "draft":
+                raise ServiceWorkspaceError("Only draft proposals can be edited.")
+            updates: list[str] = []
+            params: list[Any] = []
+            if title_v is not None:
+                updates.append("title=?")
+                params.append(title_v)
+            if desc_v is not None:
+                updates.append("description=?")
+                params.append(desc_v)
+            if price_v is not None:
+                updates.append("price_paise=?")
+                params.append(price_v)
+            if dd_v is not None:
+                updates.append("delivery_days=?")
+                params.append(dd_v)
+            params.extend([now, pid, owner])
+            conn.execute(
+                f"UPDATE proposals SET {', '.join(updates)}, updated_at=? WHERE id=? AND owner_id=?",
+                tuple(params),
+            )
+            _audit(conn, now, owner, "proposal_updated", _RESOURCE_PROPOSAL, pid)
+            _remember(conn, owner, key, digest, _RESOURCE_PROPOSAL, pid)
+            return pid
     def accept(self, token: str, proposal_id: str, *, operation_key: str) -> str:
         return self._transition(token, proposal_id, "accepted", "proposal_accepted", operation_key)
     def reject(self, token: str, proposal_id: str, *, operation_key: str) -> str:
