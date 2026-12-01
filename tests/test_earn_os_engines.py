@@ -991,6 +991,58 @@ class EarnOSEnginesTests(unittest.TestCase):
         self.assertEqual(fx_res["total_discount_paise"], 8500)
         self.assertEqual(fx_res["total_tax_paise"], 4250)
 
+    def test_stage3_financial_reconciliation_discrepancies_and_settlement(self) -> None:
+        from ai_earn.finance import ExpenseRecords
+        from ai_earn.reporting_reconciliation import ReportingReconciliation
+        from ai_earn.settlement_reconciliation import SettlementReconciliation
+
+        tok = self.t1
+        pay_svc = PaymentRecords(self.auth, self.state)
+        fee_svc = FeeRecords(self.auth, self.state)
+        exp_svc = ExpenseRecords(self.auth, self.state)
+        rec_svc = ReportingReconciliation(self.auth, self.state)
+        stl_svc = SettlementReconciliation(self.auth, self.state)
+
+        # Create two settled payments with duplicate provider_ref to test discrepancy detection
+        p1 = pay_svc.create(tok, 100000, provider="manual", provider_ref="dup-ref-1", verified=0, operation_key="s3_p1")
+        pay_svc.mark_received(tok, p1, verified=0, operation_key="s3_p1_r")
+        pay_svc.mark_settled(tok, p1, verified=0, operation_key="s3_p1_s")
+
+        p2 = pay_svc.create(tok, 50000, provider="manual", provider_ref="dup-ref-1", verified=0, operation_key="s3_p2")
+        pay_svc.mark_received(tok, p2, verified=0, operation_key="s3_p2_r")
+        pay_svc.mark_settled(tok, p2, verified=0, operation_key="s3_p2_s")
+
+        # Separate platform, gateway, and tax/other fees + verified business expense
+        f_plat = fee_svc.create(tok, 10000, "platform", payment_id=p1, verified=0, operation_key="s3_fp")
+        f_gw = fee_svc.create(tok, 2500, "gateway", payment_id=p1, verified=0, operation_key="s3_fg")
+        f_tax = fee_svc.create(tok, 1800, "other", payment_id=p1, verified=0, operation_key="s3_ft")
+        fee_svc.set_verified(tok, f_plat, 1, operation_key="s3_fp_v")
+        fee_svc.set_verified(tok, f_gw, 1, operation_key="s3_fg_v")
+        fee_svc.set_verified(tok, f_tax, 1, operation_key="s3_ft_v")
+        exp_svc.create(tok, 5000, "hosting", note="VPS", incurred_at=1764400000, verified=1, operation_key="s3_exp_1")
+
+        # Before statement reconciliation: p1 is unverified, duplicate ref detected
+        rep_before = rec_svc.detailed_reconciliation(tok)
+        self.assertEqual(rep_before["fees"]["marketplace_fees_paise"], 10000)
+        self.assertEqual(rep_before["fees"]["payment_processing_fees_paise"], 2500)
+        self.assertEqual(rep_before["fees"]["taxes_and_other_paise"], 1800)
+        self.assertEqual(len(rep_before["duplicate_provider_refs"]), 1)
+        self.assertFalse(rep_before["consistent"])
+
+        # Reconcile bank CSV + confirm p1 verified
+        p3 = pay_svc.create(tok, 200000, provider="manual", provider_ref="bank-ref-unique-3", verified=0, operation_key="s3_p3")
+        pay_svc.mark_received(tok, p3, verified=0, operation_key="s3_p3_r")
+        pay_svc.mark_settled(tok, p3, verified=0, operation_key="s3_p3_s")
+        csv_res = stl_svc.reconcile_statement(tok, "provider_ref,amount_paise\nbank-ref-unique-3,200000\n", operation_key="s3_csv_1")
+        self.assertEqual(csv_res["matched"], 1)
+        stl_svc.confirm_verified(tok, p3, confirmed=True, operation_key="s3_conf_3")
+
+        rep_after = rec_svc.detailed_reconciliation(tok)
+        self.assertEqual(rep_after["payments"]["settled_verified_paise"], 200000)
+        self.assertEqual(rep_after["summary"]["settled_verified_proceeds_paise"], 200000 - 14300)
+        self.assertEqual(rep_after["summary"]["realized_profit_paise"], 200000 - 14300 - 5000)
+        self.assertGreaterEqual(len(rep_after["audit_history"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
