@@ -13,6 +13,7 @@ import html
 import json
 import re
 import secrets
+import time
 import urllib.parse
 import urllib.request
 from typing import Any, Callable
@@ -26,6 +27,7 @@ from .state_storage import StateStorage, StateStorageError
 
 _HTTP_TIMEOUT_SECONDS = 10
 _MAX_EVIDENCE_BYTES = 128 * 1024
+_STALE_EVIDENCE_SECONDS = 14 * 86400
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 
 
@@ -77,13 +79,13 @@ class ProductResearchEngine:
             finally:
                 resp.close()
             if type(status) is not int or not 200 <= status < 300:
-                return {"url": url, "ok": False, "status": int(status or 0), "title": "", "error": f"HTTP {status}"}
+                return {"url": url, "ok": False, "status": int(status or 0), "title": "", "checked_at": int(time.time()), "error": f"HTTP {status}"}
             text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else ""
             m = _TITLE_RE.search(text)
             title = html.unescape(re.sub(r"\s+", " ", m.group(1)).strip())[:160] if m else ""
-            return {"url": url, "ok": True, "status": status, "title": title, "bytes": len(raw)}
+            return {"url": url, "ok": True, "status": status, "title": title, "checked_at": int(time.time()), "bytes": len(raw)}
         except Exception as exc:
-            return {"url": url, "ok": False, "status": 0, "title": "", "error": str(exc)[:200]}
+            return {"url": url, "ok": False, "status": 0, "title": "", "checked_at": int(time.time()), "error": str(exc)[:200]}
 
     def _fetch_competitor_signals(self, query: str) -> list[dict[str, Any]]:
         clean_q = re.sub(r"\s+", " ", query).strip()[:120]
@@ -222,6 +224,13 @@ class ProductResearchEngine:
             except Exception:
                 pass
 
+        confidence_score = min(100, 15 + len(verified_urls) * 25 + min(3, len(competitor_signals)) * 10)
+        warnings: list[str] = []
+        if not verified_urls:
+            warnings.append("No live HTTP 2xx evidence verified yet; demand remains a hypothesis.")
+        if any(not chk.get("ok") for chk in evidence_checks):
+            warnings.append("One or more evidence URLs failed live verification.")
+
         breakdown = {
             "factors_1_to_10": {
                 "problem_severity": f_problem,
@@ -236,12 +245,29 @@ class ProductResearchEngine:
             },
             "evidence_checks": evidence_checks,
             "competitor_signals": competitor_signals,
+            "verified_facts": {
+                "verified_evidence_urls": verified_urls,
+                "competitor_repositories": len(competitor_signals),
+            },
+            "hypotheses": {
+                "pricing_notes": p_notes,
+                "estimated_effort_hours": eff_h,
+                "target_buyer": buyer,
+            },
+            "confidence_score": confidence_score,
+            "warnings": warnings,
             "assumptions": [
                 "Weights: problem(1.5), demand(1.6), wtp(1.4), diff(1.1), comp/dist/simplicity(1.0), maint/cost(0.7).",
                 "No search volume, competitor revenue, or review counts were fabricated.",
                 "Status is 'evidence_checked' only after SSRF-validated evidence URLs return HTTP 2xx.",
             ],
         }
+
+        breakdown_json = json.dumps(breakdown, ensure_ascii=True, separators=(",", ":"))
+        if len(breakdown_json) > 4000:
+            breakdown["evidence_checks"] = evidence_checks[:5]
+            breakdown["competitor_signals"] = competitor_signals[:3]
+            breakdown_json = json.dumps(breakdown, ensure_ascii=True, separators=(",", ":"))[:4000]
 
         report_id = secrets.token_hex(16)
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
@@ -271,7 +297,7 @@ class ProductResearchEngine:
                     eff_h,
                     cost_p,
                     score_total,
-                    json.dumps(breakdown, ensure_ascii=True),
+                    breakdown_json,
                     recommendation,
                     verification,
                     now,
@@ -291,13 +317,22 @@ class ProductResearchEngine:
             if chk.get("ok"):
                 verified_urls.append(str(u))
         breakdown = dict(rep.get("score_breakdown") or {})
-        breakdown["evidence_checks"] = checks
+        breakdown["evidence_checks"] = checks[:5]
         factors = dict(breakdown.get("factors_1_to_10") or {})
         if verified_urls:
             factors["demand_evidence"] = max(8, int(factors.get("demand_evidence", 4)))
         else:
             factors["demand_evidence"] = min(4, int(factors.get("demand_evidence", 4)))
         breakdown["factors_1_to_10"] = factors
+        comp_count = len(breakdown.get("competitor_signals") or [])
+        breakdown["confidence_score"] = min(100, 15 + len(verified_urls) * 25 + min(3, comp_count) * 10)
+        warnings: list[str] = []
+        if not verified_urls:
+            warnings.append("No live HTTP 2xx evidence verified yet; demand remains a hypothesis.")
+        if any(not chk.get("ok") for chk in checks):
+            warnings.append("One or more evidence URLs failed live verification.")
+        breakdown["warnings"] = warnings
+        breakdown["verified_facts"] = {"verified_evidence_urls": verified_urls, "competitor_repositories": comp_count}
         weighted = (
             int(factors.get("problem_severity", 7)) * 1.5
             + int(factors.get("demand_evidence", 4)) * 1.6
@@ -319,10 +354,11 @@ class ProductResearchEngine:
             rec = "revisit_later"
         else:
             rec = "reject"
+        breakdown_json = json.dumps(breakdown, ensure_ascii=True, separators=(",", ":"))
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
             conn.execute(
                 "UPDATE product_research_reports SET score_total=?, score_breakdown_json=?, verification=?, recommendation=? WHERE id=? AND owner_id=?",
-                (score_total, json.dumps(breakdown, ensure_ascii=True)[:4000], verification, rec, report_id, owner),
+                (score_total, breakdown_json, verification, rec, report_id, owner),
             )
         return self.get_report(token, report_id)
 
@@ -354,6 +390,18 @@ class ProductResearchEngine:
 
     @staticmethod
     def _row_to_dict(row) -> dict[str, Any]:
+        breakdown = json.loads(row["score_breakdown_json"])
+        checks = list(breakdown.get("evidence_checks") or [])
+        now = int(time.time())
+        stale_urls = [
+            c.get("url")
+            for c in checks
+            if c.get("ok") and c.get("checked_at") and (now - int(c["checked_at"])) > _STALE_EVIDENCE_SECONDS
+        ]
+        stale_evidence = bool(stale_urls) or (row["verification"] != "evidence_checked")
+        warnings = list(breakdown.get("warnings") or [])
+        if stale_urls:
+            warnings.append(f"Evidence older than 14 days needs re-verification: {', '.join(str(u) for u in stale_urls[:3])}")
         return {
             "id": row["id"],
             "idea_id": row["idea_id"],
@@ -366,7 +414,10 @@ class ProductResearchEngine:
             "effort_hours": row["effort_hours"],
             "cost_paise": row["cost_paise"],
             "score_total": row["score_total"],
-            "score_breakdown": json.loads(row["score_breakdown_json"]),
+            "confidence_score": int(breakdown.get("confidence_score") or (60 if row["verification"] == "evidence_checked" else 15)),
+            "stale_evidence": stale_evidence,
+            "warnings": warnings,
+            "score_breakdown": breakdown,
             "recommendation": row["recommendation"],
             "verification": row["verification"],
             "created_at": row["created_at"],

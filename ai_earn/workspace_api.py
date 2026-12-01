@@ -25,9 +25,11 @@ from .product_research import ProductResearchEngine
 from .product_workspace import ProductDocumentation, ProductIdeas
 from .products import Products
 from .project_tasks import ProjectTasks
+from .reporting_reconciliation import ReportingReconciliation
 from .revenue_analytics import RevenueAnalytics
 from .service_workspace import PortfolioPresentation, Proposals, ServiceEditor, ServiceTemplates
 from .services import Services
+from .settlement_reconciliation import SettlementReconciliation
 from .state_audit import StateAudit
 from .state_storage import LATEST_SCHEMA_VERSION
 
@@ -71,6 +73,8 @@ class WorkspaceAPI:
         self.product_factory = ProductFactory(auth, state)
         self.marketplace = MarketplaceEngine(auth, state)
         self.orchestrator = AgentOrchestrator(auth, state)
+        self.reconciliation = ReportingReconciliation(auth, state)
+        self.settlement = SettlementReconciliation(auth, state)
 
     def _resource_services(self) -> dict[str, Any]:
         candidates = {
@@ -586,6 +590,8 @@ class WorkspaceAPI:
                     raise WorkspaceAPIError("Marketplace engine is unavailable.")
                 if len(parts) == 5 and parts[4] == "channels" and method == "GET":
                     return 200, self._ok({"items": mp.list_supported_channels()})
+                if len(parts) == 7 and parts[4] == "channels" and parts[6] == "validate" and method == "POST":
+                    return 200, self._ok({"validation": mp.validate_channel_credentials(parts[5])})
                 if len(parts) == 5 and parts[4] == "sales-sync" and method == "POST":
                     values = self._only(payload, {"provider", "channel", "product_id", "limit"})
                     prov = values.get("provider") or values.get("channel")
@@ -641,7 +647,32 @@ class WorkspaceAPI:
                                 verify_url=bool(values.get("verify_url", False)),
                             )
                         })
+                    if act == "verify":
+                        return 200, self._ok({"listing": mp.verify_listing_status(token, lid)})
                 return 404, self._error("not_found", "Marketplace route not found.")
+
+            if resource == "reconciliation" and len(parts) == 4 and method == "GET":
+                rec = getattr(self, "reconciliation", None)
+                if rec is None:
+                    raise WorkspaceAPIError("Financial reconciliation is unavailable.")
+                return 200, self._ok(rec.detailed_reconciliation(token))
+
+            if resource == "settlement":
+                stl = getattr(self, "settlement", None)
+                if stl is None:
+                    raise WorkspaceAPIError("Settlement reconciliation is unavailable.")
+                if len(parts) == 5 and parts[4] == "reconcile" and method == "POST":
+                    values = self._only(payload, {"csv_text"})
+                    if not isinstance(values.get("csv_text"), str):
+                        raise WorkspaceAPIError("csv_text is required.")
+                    return 200, self._ok(stl.reconcile_statement(token, values["csv_text"], operation_key=key))
+                if len(parts) == 6 and parts[5] == "confirm" and method == "POST":
+                    values = self._only(payload, {"confirmed"})
+                    pid = stl.confirm_verified(token, parts[4], confirmed=bool(values.get("confirmed", False)), operation_key=key)
+                    return 200, self._ok({"payment_id": pid, "verified": True})
+                if len(parts) == 6 and parts[5] == "evidence" and method == "GET":
+                    return 200, self._ok({"evidence": stl.evidence(token, parts[4])})
+                return 404, self._error("not_found", "Settlement route not found.")
 
             if resource == "marketing":
                 mp = getattr(self, "marketplace", None)
@@ -700,6 +731,10 @@ class WorkspaceAPI:
                 if len(parts) == 7 and parts[4] == "runs" and parts[6] == "approve" and method == "POST":
                     values = self._only(payload, {"approval_token"})
                     return 200, self._ok({"run": orch.approve_run(token, parts[5], approval_token=str(values.get("approval_token") or ""))})
+                if len(parts) == 7 and parts[4] == "runs" and parts[6] == "cancel" and method == "POST":
+                    return 200, self._ok({"run": orch.cancel_run(token, parts[5])})
+                if len(parts) == 7 and parts[4] == "runs" and parts[6] == "retry" and method == "POST":
+                    return 200, self._ok({"run": orch.retry_run(token, parts[5])})
                 return 404, self._error("not_found", "Agents route not found.")
 
             if method == "GET":
@@ -745,7 +780,7 @@ class WorkspaceAPI:
                 "RevenueAnalyticsError", "ConnectorError", "ProductWorkspaceError",
                 "SourceAdapterError", "OpportunityIntelError", "OpportunityAgentError",
                 "ProductResearchError", "ProductFactoryError", "MarketplaceEngineError",
-                "OrchestratorError",
+                "OrchestratorError", "SettlementError", "ReportingReconciliationError",
             }:
                 return 400, self._error("domain_validation", str(exc))
             if type(exc).__name__ == "AccessDenied":

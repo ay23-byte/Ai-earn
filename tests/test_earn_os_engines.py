@@ -33,18 +33,20 @@ from ai_earn.marketplace_engine import (
 from ai_earn.opportunities import Opportunities
 from ai_earn.opportunity_agent import OpportunityAgent, sanitize_external_text
 from ai_earn.opportunity_intel import OpportunityIntelError, OpportunityIntelService
-from ai_earn.product_factory import ProductFactory, validate_pdf_bytes, validate_xlsx_bytes
+from ai_earn.product_factory import ProductFactory, ProductFactoryError, validate_pdf_bytes, validate_xlsx_bytes
 from ai_earn.product_research import ProductResearchEngine, ProductResearchError
 from ai_earn.product_workspace import ProductSales
 from ai_earn.products import Products
+from ai_earn.reporting_reconciliation import ReportingReconciliation
 from ai_earn.state_authorization import _authorized_transaction
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage
 
 
 class _FakeResp:
-    def __init__(self, body: bytes, status: int = 200):
+    def __init__(self, body: bytes, status: int = 200, headers: dict[str, str] | None = None):
         self._body = body
         self._status = status
+        self.headers = headers or {}
 
     def getcode(self) -> int:
         return self._status
@@ -489,22 +491,35 @@ class EarnOSEnginesTests(unittest.TestCase):
 
     def test_official_marketplace_http_adapters_and_source_roi(self) -> None:
         tok = self.t1
-        seen_urls: list[str] = []
+        seen_calls: list[tuple[str, str]] = []
+        shopify_state = {"status": "draft"}
+        etsy_state = {"state": "draft"}
 
         def shopify_opener(req_obj, timeout=12):
-            seen_urls.append(req_obj.full_url)
+            seen_calls.append((req_obj.get_method(), req_obj.full_url))
             self.assertEqual(req_obj.get_header("X-shopify-access-token"), "shpat_test_123")
+            if req_obj.get_method() == "GET":
+                if req_obj.full_url.endswith("/shop.json"):
+                    return _FakeResp(json.dumps({"shop": {"id": 101, "domain": "my-demo-shop.myshopify.com"}}).encode(), 200)
+                return _FakeResp(json.dumps({"product": {"id": 9901, "handle": "calc-kit", "status": shopify_state["status"]}}).encode(), 200)
             payload = json.loads(req_obj.data.decode("utf-8"))
-            st = payload["product"]["status"]
-            return _FakeResp(json.dumps({"product": {"id": 9901, "handle": "calc-kit", "status": st}}).encode(), 201)
+            shopify_state["status"] = payload["product"]["status"]
+            return _FakeResp(json.dumps({"product": {"id": 9901, "handle": "calc-kit", "status": shopify_state["status"]}}).encode(), 201)
 
         def etsy_opener(req_obj, timeout=12):
-            seen_urls.append(req_obj.full_url)
+            seen_calls.append((req_obj.get_method(), req_obj.full_url))
             self.assertEqual(req_obj.get_header("X-api-key"), "etsy_key_123")
+            if req_obj.get_method() == "GET":
+                if "/shops/" in req_obj.full_url:
+                    return _FakeResp(json.dumps({"shop_id": 123456}).encode(), 200)
+                return _FakeResp(json.dumps({"listing_id": 554433, "state": etsy_state["state"], "url": "https://www.etsy.com/listing/554433"}).encode(), 200)
             if req_obj.get_method() == "PATCH":
-                return _FakeResp(json.dumps({"listing_id": 554433, "state": "active"}).encode(), 200)
+                payload = json.loads(req_obj.data.decode("utf-8"))
+                etsy_state["state"] = payload.get("state", etsy_state["state"])
+                return _FakeResp(json.dumps({"listing_id": 554433, "state": etsy_state["state"]}).encode(), 200)
             if "/files" in req_obj.full_url:
                 return _FakeResp(json.dumps({"listing_file_id": 77}).encode(), 201)
+            etsy_state["state"] = "draft"
             return _FakeResp(json.dumps({"listing_id": 554433, "state": "draft", "url": "https://www.etsy.com/listing/554433"}).encode(), 201)
 
         prods = Products(self.auth, self.state)
@@ -515,15 +530,16 @@ class EarnOSEnginesTests(unittest.TestCase):
         factory.run_job(tok, job["id"])
         factory.approve_job(tok, job["id"])
 
+        sh_pub = ShopifyAdminPublisher(shop="my-demo-shop", access_token="shpat_test_123", opener=shopify_opener, sleep_fn=lambda _s: None)
+        et_pub = EtsyOpenAPIPublisher(shop_id="123456", api_key="etsy_key_123", oauth_token="oauth_tok", opener=etsy_opener, sleep_fn=lambda _s: None)
         mp = MarketplaceEngine(
             self.auth,
             self.state,
-            publishers={
-                "shopify": ShopifyAdminPublisher(shop="my-demo-shop", access_token="shpat_test_123", opener=shopify_opener),
-                "etsy": EtsyOpenAPIPublisher(shop_id="123456", api_key="etsy_key_123", oauth_token="oauth_tok", opener=etsy_opener),
-            },
+            publishers={"shopify": sh_pub, "etsy": et_pub},
             url_opener=lambda req_obj, timeout=12: _FakeResp(b"<html>ok</html>", 200),
         )
+        self.assertTrue(mp.validate_channel_credentials("shopify")["ok"])
+        self.assertTrue(mp.validate_channel_credentials("etsy")["ok"])
         channels = {c["provider"]: c for c in mp.list_supported_channels()}
         self.assertTrue(channels["shopify"]["configured"])
         self.assertTrue(channels["etsy"]["configured"])
@@ -535,20 +551,31 @@ class EarnOSEnginesTests(unittest.TestCase):
         self.assertEqual(sh_draft["status"], "approved")
         self.assertEqual(sh_draft["verification"], "unverified")
         self.assertEqual(sh_draft["evidence"]["remote_status"], "draft")
+        self.assertTrue(sh_draft["evidence"]["readback_verified"])
 
-        # Shopify active (publish_active=True) becomes published
+        # Shopify active (publish_active=True) becomes published via PUT update + GET read-back
         sh_live = mp.approve_and_publish(tok, sh_lst["id"], confirm_publish=True, publish_active=True)
         self.assertEqual(sh_live["status"], "published")
         self.assertEqual(sh_live["external_listing_id"], "9901")
         self.assertEqual(sh_live["external_url"], "https://my-demo-shop.myshopify.com/products/calc-kit")
+        self.assertTrue(any(m == "PUT" and "/products/9901.json" in u for m, u in seen_calls))
+        self.assertTrue(any(m == "GET" and "/products/9901.json" in u for m, u in seen_calls))
 
-        # Etsy uploads digital ZIP + activates when publish_active=True
+        # Live re-verify downgrades listing if remote provider flips back to draft
+        shopify_state["status"] = "draft"
+        rechecked = mp.verify_listing_status(tok, sh_lst["id"])
+        self.assertEqual(rechecked["status"], "approved")
+        self.assertEqual(rechecked["verification"], "unverified")
+
+        # Etsy uploads digital ZIP + activates + verifies via GET read-back
         et_lst = mp.create_listing_draft(tok, product_id=pid, provider="etsy")
         et_pub = mp.approve_and_publish(tok, et_lst["id"], confirm_publish=True, publish_active=True)
         self.assertEqual(et_pub["status"], "published")
         self.assertEqual(et_pub["external_listing_id"], "554433")
         self.assertTrue(et_pub["evidence"]["file_uploaded"])
-        self.assertTrue(any("/files" in u for u in seen_urls))
+        self.assertTrue(et_pub["evidence"]["readback_verified"])
+        self.assertTrue(any("/files" in u for _, u in seen_calls))
+        self.assertTrue(any(m == "GET" and "/listings/554433" in u for m, u in seen_calls))
 
         # Manual URL validation rejects private IP & verifies live URL when verify_url=True
         with self.assertRaises(MarketplaceEngineError):
@@ -835,6 +862,381 @@ class EarnOSEnginesTests(unittest.TestCase):
         self.assertEqual(final_intel["pipeline_vs_verified"]["verified_received_paise"], 99900)
         self.assertEqual(final_intel["pipeline_vs_verified"]["fees_paise"], 9900)
         self.assertEqual(final_intel["pipeline_vs_verified"]["net_profit_paise"], 90000)
+
+    def test_marketplace_rate_limits_refresh_pagination_and_fx_sync(self) -> None:
+        tok = self.t1
+        prods = Products(self.auth, self.state)
+        pid = prods.create(tok, "FX Paginated Kit", "Multi-currency pack", "1.0.0", 50000, operation_key="fx_prod_1")
+
+        # 1. Shopify 429 retry + Link pagination
+        shopify_calls = {"count": 0}
+
+        def shopify_paginated_opener(req_obj, timeout=12):
+            shopify_calls["count"] += 1
+            if shopify_calls["count"] == 1:
+                return _FakeResp(b"{}", 429, headers={"Retry-After": "1"})
+            if "page_info=p2" in req_obj.full_url:
+                return _FakeResp(json.dumps({
+                    "orders": [
+                        {
+                            "id": 9102,
+                            "total_price": "10.00",
+                            "total_discounts": "1.00",
+                            "total_tax": "1.50",
+                            "currency": "USD",
+                            "financial_status": "paid",
+                            "created_at": "2026-11-30T09:00:00Z",
+                            "line_items": [{"product_id": 9901, "quantity": 1}],
+                        }
+                    ]
+                }).encode(), 200)
+            return _FakeResp(
+                json.dumps({
+                    "orders": [
+                        {
+                            "id": 9101,
+                            "total_price": "20.00",
+                            "total_discounts": "0.00",
+                            "total_tax": "2.00",
+                            "currency": "USD",
+                            "financial_status": "paid",
+                            "created_at": "2026-11-30T08:00:00Z",
+                            "line_items": [{"product_id": 9901, "quantity": 1}],
+                        },
+                        # Duplicate external_order_id should be skipped cleanly
+                        {
+                            "id": 9101,
+                            "total_price": "20.00",
+                            "currency": "USD",
+                            "financial_status": "paid",
+                            "created_at": "2026-11-30T08:00:00Z",
+                            "line_items": [{"product_id": 9901, "quantity": 1}],
+                        },
+                    ]
+                }).encode(),
+                200,
+                headers={"Link": '<https://fx-shop.myshopify.com/admin/api/2024-10/orders.json?page_info=p2>; rel="next"'},
+            )
+
+        # 2. Etsy 401 triggers OAuth refresh token call
+        etsy_calls: list[str] = []
+
+        def etsy_refresh_opener(req_obj, timeout=12):
+            etsy_calls.append(req_obj.full_url)
+            if "/oauth/token" in req_obj.full_url:
+                return _FakeResp(json.dumps({"access_token": "fresh_tok_999", "refresh_token": "rot_ref"}).encode(), 200)
+            if req_obj.get_header("Authorization") == "Bearer expired_tok":
+                return _FakeResp(b'{"error":"expired"}', 401)
+            return _FakeResp(json.dumps({"shop_id": 123456}).encode(), 200)
+
+        etsy_pub = EtsyOpenAPIPublisher(
+            shop_id="123456",
+            api_key="key1",
+            oauth_token="expired_tok",
+            refresh_token="ref_tok",
+            client_id="client_1",
+            opener=etsy_refresh_opener,
+            sleep_fn=lambda _s: None,
+        )
+        cred_check = etsy_pub.validate_credentials()
+        self.assertTrue(cred_check["ok"])
+        self.assertTrue(any("/oauth/token" in u for u in etsy_calls))
+
+        # 3. Missing FX rate produces explicit warning; supplying fx_rates converts cleanly
+        mp = MarketplaceEngine(
+            self.auth,
+            self.state,
+            sales_fetchers={
+                "shopify": ShopifyOrdersFetcher(shop="fx-shop", access_token="tok", opener=shopify_paginated_opener, sleep_fn=lambda _s: None),
+            },
+        )
+        lst = mp.create_listing_draft(tok, product_id=pid, provider="shopify")
+        with _authorized_transaction(self.auth, self.state, tok) as (conn, owner, now):
+            conn.execute("UPDATE marketplace_listings SET external_listing_id='9901', updated_at=? WHERE id=? AND owner_id=?", (now, lst["id"], owner))
+
+        no_fx = mp.sync_marketplace_sales(tok, provider="shopify", product_id=pid, limit=50)
+        self.assertEqual(no_fx["synced_count"], 2)
+        self.assertEqual(no_fx["duplicate_skipped_count"], 1)
+        self.assertTrue(any("Missing FX rate for USD->INR" in w for w in no_fx["warnings"]))
+        self.assertEqual(no_fx["total_tax_paise"], 350)
+        self.assertEqual(no_fx["total_discount_paise"], 100)
+
+        # Now sync with explicit FX rate on a fresh order stream (1 USD = 85 INR)
+        gum_fetcher = GumroadSalesFetcher(
+            access_token="gtok",
+            opener=lambda req_obj, timeout=12: _FakeResp(
+                json.dumps({
+                    "sales": [
+                        {
+                            "id": "gr_fx_1",
+                            "product_id": "g1",
+                            "quantity": 1,
+                            "price": 1000,
+                            "gumroad_fee": 100,
+                            "discount_amount": 100,
+                            "tax": 50,
+                            "currency_symbol": "$",
+                            "paid": True,
+                            "created_at": "2026-11-30T10:00:00Z",
+                        }
+                    ]
+                }).encode(),
+                200,
+            ),
+            sleep_fn=lambda _s: None,
+        )
+        mp2 = MarketplaceEngine(self.auth, self.state, sales_fetchers={"gumroad": gum_fetcher})
+        fx_res = mp2.sync_marketplace_sales(tok, provider="gumroad", product_id=pid, fx_rates={"USD": 85.0})
+        self.assertEqual(fx_res["total_gross_paise"], 85000)
+        self.assertEqual(fx_res["total_fee_paise"], 8500)
+        self.assertEqual(fx_res["total_discount_paise"], 8500)
+        self.assertEqual(fx_res["total_tax_paise"], 4250)
+
+    def test_stage3_financial_reconciliation_discrepancies_and_settlement(self) -> None:
+        from ai_earn.finance import ExpenseRecords
+        from ai_earn.reporting_reconciliation import ReportingReconciliation
+        from ai_earn.settlement_reconciliation import SettlementReconciliation
+
+        tok = self.t1
+        pay_svc = PaymentRecords(self.auth, self.state)
+        fee_svc = FeeRecords(self.auth, self.state)
+        exp_svc = ExpenseRecords(self.auth, self.state)
+        rec_svc = ReportingReconciliation(self.auth, self.state)
+        stl_svc = SettlementReconciliation(self.auth, self.state)
+
+        # Create two settled payments with duplicate provider_ref to test discrepancy detection
+        p1 = pay_svc.create(tok, 100000, provider="manual", provider_ref="dup-ref-1", verified=0, operation_key="s3_p1")
+        pay_svc.mark_received(tok, p1, verified=0, operation_key="s3_p1_r")
+        pay_svc.mark_settled(tok, p1, verified=0, operation_key="s3_p1_s")
+
+        p2 = pay_svc.create(tok, 50000, provider="manual", provider_ref="dup-ref-1", verified=0, operation_key="s3_p2")
+        pay_svc.mark_received(tok, p2, verified=0, operation_key="s3_p2_r")
+        pay_svc.mark_settled(tok, p2, verified=0, operation_key="s3_p2_s")
+
+        # Separate platform, gateway, and tax/other fees + verified business expense
+        f_plat = fee_svc.create(tok, 10000, "platform", payment_id=p1, verified=0, operation_key="s3_fp")
+        f_gw = fee_svc.create(tok, 2500, "gateway", payment_id=p1, verified=0, operation_key="s3_fg")
+        f_tax = fee_svc.create(tok, 1800, "other", payment_id=p1, verified=0, operation_key="s3_ft")
+        fee_svc.set_verified(tok, f_plat, 1, operation_key="s3_fp_v")
+        fee_svc.set_verified(tok, f_gw, 1, operation_key="s3_fg_v")
+        fee_svc.set_verified(tok, f_tax, 1, operation_key="s3_ft_v")
+        exp_svc.create(tok, 5000, "hosting", note="VPS", incurred_at=1764400000, verified=1, operation_key="s3_exp_1")
+
+        # Before statement reconciliation: p1 is unverified, duplicate ref detected
+        rep_before = rec_svc.detailed_reconciliation(tok)
+        self.assertEqual(rep_before["fees"]["marketplace_fees_paise"], 10000)
+        self.assertEqual(rep_before["fees"]["payment_processing_fees_paise"], 2500)
+        self.assertEqual(rep_before["fees"]["taxes_and_other_paise"], 1800)
+        self.assertEqual(len(rep_before["duplicate_provider_refs"]), 1)
+        self.assertFalse(rep_before["consistent"])
+
+        # Reconcile bank CSV + confirm p1 verified
+        p3 = pay_svc.create(tok, 200000, provider="manual", provider_ref="bank-ref-unique-3", verified=0, operation_key="s3_p3")
+        pay_svc.mark_received(tok, p3, verified=0, operation_key="s3_p3_r")
+        pay_svc.mark_settled(tok, p3, verified=0, operation_key="s3_p3_s")
+        csv_res = stl_svc.reconcile_statement(tok, "provider_ref,amount_paise\nbank-ref-unique-3,200000\n", operation_key="s3_csv_1")
+        self.assertEqual(csv_res["matched"], 1)
+        stl_svc.confirm_verified(tok, p3, confirmed=True, operation_key="s3_conf_3")
+
+        rep_after = rec_svc.detailed_reconciliation(tok)
+        self.assertEqual(rep_after["payments"]["settled_verified_paise"], 200000)
+        self.assertEqual(rep_after["summary"]["settled_verified_proceeds_paise"], 200000 - 14300)
+        self.assertEqual(rep_after["summary"]["realized_profit_paise"], 200000 - 14300 - 5000)
+        self.assertGreaterEqual(len(rep_after["audit_history"]), 1)
+
+    def test_stage4_ten_agent_roles_dedup_cancel_bounded_retry_and_pause(self) -> None:
+        tok = self.t1
+        orch = AgentOrchestrator(self.auth, self.state)
+        roles = {a["agent_name"] for a in orch.list_agents()}
+        for required_role in (
+            "opportunity_discovery",
+            "opportunity_verification",
+            "market_research",
+            "product_strategy",
+            "product_creation",
+            "product_qa",
+            "marketplace_publishing",
+            "sales_sync",
+            "financial_reconciliation",
+            "performance_analysis",
+        ):
+            self.assertIn(required_role, roles)
+
+        # Duplicate consequential approval request returns existing pending run instead of duplicating
+        r1 = orch.dispatch_agent(tok, agent_name="marketplace_publishing", payload={"listing_id": "lst_1"})
+        r2 = orch.dispatch_agent(tok, agent_name="marketplace_publishing", payload={"listing_id": "lst_1"})
+        self.assertEqual(r1["id"], r2["id"])
+        self.assertEqual(r1["status"], "approval_required")
+
+        # Cancel run cleanly
+        cancelled = orch.cancel_run(tok, r1["id"])
+        self.assertEqual(cancelled["status"], "failed")
+        self.assertEqual(cancelled["error_detail"], "Cancelled by operator")
+
+        # Bounded retry enforcement (max_retries=2)
+        retry1 = orch.retry_run(tok, r1["id"], max_retries=2)
+        self.assertEqual(retry1["status"], "approval_required")
+        orch.cancel_run(tok, retry1["id"])
+        retry2 = orch.retry_run(tok, retry1["id"], max_retries=2)
+        orch.cancel_run(tok, retry2["id"])
+        with self.assertRaises(OrchestratorError):
+            orch.retry_run(tok, retry2["id"], max_retries=2)
+
+        # Financial reconciliation & performance analysis safe roles
+        fin_rec = orch.dispatch_agent(tok, agent_name="financial_reconciliation")
+        self.assertEqual(fin_rec["status"], "completed")
+        self.assertIn("summary", fin_rec["output"])
+        perf = orch.dispatch_agent(tok, agent_name="performance_analysis")
+        self.assertEqual(perf["status"], "completed")
+        self.assertTrue(len(perf["output"]["recommended_next_actions"]) >= 1)
+
+        # Scheduler pause/resume
+        sched = AgentScheduler(orch, tok, interval_seconds=0.05)
+        sched.pause()
+        self.assertTrue(sched.status()["paused"])
+        sched.resume()
+        self.assertFalse(sched.status()["paused"])
+
+    def test_stage5_factory_manifest_qa_block_and_research_staleness_provenance(self) -> None:
+        tok = self.t1
+        prods = Products(self.auth, self.state)
+        pid = prods.create(tok, "Clean Reproducible Kit", "Zero leak checklist", "1.2.0", 49900, operation_key="s5_prod_1")
+        factory = ProductFactory(self.auth, self.state)
+
+        # Duplicate queued job returns existing active job
+        j1 = factory.create_job(tok, product_id=pid, product_type="notion_template", spec={"target_customer": "Consultants"})
+        j2 = factory.create_job(tok, product_id=pid, product_type="notion_template", spec={"target_customer": "Consultants"})
+        self.assertEqual(j1["id"], j2["id"])
+
+        done = factory.run_job(tok, j1["id"])
+        self.assertTrue(done["qa_report"]["reproducible_manifest"])
+        self.assertTrue(done["qa_report"]["placeholder_scan_clean"])
+        pkg_bytes, _ = factory.read_package_bytes(tok, j1["id"])
+        with zipfile.ZipFile(io.BytesIO(pkg_bytes), "r") as zf:
+            manifest = json.loads(zf.read("MANIFEST.json").decode("utf-8"))
+            self.assertEqual(manifest["spec_hash"], done["qa_report"]["spec_hash"])
+            self.assertIn("deliverables/tasks_database.csv", manifest["files"])
+
+        # Placeholder leak is caught by QA and blocks marketplace publishing
+        pid_bad = prods.create(tok, "Leaky TODO Kit", "Contains TODO placeholder", "1.0.0", 19900, operation_key="s5_prod_bad")
+        j_bad = factory.create_job(tok, product_id=pid_bad, product_type="notion_template", spec={"target_customer": "Testers"})
+        with self.assertRaises(ProductFactoryError):
+            factory.run_job(tok, j_bad["id"])
+        mp = MarketplaceEngine(self.auth, self.state)
+        lst_bad = mp.create_listing_draft(tok, product_id=pid_bad, provider="manual_export")
+        with self.assertRaises(MarketplaceEngineError):
+            mp.approve_and_publish(tok, lst_bad["id"], confirm_publish=True)
+
+        # Research report confidence score + stale evidence detection
+        pr = ProductResearchEngine(self.auth, self.state, opener=lambda r, timeout=10: _FakeResp(b"<title>Buyer Pain</title>", 200))
+        rep = pr.create_report(tok, customer_problem="Need tax checklist", target_buyer="Solo devs", evidence_urls=["https://example.org/pain"])
+        self.assertGreaterEqual(rep["confidence_score"], 40)
+        self.assertFalse(rep["stale_evidence"])
+        self.assertIn("verified_facts", rep["score_breakdown"])
+        self.assertIn("hypotheses", rep["score_breakdown"])
+
+        # Backdate checked_at > 14 days to verify stale_evidence warning triggers
+        with _authorized_transaction(self.auth, self.state, tok) as (conn, owner, _now):
+            bd = dict(rep["score_breakdown"])
+            bd["evidence_checks"][0]["checked_at"] = 1000
+            conn.execute(
+                "UPDATE product_research_reports SET score_breakdown_json=? WHERE id=? AND owner_id=?",
+                (json.dumps(bd, ensure_ascii=True, separators=(",", ":")), rep["id"], owner),
+            )
+        stale_rep = pr.get_report(tok, rep["id"])
+        self.assertTrue(stale_rep["stale_evidence"])
+        self.assertTrue(any("older than 14 days" in w for w in stale_rep["warnings"]))
+
+    def test_stage6_http_security_headers_reconciliation_and_backup_restore_drill(self) -> None:
+        from ai_earn.backup import (
+            create_auth_backup,
+            create_backup,
+            decrypt_backup,
+            encrypt_backup,
+            verify_backup,
+        )
+
+        # 1. Start local server & verify security headers + Stage 3/4 HTTP routes
+        metrics = DashboardMetrics(self.auth, self.state)
+        srv = EarnOSHTTPServer(("127.0.0.1", 0), EarnOSHandler, self.auth, self.state, metrics, DASHBOARD_ROOT)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        base = f"http://127.0.0.1:{srv.server_port}"
+        try:
+            csrf_req = urllib.request.Request(f"{base}/api/v1/csrf")
+            with urllib.request.urlopen(csrf_req, timeout=5) as r:
+                csrf_body = json.loads(r.read().decode())
+                csrf_tok = csrf_body["data"]["csrf_token"]
+                self.assertEqual(r.headers.get("X-Frame-Options"), "DENY")
+                self.assertEqual(r.headers.get("X-Content-Type-Options"), "nosniff")
+                self.assertEqual(r.headers.get("Cross-Origin-Resource-Policy"), "same-origin")
+                self.assertIn("camera=()", r.headers.get("Permissions-Policy") or "")
+
+            def call(method: str, path: str, body: dict | None = None):
+                headers = {"Cookie": f"ai_earn_session={self.t1}; ai_earn_csrf={csrf_tok}"}
+                data = None
+                if method in {"POST", "PATCH"}:
+                    headers["Content-Type"] = "application/json"
+                    headers["Origin"] = base
+                    headers["X-CSRF-Token"] = csrf_tok
+                    data = json.dumps(body or {}).encode()
+                req = urllib.request.Request(f"{base}{path}", data=data, headers=headers, method=method)
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return json.loads(resp.read().decode())
+
+            rec = call("GET", "/api/v1/workspace/reconciliation")
+            self.assertTrue(rec["ok"])
+            self.assertIn("summary", rec["data"])
+
+            # Create payment -> reconcile CSV -> confirm verified via HTTP
+            p_res = call("POST", "/api/v1/workspace/payments", {"amount_paise": 50000, "provider": "manual", "provider_ref": "http-csv-1"})
+            pid = p_res["data"]["id"]
+            call("POST", f"/api/v1/workspace/payments/{pid}/actions/received", {"verified": 0})
+            call("POST", f"/api/v1/workspace/payments/{pid}/actions/settled", {"verified": 0})
+            csv_res = call("POST", "/api/v1/workspace/settlement/reconcile", {"csv_text": "provider_ref,amount_paise\nhttp-csv-1,50000\n"})
+            self.assertEqual(csv_res["data"]["matched"], 1)
+            conf_res = call("POST", f"/api/v1/workspace/settlement/{pid}/confirm", {"confirmed": True})
+            self.assertTrue(conf_res["data"]["verified"])
+
+            # Agent dispatch -> cancel -> retry via HTTP
+            ag = call("POST", "/api/v1/workspace/agents/run", {"agent_name": "marketplace_publishing", "payload": {"listing_id": "x1"}})
+            rid = ag["data"]["run"]["id"]
+            can = call("POST", f"/api/v1/workspace/agents/runs/{rid}/cancel", {})
+            self.assertEqual(can["data"]["run"]["status"], "failed")
+            ret = call("POST", f"/api/v1/workspace/agents/runs/{rid}/retry", {})
+            self.assertEqual(ret["data"]["run"]["status"], "approval_required")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2)
+
+        # 2. Disposable Backup + Encrypt + Decrypt + Restore drill on fresh private directory
+        drill_dir = Path(self._tmp.name) / "drill"
+        if os.name == "nt":
+            from ai_earn.windows_security import create_private_directory
+            create_private_directory(drill_dir)
+        else:
+            drill_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        state_bak = drill_dir / "state.bak.sqlite3"
+        auth_bak = drill_dir / "auth.bak.sqlite3"
+        enc_bak = drill_dir / "state.bak.sqlite3.enc"
+        restored_state = drill_dir / "restored-state.sqlite3"
+
+        priv_dir = Path(self._tmp.name) / "private"
+        b1 = create_backup(priv_dir / "state.sqlite3", state_bak, confirmed=True)
+        b2 = create_auth_backup(priv_dir / "auth.sqlite3", auth_bak, confirmed=True)
+        self.assertTrue(b1.verified and b2.verified)
+        self.assertEqual(verify_backup(state_bak)["status"], "ok")
+
+        key = os.urandom(32)
+        enc_bak = encrypt_backup(state_bak, key=key, confirmed=True)
+        decrypt_backup(enc_bak, restored_state, key=key, confirmed=True)
+        self.assertEqual(verify_backup(restored_state)["status"], "ok")
+
+        restored_storage = StateStorage(restored_state)
+        restored_auth = AuthService(AuthStorage(auth_bak, create=False))
+        rec_restored = ReportingReconciliation(restored_auth, restored_storage).detailed_reconciliation(self.t1)
+        self.assertEqual(rec_restored["payments"]["settled_verified_paise"], 50000)
 
 
 if __name__ == "__main__":

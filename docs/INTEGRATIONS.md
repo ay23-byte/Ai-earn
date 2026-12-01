@@ -1,6 +1,21 @@
-# Integrations — Ai-earn (2026-11-17 Phase 12+ (v28))
+# Integrations — Ai-earn (2026-11-30, Schema v31)
 
-**Status:** Reusable connector framework implemented (963 tests) (v28, sandbox stubs). No live network, no live OAuth. Manual workflows preserved.
+**Status:** Reusable connector framework (`ai_earn/connectors/`) plus HTTP marketplace publishing & sales-sync adapters (`ai_earn/marketplace_engine.py`), SSRF-validated public source adapters (`ai_earn/connectors/sources.py`), and manual fallback workflows. No automated live-credential test was run against external merchant stores in CI; adapter behavior is verified with mocked HTTP handlers.
+
+## Marketplace Publishing & Sales-Sync Adapters (`ai_earn/marketplace_engine.py`)
+
+| Provider | Publishing Mode | Sales Sync | Auth / Environment Variables | Verification Rule |
+|---|---|---|---|---|
+| Shopify | Official Admin REST (`2024-10`) create/update | Paginated (`Link` `page_info`) | `AI_EARN_SHOPIFY_SHOP`, `AI_EARN_SHOPIFY_TOKEN` | Mandatory subsequent `GET /products/{id}.json` read-back before marking `published` |
+| Etsy | Official Open API v3 draft/update + multipart ZIP upload + activate | Paginated (`offset`/`limit`) | `AI_EARN_ETSY_SHOP_ID`, `AI_EARN_ETSY_API_KEY`, `AI_EARN_ETSY_OAUTH_TOKEN` | Mandatory subsequent `GET /listings/{id}` read-back before marking `published`; OAuth refresh hook on 401 |
+| Gumroad | Manual export pack (`manual_publication_required`) + manual URL confirm | Paginated (`page_key`) | `AI_EARN_GUMROAD_TOKEN` | Payments created with `verified=0` until bank-statement reconciliation |
+| Lemon Squeezy | Manual export pack (`manual_publication_required`) + manual URL confirm | Paginated (`links.next`) | `AI_EARN_LEMONSQUEEZY_API_KEY` | Payments created with `verified=0` until bank-statement reconciliation |
+| Manual Export | Local JSON export pack + checklist | Manual | None | Never marked `published` until operator provides `https://` URL |
+
+### Rate Limits, Currency Conversion & Artifacts Environment Variables
+- **HTTP backoff:** `_http_request_json` retries HTTP `429`, `502`, `503`, `504` up to 3 attempts with bounded exponential backoff and respects numeric `Retry-After` headers (capped at 5s).
+- **FX conversion:** Non-INR marketplace orders consult explicit `fx_rates` or `AI_EARN_FX_<CURRENCY>_INR` (for example `AI_EARN_FX_USD_INR`). When absent, minor units are kept unscaled and an explicit FX warning is returned.
+- **Artifact storage:** `AI_EARN_ARTIFACTS_DIR` overrides the default private `~/.ai_earn/artifacts` directory for generated product ZIP packages and manual marketplace export packs.
 
 ## Reusable connector framework (implemented)
 
