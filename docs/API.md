@@ -38,10 +38,11 @@ All workspace routes are served only by the local loopback server started with t
 - GET /api/v1/workspace/{resource}/{id}
 - POST /api/v1/workspace/{resource}
 - PATCH /api/v1/workspace/services/{id} (service content only)
+- PATCH /api/v1/workspace/proposals/{id} (draft proposals only)
 - POST /api/v1/workspace/{resource}/{id}/actions/{action}
 - GET /api/v1/workspace/ledger/summary
 
-Initial resource adapters: opportunities, services, proposals, customers, products, tasks, customer-linked projects, order drafts (create/get only), invoices, payments, expenses and ledger entries. Client notes and requirements are exposed as owner-scoped customer subresources. Supported transitions are intentionally allowlisted in the adapter and enforced again by each domain service. Financial amounts are integer paise. Verified status is never inferred from payment status.
+Initial resource adapters: opportunities, services, proposals, customers, products, tasks, customer-linked projects, order drafts (create/get only), invoices, payments, refunds, fees, expenses and ledger entries. Client notes and requirements are exposed as owner-scoped customer subresources. Supported transitions are intentionally allowlisted in the adapter and enforced again by each domain service. Financial amounts are integer paise. Verified status is never inferred from payment status.
 
 The current domain model does not expose generic deletion for these resources, so the HTTP API does not invent delete endpoints. Project records are represented by existing project_tasks linked to customers through customer_projects; the API creates the task and relationship using deterministic idempotency keys.
 
@@ -49,9 +50,9 @@ The current domain model does not expose generic deletion for these resources, s
 
 - `GET /api/v1/workspace/intel/profile`, `POST /api/v1/workspace/intel/profile`
 - `GET /api/v1/workspace/intel/sources`, `POST /api/v1/workspace/intel/sources`
-- `POST /api/v1/workspace/intel/sources/{id}/sync`, `/pause`, `/resume`
-- `GET /api/v1/workspace/intel/sync-runs`, `GET /api/v1/workspace/intel/radar`
-- `POST /api/v1/workspace/intel/opportunities/{id}/analyze`, `POST /api/v1/workspace/intel/opportunities/{id}/prepare-draft`
+- `POST /api/v1/workspace/intel/sources/{id}/sync`, `/pause`, `/resume`, `/revoke`
+- `GET /api/v1/workspace/intel/sync-runs`, `POST /api/v1/workspace/intel/sync-runs/{id}/cancel`, `GET /api/v1/workspace/intel/radar`
+- `GET /api/v1/workspace/opp-agent/analyses` (supports `?opportunity_id=...`), `POST /api/v1/workspace/opp-agent/analyze`, `POST /api/v1/workspace/opp-agent/draft`
 - `GET /api/v1/workspace/product-research`, `POST /api/v1/workspace/product-research`, `POST /api/v1/workspace/product-research/{id}/verify`
 - `GET /api/v1/workspace/factory/jobs`, `POST /api/v1/workspace/factory/jobs`, `POST /api/v1/workspace/factory/jobs/{id}/run`, `POST /api/v1/workspace/factory/jobs/{id}/approve`, `GET /api/v1/workspace/factory/jobs/{id}/download`
 - `GET /api/v1/workspace/marketplace/channels`, `POST /api/v1/workspace/marketplace/channels/{provider}/validate`
@@ -59,6 +60,7 @@ The current domain model does not expose generic deletion for these resources, s
 - `POST /api/v1/workspace/marketplace/listings/{id}/publish`, `POST /api/v1/workspace/marketplace/listings/{id}/confirm-manual`, `POST /api/v1/workspace/marketplace/listings/{id}/verify`
 - `POST /api/v1/workspace/marketplace/sales-sync`
 - `GET /api/v1/workspace/marketing/assets`, `POST /api/v1/workspace/marketing/pack`, `PATCH /api/v1/workspace/marketing/assets/{id}`
+- `GET /api/v1/workspace/refunds`, `POST /api/v1/workspace/refunds`, `GET /api/v1/workspace/fees`, `POST /api/v1/workspace/fees`, `POST /api/v1/workspace/fees/{id}/actions/verify`
 - `GET /api/v1/workspace/reconciliation` — 11-dimension financial verification & discrepancy report (orders, fees by type, refunds, taxes, expenses, duplicate ref detection, settlement evidence, realized profit)
 - `POST /api/v1/workspace/settlement/reconcile`, `POST /api/v1/workspace/settlement/{payment_id}/confirm`, `GET /api/v1/workspace/settlement/{payment_id}/evidence`
 - `GET /api/v1/workspace/earnings-intel`

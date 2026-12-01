@@ -170,6 +170,10 @@ class OpportunityAgent:
                     now,
                 ),
             )
+            conn.execute(
+                "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                (now, owner, "opportunity_analyzed", "opportunity_analysis", analysis_id),
+            )
         return self.get_analysis(token, analysis_id)
 
     def get_analysis(self, token: str, analysis_id: str) -> dict[str, Any]:
@@ -246,6 +250,11 @@ class OpportunityAgent:
             customer_id=customer_id,
             ai_generated=True,
         )
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            conn.execute(
+                "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                (now, owner, "opportunity_proposal_drafted", "opportunity_proposal_draft", proposal_id),
+            )
         return {
             "analysis": analysis,
             "proposal_id": proposal_id,

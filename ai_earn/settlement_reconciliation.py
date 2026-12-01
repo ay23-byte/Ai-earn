@@ -113,14 +113,51 @@ class SettlementReconciliation:
             _version(conn)
             existing = _retry(conn, owner, key, digest)
             if existing is not None:
-                return {"matched": 0, "unmatched": 0, "replayed": True}
+                return {"matched": 0, "unmatched": 0, "replayed": True, "duplicates": [], "mismatches": [], "unmatched_refs": []}
             matched = unmatched = 0
+            seen_csv_refs: set[str] = set()
+            duplicates: list[dict] = []
+            mismatches: list[dict] = []
+            unmatched_refs: list[str] = []
             for ref, amount in rows:
-                payment = conn.execute(
+                if ref in seen_csv_refs:
+                    duplicates.append({"source": "csv", "provider_ref": ref, "amount_paise": amount})
+                    unmatched += 1
+                    continue
+                seen_csv_refs.add(ref)
+                payments = conn.execute(
                     "SELECT id, amount_paise, status, verified FROM payment_records WHERE owner_id=? AND provider_ref=?",
                     (owner, ref),
-                ).fetchone()
-                if payment is None or payment["status"] != "settled" or payment["amount_paise"] != amount:
+                ).fetchall()
+                if not payments:
+                    unmatched += 1
+                    unmatched_refs.append(ref)
+                    continue
+                if len(payments) > 1:
+                    duplicates.append({"source": "database", "provider_ref": ref, "count": len(payments)})
+                    unmatched += 1
+                    continue
+                payment = payments[0]
+                if payment["status"] != "settled":
+                    mismatches.append({
+                        "provider_ref": ref,
+                        "payment_id": payment["id"],
+                        "reason": "status_not_settled",
+                        "status": payment["status"],
+                        "statement_amount_paise": amount,
+                        "recorded_amount_paise": payment["amount_paise"],
+                    })
+                    unmatched += 1
+                    continue
+                if payment["amount_paise"] != amount:
+                    mismatches.append({
+                        "provider_ref": ref,
+                        "payment_id": payment["id"],
+                        "reason": "amount_mismatch",
+                        "status": payment["status"],
+                        "statement_amount_paise": amount,
+                        "recorded_amount_paise": payment["amount_paise"],
+                    })
                     unmatched += 1
                     continue
                 evidence = conn.execute(
@@ -136,7 +173,14 @@ class SettlementReconciliation:
                     _audit(conn, now, owner, "settlement_matched", ident)
                 matched += 1
             _remember(conn, owner, key, digest, owner)
-            return {"matched": matched, "unmatched": unmatched, "replayed": False}
+            return {
+                "matched": matched,
+                "unmatched": unmatched,
+                "replayed": False,
+                "duplicates": duplicates,
+                "mismatches": mismatches,
+                "unmatched_refs": unmatched_refs,
+            }
 
     def confirm_verified(self, token: str, payment_id: str, *, confirmed: bool, operation_key: str) -> str:
         """Human sign-off: mark a matched settled payment verified. Idempotent."""
