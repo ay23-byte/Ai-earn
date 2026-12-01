@@ -1978,7 +1978,7 @@ function clearEarnOsEngines() {
 async function refreshEarnOsEngines() {
   if (!apiState.account) return;
   const safeGet = (url) => apiJson(url).catch(() => null);
-  const [profRes, srcRes, runsRes, radarRes, prRes, jobsRes, chanRes, listRes, mktRes, agentsRes, earnRes] = await Promise.all([
+  const [profRes, srcRes, runsRes, radarRes, prRes, jobsRes, chanRes, listRes, mktRes, agentsRes, earnRes, recRes] = await Promise.all([
     safeGet("/api/v1/workspace/intel/profile"),
     safeGet("/api/v1/workspace/intel/sources"),
     safeGet("/api/v1/workspace/intel/sync-runs?limit=15"),
@@ -1990,6 +1990,7 @@ async function refreshEarnOsEngines() {
     safeGet("/api/v1/workspace/marketing/assets?limit=20"),
     safeGet("/api/v1/workspace/agents"),
     safeGet("/api/v1/workspace/earnings-intel"),
+    safeGet("/api/v1/workspace/reconciliation"),
   ]);
 
   if (profRes && profRes.profile) {
@@ -2128,6 +2129,9 @@ async function refreshEarnOsEngines() {
             ? '<input class="input" type="url" placeholder="https://..." aria-label="External listing URL" data-mp-confirm-url="' + escapeHtml(l.id) + '">' +
               '<button type="button" class="button primary" data-mp-confirm="' + escapeHtml(l.id) + '">Confirm published URL</button>'
             : "") +
+          (l.external_listing_id
+            ? '<button type="button" class="button ghost" data-mp-verify="' + escapeHtml(l.id) + '">Re-verify live</button>'
+            : "") +
           "</div></article>"
         ).join("")
       : '<div class="empty">No marketplace listings drafted yet.</div>';
@@ -2145,6 +2149,15 @@ async function refreshEarnOsEngines() {
       : '<div class="empty">No marketing assets generated yet.</div>';
   }
 
+  const agentSelect = $("orchAgentSelect");
+  if (agentSelect && agentsRes && Array.isArray(agentsRes.agents) && agentsRes.agents.length) {
+    const prevVal = agentSelect.value;
+    agentSelect.innerHTML = agentsRes.agents.map((a) =>
+      '<option value="' + escapeHtml(a.agent_name) + '">' + escapeHtml(a.role || a.agent_name) + " (" + escapeHtml(a.tier) + ")</option>"
+    ).join("");
+    if (prevVal && [...agentSelect.options].some((o) => o.value === prevVal)) agentSelect.value = prevVal;
+  }
+
   const orchEl = $("orchRunsList");
   if (orchEl && agentsRes) {
     setText("orchEmergencyPill", agentsRes.emergency_stop ? "EMERGENCY STOP ACTIVE" : "Automation ready");
@@ -2152,10 +2165,14 @@ async function refreshEarnOsEngines() {
     orchEl.innerHTML = runs.length
       ? runs.map((r) =>
           '<article class="live-record"><div class="live-record-main"><strong>' + escapeHtml(r.agent_name) + " (" + escapeHtml(r.permission_tier) + ")</strong>" +
-          "<small>Status: " + escapeHtml(r.status) + "</small></div>" +
+          "<small>Status: " + escapeHtml(r.status) + (r.error_detail ? " · " + escapeHtml(r.error_detail) : "") + "</small></div>" +
           '<div class="live-record-actions">' +
           (r.status === "approval_required"
-            ? '<button type="button" class="button primary" data-orch-approve="' + escapeHtml(r.id) + '" data-orch-token="' + escapeHtml(r.approval_token || "") + '">Approve consequential run</button>'
+            ? '<button type="button" class="button primary" data-orch-approve="' + escapeHtml(r.id) + '" data-orch-token="' + escapeHtml(r.approval_token || "") + '">Approve consequential run</button>' +
+              '<button type="button" class="button ghost" data-orch-cancel="' + escapeHtml(r.id) + '">Cancel</button>'
+            : "") +
+          (r.status === "failed" || r.status === "blocked_emergency"
+            ? '<button type="button" class="button ghost" data-orch-retry="' + escapeHtml(r.id) + '">Retry</button>'
             : "") +
           "</div></article>"
         ).join("")
@@ -2171,6 +2188,9 @@ async function refreshEarnOsEngines() {
     const roiRows = roi.map((r) =>
       '<div class="row"><div><b>Source: ' + escapeHtml(r.source) + "</b><small>" + count(r.opportunities_count || 0) + " opps · " + count(r.active_count || 0) + " active</small></div><strong>" + rupees(r.estimated_pipeline_paise || 0) + " pipeline</strong></div>"
     ).join("");
+    const recWarnings = recRes && Array.isArray(recRes.warnings) && recRes.warnings.length
+      ? '<div class="row"><div><b>Reconciliation alerts</b><small class="tone-warn">' + escapeHtml(recRes.warnings[0]) + "</small></div><strong class=\"tone-warn\">" + count(recRes.warnings.length) + " alert(s)</strong></div>"
+      : (recRes ? '<div class="row"><div><b>Ledger reconciliation</b><small class="tone-ok">Payment records, fees &amp; ledger cross-checked</small></div><strong class="tone-ok">' + (recRes.consistent ? "Consistent" : "Discrepancy") + "</strong></div>" : "");
     earnEl.innerHTML =
       '<div class="row"><div><b>Estimated active pipeline</b><small>Unverified opportunities</small></div><strong>' + rupees(p.estimated_pipeline_paise || 0) + "</strong></div>" +
       '<div class="row"><div><b>Proposed / Accepted orders</b><small>Proposed ' + rupees(p.proposed_paise || 0) + " · Orders " + rupees(p.accepted_orders_paise || 0) + "</small></div><strong>" + rupees(p.invoiced_paise || 0) + " invoiced</strong></div>" +
@@ -2178,6 +2198,7 @@ async function refreshEarnOsEngines() {
       '<div class="row"><div><b>Verified received income</b><small class="tone-ok">Ledger verified credits minus costs (' + rupees(p.expenses_paise || 0) + ' exp, ' + rupees(p.fees_paise || 0) + ' fees)</small></div><strong class="tone-ok">' + rupees(p.verified_received_paise || 0) + ' (Net ' + rupees(p.net_profit_paise || 0) + ')</strong></div>' +
       '<div class="row"><div><b>Digital product sales</b><small>Verified ' + rupees(dpm.verified_sales_paise || 0) + ' · Unverified ' + rupees(dpm.unverified_sales_paise || 0) + '</small></div><strong>' + count(dpm.published_listings_count || 0) + ' / ' + count(dpm.listings_count || 0) + ' live listings</strong></div>' +
       '<div class="row"><div><b>Proposal win rate</b><small>' + count(conv.proposals_accepted || 0) + ' / ' + count(conv.proposals_total || 0) + ' proposals</small></div><strong>' + escapeHtml(String(Math.round((conv.proposal_win_rate || 0) * 100))) + '%</strong></div>' +
+      recWarnings +
       roiRows;
   }
 
@@ -2473,6 +2494,7 @@ function initEarnOsEngines() {
     mpList.addEventListener("click", async (e) => {
       const pubBtn = e.target.closest("[data-mp-publish]");
       const confBtn = e.target.closest("[data-mp-confirm]");
+      const verifyBtn = e.target.closest("[data-mp-verify]");
       if (!apiState.account) return;
       if (pubBtn) {
         try {
@@ -2482,6 +2504,16 @@ function initEarnOsEngines() {
             body: JSON.stringify({ confirm_publish: true }),
           });
           showToast("Listing processed.", "success");
+          await refreshEarnOsEngines();
+        } catch (err) { showToast(err.message, "error"); }
+      } else if (verifyBtn) {
+        try {
+          await apiJson("/api/v1/workspace/marketplace/listings/" + encodeURIComponent(verifyBtn.dataset.mpVerify) + "/verify", {
+            method: "POST",
+            headers: hdrs(),
+            body: JSON.stringify({}),
+          });
+          showToast("Listing status re-verified.", "success");
           await refreshEarnOsEngines();
         } catch (err) { showToast(err.message, "error"); }
       } else if (confBtn) {
@@ -2563,16 +2595,40 @@ function initEarnOsEngines() {
   if (orchList) {
     orchList.addEventListener("click", async (e) => {
       const btn = e.target.closest("[data-orch-approve]");
-      if (!btn || !apiState.account) return;
-      try {
-        await apiJson("/api/v1/workspace/agents/runs/" + encodeURIComponent(btn.dataset.orchApprove) + "/approve", {
-          method: "POST",
-          headers: hdrs(),
-          body: JSON.stringify({ approval_token: btn.dataset.orchToken }),
-        });
-        showToast("Consequential agent run approved.", "success");
-        await refreshEarnOsEngines();
-      } catch (err) { showToast(err.message, "error"); }
+      const cancelBtn = e.target.closest("[data-orch-cancel]");
+      const retryBtn = e.target.closest("[data-orch-retry]");
+      if (!apiState.account) return;
+      if (btn) {
+        try {
+          await apiJson("/api/v1/workspace/agents/runs/" + encodeURIComponent(btn.dataset.orchApprove) + "/approve", {
+            method: "POST",
+            headers: hdrs(),
+            body: JSON.stringify({ approval_token: btn.dataset.orchToken }),
+          });
+          showToast("Consequential agent run approved.", "success");
+          await refreshEarnOsEngines();
+        } catch (err) { showToast(err.message, "error"); }
+      } else if (cancelBtn) {
+        try {
+          await apiJson("/api/v1/workspace/agents/runs/" + encodeURIComponent(cancelBtn.dataset.orchCancel) + "/cancel", {
+            method: "POST",
+            headers: hdrs(),
+            body: JSON.stringify({}),
+          });
+          showToast("Agent run cancelled.", "success");
+          await refreshEarnOsEngines();
+        } catch (err) { showToast(err.message, "error"); }
+      } else if (retryBtn) {
+        try {
+          await apiJson("/api/v1/workspace/agents/runs/" + encodeURIComponent(retryBtn.dataset.orchRetry) + "/retry", {
+            method: "POST",
+            headers: hdrs(),
+            body: JSON.stringify({}),
+          });
+          showToast("Agent run retried.", "success");
+          await refreshEarnOsEngines();
+        } catch (err) { showToast(err.message, "error"); }
+      }
     });
   }
 }

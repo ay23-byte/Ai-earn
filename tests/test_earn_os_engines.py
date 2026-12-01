@@ -37,6 +37,7 @@ from ai_earn.product_factory import ProductFactory, ProductFactoryError, validat
 from ai_earn.product_research import ProductResearchEngine, ProductResearchError
 from ai_earn.product_workspace import ProductSales
 from ai_earn.products import Products
+from ai_earn.reporting_reconciliation import ReportingReconciliation
 from ai_earn.state_authorization import _authorized_transaction
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage
 
@@ -1145,6 +1146,97 @@ class EarnOSEnginesTests(unittest.TestCase):
         stale_rep = pr.get_report(tok, rep["id"])
         self.assertTrue(stale_rep["stale_evidence"])
         self.assertTrue(any("older than 14 days" in w for w in stale_rep["warnings"]))
+
+    def test_stage6_http_security_headers_reconciliation_and_backup_restore_drill(self) -> None:
+        from ai_earn.backup import (
+            create_auth_backup,
+            create_backup,
+            decrypt_backup,
+            encrypt_backup,
+            verify_backup,
+        )
+
+        # 1. Start local server & verify security headers + Stage 3/4 HTTP routes
+        metrics = DashboardMetrics(self.auth, self.state)
+        srv = EarnOSHTTPServer(("127.0.0.1", 0), EarnOSHandler, self.auth, self.state, metrics, DASHBOARD_ROOT)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        base = f"http://127.0.0.1:{srv.server_port}"
+        try:
+            csrf_req = urllib.request.Request(f"{base}/api/v1/csrf")
+            with urllib.request.urlopen(csrf_req, timeout=5) as r:
+                csrf_body = json.loads(r.read().decode())
+                csrf_tok = csrf_body["data"]["csrf_token"]
+                self.assertEqual(r.headers.get("X-Frame-Options"), "DENY")
+                self.assertEqual(r.headers.get("X-Content-Type-Options"), "nosniff")
+                self.assertEqual(r.headers.get("Cross-Origin-Resource-Policy"), "same-origin")
+                self.assertIn("camera=()", r.headers.get("Permissions-Policy") or "")
+
+            def call(method: str, path: str, body: dict | None = None):
+                headers = {"Cookie": f"ai_earn_session={self.t1}; ai_earn_csrf={csrf_tok}"}
+                data = None
+                if method in {"POST", "PATCH"}:
+                    headers["Content-Type"] = "application/json"
+                    headers["Origin"] = base
+                    headers["X-CSRF-Token"] = csrf_tok
+                    data = json.dumps(body or {}).encode()
+                req = urllib.request.Request(f"{base}{path}", data=data, headers=headers, method=method)
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return json.loads(resp.read().decode())
+
+            rec = call("GET", "/api/v1/workspace/reconciliation")
+            self.assertTrue(rec["ok"])
+            self.assertIn("summary", rec["data"])
+
+            # Create payment -> reconcile CSV -> confirm verified via HTTP
+            p_res = call("POST", "/api/v1/workspace/payments", {"amount_paise": 50000, "provider": "manual", "provider_ref": "http-csv-1"})
+            pid = p_res["data"]["id"]
+            call("POST", f"/api/v1/workspace/payments/{pid}/actions/received", {"verified": 0})
+            call("POST", f"/api/v1/workspace/payments/{pid}/actions/settled", {"verified": 0})
+            csv_res = call("POST", "/api/v1/workspace/settlement/reconcile", {"csv_text": "provider_ref,amount_paise\nhttp-csv-1,50000\n"})
+            self.assertEqual(csv_res["data"]["matched"], 1)
+            conf_res = call("POST", f"/api/v1/workspace/settlement/{pid}/confirm", {"confirmed": True})
+            self.assertTrue(conf_res["data"]["verified"])
+
+            # Agent dispatch -> cancel -> retry via HTTP
+            ag = call("POST", "/api/v1/workspace/agents/run", {"agent_name": "marketplace_publishing", "payload": {"listing_id": "x1"}})
+            rid = ag["data"]["run"]["id"]
+            can = call("POST", f"/api/v1/workspace/agents/runs/{rid}/cancel", {})
+            self.assertEqual(can["data"]["run"]["status"], "failed")
+            ret = call("POST", f"/api/v1/workspace/agents/runs/{rid}/retry", {})
+            self.assertEqual(ret["data"]["run"]["status"], "approval_required")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2)
+
+        # 2. Disposable Backup + Encrypt + Decrypt + Restore drill on fresh private directory
+        drill_dir = Path(self._tmp.name) / "drill"
+        if os.name == "nt":
+            from ai_earn.windows_security import create_private_directory
+            create_private_directory(drill_dir)
+        else:
+            drill_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        state_bak = drill_dir / "state.bak.sqlite3"
+        auth_bak = drill_dir / "auth.bak.sqlite3"
+        enc_bak = drill_dir / "state.bak.sqlite3.enc"
+        restored_state = drill_dir / "restored-state.sqlite3"
+
+        priv_dir = Path(self._tmp.name) / "private"
+        b1 = create_backup(priv_dir / "state.sqlite3", state_bak, confirmed=True)
+        b2 = create_auth_backup(priv_dir / "auth.sqlite3", auth_bak, confirmed=True)
+        self.assertTrue(b1.verified and b2.verified)
+        self.assertEqual(verify_backup(state_bak)["status"], "ok")
+
+        key = os.urandom(32)
+        enc_bak = encrypt_backup(state_bak, key=key, confirmed=True)
+        decrypt_backup(enc_bak, restored_state, key=key, confirmed=True)
+        self.assertEqual(verify_backup(restored_state)["status"], "ok")
+
+        restored_storage = StateStorage(restored_state)
+        restored_auth = AuthService(AuthStorage(auth_bak, create=False))
+        rec_restored = ReportingReconciliation(restored_auth, restored_storage).detailed_reconciliation(self.t1)
+        self.assertEqual(rec_restored["payments"]["settled_verified_paise"], 50000)
 
 
 if __name__ == "__main__":
