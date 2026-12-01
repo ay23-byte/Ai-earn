@@ -26,18 +26,32 @@ from .financial_math import net_cash_paise
 from .opportunity_agent import OpportunityAgent
 from .opportunity_intel import OpportunityIntelService
 from .product_research import ProductResearchEngine
+from .reporting_reconciliation import ReportingReconciliation
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
 
 _AGENTS = {
-    "opportunity_scout": {"tier": "read", "description": "Ranks radar opportunities and flags suspicious/unverified items."},
-    "finance_auditor": {"tier": "read", "description": "Audits pipeline vs verified cash, expenses, fees, and conversion rates."},
-    "proposal_writer": {"tier": "draft", "description": "Prepares tailored cover-letter & project-plan drafts (never auto-sends)."},
-    "product_researcher": {"tier": "draft", "description": "Scores digital product ideas with transparent evidence & pricing."},
-    "marketing_strategist": {"tier": "draft", "description": "Creates editable SEO, launch checklist, FAQ, and promo drafts."},
-    "product_builder": {"tier": "consequential", "description": "Queues/executes product package builds or publishing prep (requires explicit approval)."},
+    # 10 defined Stage-4 autonomous agent roles
+    "opportunity_discovery": {"tier": "read", "role": "Opportunity Discovery Agent", "description": "Syncs configured public sources and ranks radar opportunities."},
+    "opportunity_verification": {"tier": "read", "role": "Opportunity Verification Agent", "description": "Verifies opportunity provenance, HTTPS links, and risk/suspicion signals."},
+    "market_research": {"tier": "draft", "role": "Market Research Agent", "description": "Evaluates buyer pain, demand evidence, competitors, and pricing power."},
+    "product_strategy": {"tier": "draft", "role": "Product Strategy Agent", "description": "Recommends product format, scope, pricing, and differentiation."},
+    "product_creation": {"tier": "consequential", "role": "Digital Product Creation Agent", "description": "Generates digital product deliverables (requires explicit server-side approval)."},
+    "product_qa": {"tier": "read", "role": "Product Quality Assurance Agent", "description": "Verifies package integrity, QA report pass status, and artifact checksums."},
+    "marketplace_publishing": {"tier": "consequential", "role": "Marketplace Publishing Agent", "description": "Publishes or updates marketplace listings (requires explicit server-side approval)."},
+    "sales_sync": {"tier": "consequential", "role": "Sales Synchronization Agent", "description": "Synchronizes marketplace orders, fees, and refunds (requires explicit approval)."},
+    "financial_reconciliation": {"tier": "read", "role": "Financial Reconciliation Agent", "description": "Cross-checks orders, fees, refunds, settlement evidence, and realized profit."},
+    "performance_analysis": {"tier": "read", "role": "Performance Analysis Agent", "description": "Audits conversion, ROI by source, and recommends concrete next actions."},
+    # Backward-compatible aliases from Phase I
+    "opportunity_scout": {"tier": "read", "role": "Opportunity Discovery Agent", "description": "Ranks radar opportunities and flags suspicious/unverified items."},
+    "finance_auditor": {"tier": "read", "role": "Performance Analysis Agent", "description": "Audits pipeline vs verified cash, expenses, fees, and conversion rates."},
+    "proposal_writer": {"tier": "draft", "role": "Opportunity Proposal Writer", "description": "Prepares tailored cover-letter & project-plan drafts (never auto-sends)."},
+    "product_researcher": {"tier": "draft", "role": "Market Research Agent", "description": "Scores digital product ideas with transparent evidence & pricing."},
+    "marketing_strategist": {"tier": "draft", "role": "Marketing Strategist", "description": "Creates editable SEO, launch checklist, FAQ, and promo drafts."},
+    "product_builder": {"tier": "consequential", "role": "Digital Product Creation Agent", "description": "Queues/executes product package builds or publishing prep (requires explicit approval)."},
 }
 _APPROVAL_TTL_SECONDS = 3600
+_MAX_RUN_RETRIES = 3
 
 
 class OrchestratorError(Exception):
@@ -60,6 +74,7 @@ class AgentOrchestrator:
         self._opp_agent = OpportunityAgent(auth, state)
         self._research = ProductResearchEngine(auth, state)
         self._approvals = ApprovalQueue(auth, state)
+        self._reconciliation = ReportingReconciliation(auth, state)
 
     @staticmethod
     def list_agents() -> list[dict[str, Any]]:
@@ -243,6 +258,15 @@ class AgentOrchestrator:
             with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
                 if conn.execute("PRAGMA user_version").fetchone()[0] < 31:
                     raise StateStorageError("State schema version 31 is required.")
+                # Duplicate active consequential run prevention
+                existing_pending = conn.execute(
+                    "SELECT id FROM agent_runs WHERE owner_id=? AND agent_name=? AND input_json=? AND status='approval_required' LIMIT 1",
+                    (owner, agent_name, input_json),
+                ).fetchone()
+                if existing_pending is not None:
+                    return self._row_to_dict(
+                        conn.execute("SELECT * FROM agent_runs WHERE id=? AND owner_id=?", (existing_pending["id"], owner)).fetchone()
+                    )
                 meta = {
                     "approval_token": approval_token,
                     "expires_at": now + _APPROVAL_TTL_SECONDS,
@@ -252,6 +276,10 @@ class AgentOrchestrator:
                     "INSERT INTO agent_runs(id, owner_id, agent_name, permission_scope, status, input_json, output_json, approval_id, error_detail, started_at, finished_at) "
                     "VALUES(?,?,?,?, 'approval_required', ?, ?, ?, '', ?, ?)",
                     (run_id, owner, agent_name, tier, input_json, json.dumps(meta, ensure_ascii=True), approval_token, now, now),
+                )
+                conn.execute(
+                    "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                    (now, owner, f"agent_approval_requested:{agent_name}", "agent_run", run_id),
                 )
             return self.get_run(token, run_id)
 
@@ -308,7 +336,49 @@ class AgentOrchestrator:
                 "UPDATE agent_runs SET status='completed', output_json=?, finished_at=? WHERE id=? AND owner_id=?",
                 (json.dumps(output, ensure_ascii=True), now, run_id, owner),
             )
+            conn.execute(
+                "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                (now, owner, f"agent_run_approved:{row['agent_name']}", "agent_run", run_id),
+            )
         return self.get_run(token, run_id)
+
+    def cancel_run(self, token: str, run_id: str) -> dict[str, Any]:
+        """Cancel an awaiting-approval agent run cleanly with audit logging."""
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            row = conn.execute("SELECT * FROM agent_runs WHERE id=? AND owner_id=?", (run_id, owner)).fetchone()
+            if row is None:
+                raise AccessDenied("Access denied.")
+            if row["status"] != "approval_required":
+                raise OrchestratorError("Only approval_required runs can be cancelled.")
+            conn.execute(
+                "UPDATE agent_runs SET status='failed', error_detail='Cancelled by operator', finished_at=? WHERE id=? AND owner_id=?",
+                (now, run_id, owner),
+            )
+            conn.execute(
+                "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                (now, owner, f"agent_run_cancelled:{row['agent_name']}", "agent_run", run_id),
+            )
+        return self.get_run(token, run_id)
+
+    def retry_run(self, token: str, run_id: str, *, max_retries: int = _MAX_RUN_RETRIES) -> dict[str, Any]:
+        """Retry a failed or blocked_emergency run up to a strict bounded retry limit."""
+        if type(max_retries) is not int or not 1 <= max_retries <= 5:
+            raise OrchestratorError("max_retries must be 1..5.")
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            row = conn.execute("SELECT * FROM agent_runs WHERE id=? AND owner_id=?", (run_id, owner)).fetchone()
+            if row is None:
+                raise AccessDenied("Access denied.")
+            if row["status"] not in {"failed", "blocked_emergency"}:
+                raise OrchestratorError("Only failed or blocked_emergency runs can be retried.")
+            agent_name = str(row["agent_name"])
+            payload = json.loads(row["input_json"])
+        retry_count = int(payload.get("_retry_count", 0))
+        if retry_count >= max_retries:
+            raise OrchestratorError(f"Retry limit ({max_retries}) reached for this run.")
+        new_payload = dict(payload)
+        new_payload["_retry_count"] = retry_count + 1
+        new_payload["_retried_from"] = run_id
+        return self.dispatch_agent(token, agent_name=agent_name, payload=new_payload)
 
     def get_run(self, token: str, run_id: str) -> dict[str, Any]:
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
@@ -328,27 +398,96 @@ class AgentOrchestrator:
             return [self._row_to_dict(r) for r in rows]
 
     def _execute_safe_agent(self, token: str, agent_name: str, payload: dict[str, Any]) -> dict[str, Any]:
-        if agent_name == "opportunity_scout":
+        if agent_name in {"opportunity_scout", "opportunity_discovery"}:
             radar = self._intel.rank_radar(token, limit=int(payload.get("limit", 10)))
-            return {"ranked_count": len(radar), "top_items": [{"id": x["id"], "title": x["title"], "score": x["radar"]["overall_score"]} for x in radar[:5]]}
-        if agent_name == "finance_auditor":
-            return self.get_earnings_intelligence(token)
+            return {
+                "agent_role": "opportunity_discovery",
+                "ranked_count": len(radar),
+                "top_items": [
+                    {
+                        "id": x["id"],
+                        "title": x["title"],
+                        "score": x["radar"]["overall_score"],
+                        "verification": "source_verified" if x.get("connector_id") else "unverified",
+                    }
+                    for x in radar[:5]
+                ],
+            }
+        if agent_name == "opportunity_verification":
+            opp_id = str(payload.get("opportunity_id") or "").strip()
+            if not opp_id:
+                raise OrchestratorError("opportunity_verification requires opportunity_id.")
+            analysis = self._opp_agent.analyze(token, opp_id)
+            return {
+                "agent_role": "opportunity_verification",
+                "opportunity_id": opp_id,
+                "verified_source": analysis.get("risk_level") != "high" and not analysis.get("suspicious_flags"),
+                "match_score": analysis.get("match_score"),
+                "risk_level": analysis.get("risk_level"),
+                "suspicious_flags": analysis.get("suspicious_flags", []),
+                "recommendation": analysis.get("recommendation"),
+            }
+        if agent_name in {"finance_auditor", "performance_analysis"}:
+            intel = self.get_earnings_intelligence(token)
+            pvv = intel["pipeline_vs_verified"]
+            next_actions: list[str] = []
+            if pvv["settled_unverified_paise"] > 0:
+                next_actions.append("Reconcile bank statement CSV and confirm unverified settled payments.")
+            if intel["digital_product_metrics"]["published_listings_count"] == 0:
+                next_actions.append("Approve and publish at least one QA-verified digital product listing.")
+            if intel["conversion_metrics"]["proposals_total"] == 0:
+                next_actions.append("Prepare proposal drafts for top radar opportunities.")
+            if not next_actions:
+                next_actions.append("Monitor marketplace sales sync and expand top-performing channels.")
+            return {**intel, "recommended_next_actions": next_actions}
+        if agent_name == "financial_reconciliation":
+            return self._reconciliation.detailed_reconciliation(token)
         if agent_name == "proposal_writer":
             opp_id = str(payload.get("opportunity_id") or "")
             if not opp_id:
                 raise OrchestratorError("proposal_writer requires opportunity_id.")
             return self._opp_agent.prepare_application_draft(token, opp_id, operation_key=f"orch_{secrets.token_hex(8)}")
-        if agent_name == "product_researcher":
+        if agent_name in {"product_researcher", "market_research"}:
             prob = str(payload.get("customer_problem") or payload.get("problem") or "").strip()
             buyer = str(payload.get("target_buyer") or payload.get("target_customer") or "").strip()
             if not prob or not buyer:
-                raise OrchestratorError("product_researcher requires customer_problem and target_buyer.")
+                raise OrchestratorError(f"{agent_name} requires customer_problem and target_buyer.")
             return self._research.create_report(
                 token,
                 customer_problem=prob,
                 target_buyer=buyer,
                 evidence_urls=payload.get("evidence_urls"),
             )
+        if agent_name == "product_strategy":
+            prob = str(payload.get("customer_problem") or "").strip()
+            buyer = str(payload.get("target_buyer") or "Independent builders").strip()
+            if not prob:
+                raise OrchestratorError("product_strategy requires customer_problem.")
+            return {
+                "agent_role": "product_strategy",
+                "recommended_format": "spreadsheet_xlsx" if any(k in prob.lower() for k in ("finance", "budget", "cash", "tax", "sheet")) else "python_tool",
+                "target_buyer": buyer,
+                "suggested_price_paise": int(payload.get("suggested_price_paise") or 49900),
+                "qa_requirements": ["Reproducible build manifest", "Zero placeholder leaks", "Sample data labeled [SAMPLE]"],
+            }
+        if agent_name == "product_qa":
+            job_id = str(payload.get("job_id") or "").strip()
+            if not job_id:
+                raise OrchestratorError("product_qa requires job_id.")
+            with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+                row = conn.execute("SELECT id, status, stage, qa_report_json, package_path FROM product_jobs WHERE id=? AND owner_id=?", (job_id, owner)).fetchone()
+                if row is None:
+                    raise AccessDenied("Access denied.")
+                qa = json.loads(row["qa_report_json"]) if row["qa_report_json"] else {}
+                return {
+                    "agent_role": "product_qa",
+                    "job_id": job_id,
+                    "status": row["status"],
+                    "stage": row["stage"],
+                    "qa_passed": bool(qa.get("passed")),
+                    "qa_report": qa,
+                    "package_present": bool(row["package_path"]),
+                }
         if agent_name == "marketing_strategist":
             return {"note": "Use /api/v1/workspace/marketing/pack for product_id.", "payload": payload}
         return {"note": "Completed"}
@@ -482,10 +621,19 @@ class AgentScheduler:
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
+        self._paused = False
         self._cycles_completed = 0
         self._last_run_at: float | None = None
         self._last_error: str = ""
         self._last_summary: dict[str, Any] | None = None
+
+    def pause(self) -> None:
+        with self._lock:
+            self._paused = True
+
+    def resume(self) -> None:
+        with self._lock:
+            self._paused = False
 
     def start(self) -> None:
         with self._lock:
@@ -497,17 +645,20 @@ class AgentScheduler:
 
     def _loop(self) -> None:
         while not self._stop_event.is_set():
-            try:
-                summary = self._orch.run_scheduled_cycle(self._token)
-                with self._lock:
-                    self._cycles_completed += 1
-                    self._last_run_at = time.time()
-                    self._last_error = ""
-                    self._last_summary = summary
-            except Exception as exc:
-                with self._lock:
-                    self._last_run_at = time.time()
-                    self._last_error = str(exc)[:300]
+            with self._lock:
+                paused = self._paused
+            if not paused:
+                try:
+                    summary = self._orch.run_scheduled_cycle(self._token)
+                    with self._lock:
+                        self._cycles_completed += 1
+                        self._last_run_at = time.time()
+                        self._last_error = ""
+                        self._last_summary = summary
+                except Exception as exc:
+                    with self._lock:
+                        self._last_run_at = time.time()
+                        self._last_error = str(exc)[:300]
             if self._stop_event.wait(self._interval):
                 break
 
@@ -523,6 +674,7 @@ class AgentScheduler:
             running = self._thread is not None and self._thread.is_alive() and not self._stop_event.is_set()
             return {
                 "running": running,
+                "paused": self._paused,
                 "interval_seconds": self._interval,
                 "cycles_completed": self._cycles_completed,
                 "last_run_at": self._last_run_at,

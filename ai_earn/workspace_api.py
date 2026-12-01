@@ -731,6 +731,10 @@ class WorkspaceAPI:
                 if len(parts) == 7 and parts[4] == "runs" and parts[6] == "approve" and method == "POST":
                     values = self._only(payload, {"approval_token"})
                     return 200, self._ok({"run": orch.approve_run(token, parts[5], approval_token=str(values.get("approval_token") or ""))})
+                if len(parts) == 7 and parts[4] == "runs" and parts[6] == "cancel" and method == "POST":
+                    return 200, self._ok({"run": orch.cancel_run(token, parts[5])})
+                if len(parts) == 7 and parts[4] == "runs" and parts[6] == "retry" and method == "POST":
+                    return 200, self._ok({"run": orch.retry_run(token, parts[5])})
                 return 404, self._error("not_found", "Agents route not found.")
 
             if method == "GET":

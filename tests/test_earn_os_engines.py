@@ -1043,6 +1043,59 @@ class EarnOSEnginesTests(unittest.TestCase):
         self.assertEqual(rep_after["summary"]["realized_profit_paise"], 200000 - 14300 - 5000)
         self.assertGreaterEqual(len(rep_after["audit_history"]), 1)
 
+    def test_stage4_ten_agent_roles_dedup_cancel_bounded_retry_and_pause(self) -> None:
+        tok = self.t1
+        orch = AgentOrchestrator(self.auth, self.state)
+        roles = {a["agent_name"] for a in orch.list_agents()}
+        for required_role in (
+            "opportunity_discovery",
+            "opportunity_verification",
+            "market_research",
+            "product_strategy",
+            "product_creation",
+            "product_qa",
+            "marketplace_publishing",
+            "sales_sync",
+            "financial_reconciliation",
+            "performance_analysis",
+        ):
+            self.assertIn(required_role, roles)
+
+        # Duplicate consequential approval request returns existing pending run instead of duplicating
+        r1 = orch.dispatch_agent(tok, agent_name="marketplace_publishing", payload={"listing_id": "lst_1"})
+        r2 = orch.dispatch_agent(tok, agent_name="marketplace_publishing", payload={"listing_id": "lst_1"})
+        self.assertEqual(r1["id"], r2["id"])
+        self.assertEqual(r1["status"], "approval_required")
+
+        # Cancel run cleanly
+        cancelled = orch.cancel_run(tok, r1["id"])
+        self.assertEqual(cancelled["status"], "failed")
+        self.assertEqual(cancelled["error_detail"], "Cancelled by operator")
+
+        # Bounded retry enforcement (max_retries=2)
+        retry1 = orch.retry_run(tok, r1["id"], max_retries=2)
+        self.assertEqual(retry1["status"], "approval_required")
+        orch.cancel_run(tok, retry1["id"])
+        retry2 = orch.retry_run(tok, retry1["id"], max_retries=2)
+        orch.cancel_run(tok, retry2["id"])
+        with self.assertRaises(OrchestratorError):
+            orch.retry_run(tok, retry2["id"], max_retries=2)
+
+        # Financial reconciliation & performance analysis safe roles
+        fin_rec = orch.dispatch_agent(tok, agent_name="financial_reconciliation")
+        self.assertEqual(fin_rec["status"], "completed")
+        self.assertIn("summary", fin_rec["output"])
+        perf = orch.dispatch_agent(tok, agent_name="performance_analysis")
+        self.assertEqual(perf["status"], "completed")
+        self.assertTrue(len(perf["output"]["recommended_next_actions"]) >= 1)
+
+        # Scheduler pause/resume
+        sched = AgentScheduler(orch, tok, interval_seconds=0.05)
+        sched.pause()
+        self.assertTrue(sched.status()["paused"])
+        sched.resume()
+        self.assertFalse(sched.status()["paused"])
+
 
 if __name__ == "__main__":
     unittest.main()
