@@ -20,6 +20,7 @@ import os
 import re
 import secrets
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -35,6 +36,8 @@ from .state_storage import StateStorage, StateStorageError
 
 _HTTP_TIMEOUT_SECONDS = 12
 _MAX_API_RESPONSE_BYTES = 262_144
+_MAX_HTTP_ATTEMPTS = 3
+_MAX_RETRY_AFTER_SECONDS = 5.0
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -57,8 +60,82 @@ def _default_marketplace_opener(request: urllib.request.Request, *, timeout: int
     ).open(request, timeout=timeout)
 
 
+def _resp_headers_dict(resp: Any) -> dict[str, str]:
+    hdrs = getattr(resp, "headers", None)
+    if hdrs is None:
+        return {}
+    try:
+        return {str(k).lower(): str(v) for k, v in hdrs.items()}
+    except Exception:
+        return {}
+
+
+def _http_request_json(
+    url: str,
+    *,
+    method: str,
+    headers: dict[str, str],
+    opener: Callable[..., Any],
+    data: bytes | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Bounded HTTP JSON request with 429/5xx exponential backoff."""
+    last_exc: Exception | None = None
+    for attempt in range(_MAX_HTTP_ATTEMPTS):
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            resp = opener(req, timeout=_HTTP_TIMEOUT_SECONDS)
+            try:
+                status = resp.getcode()
+                resp_hdrs = _resp_headers_dict(resp)
+                raw = resp.read(_MAX_API_RESPONSE_BYTES + 1)
+            finally:
+                resp.close()
+        except urllib.error.HTTPError as exc:
+            status = int(getattr(exc, "code", 0) or 0)
+            resp_hdrs = _resp_headers_dict(exc)
+            last_exc = MarketplaceEngineError(f"Marketplace API returned HTTP {status}.")
+            if status in {401, 403}:
+                raise MarketplaceEngineError(f"Marketplace authentication/scope rejected (HTTP {status}).") from exc
+            if status in {429, 502, 503, 504} and attempt + 1 < _MAX_HTTP_ATTEMPTS:
+                delay = min(_MAX_RETRY_AFTER_SECONDS, 0.5 * (2**attempt))
+                ra = resp_hdrs.get("retry-after", "")
+                if ra.isdigit():
+                    delay = min(_MAX_RETRY_AFTER_SECONDS, max(0.05, float(ra)))
+                sleep_fn(delay)
+                continue
+            raise last_exc from exc
+        except Exception as exc:
+            last_exc = exc
+            if attempt + 1 < _MAX_HTTP_ATTEMPTS:
+                sleep_fn(0.25 * (2**attempt))
+                continue
+            raise MarketplaceEngineError(f"Marketplace API request failed: {exc}") from exc
+
+        if type(status) is int and status in {401, 403}:
+            raise MarketplaceEngineError(f"Marketplace authentication/scope rejected (HTTP {status}).")
+        if type(status) is int and status in {429, 502, 503, 504} and attempt + 1 < _MAX_HTTP_ATTEMPTS:
+            delay = min(_MAX_RETRY_AFTER_SECONDS, 0.5 * (2**attempt))
+            ra = resp_hdrs.get("retry-after", "")
+            if ra.isdigit():
+                delay = min(_MAX_RETRY_AFTER_SECONDS, max(0.05, float(ra)))
+            sleep_fn(delay)
+            continue
+        if type(status) is int and not 200 <= status < 300:
+            raise MarketplaceEngineError(f"Marketplace API returned HTTP {status}.")
+        if not isinstance(raw, bytes) or len(raw) > _MAX_API_RESPONSE_BYTES:
+            raise MarketplaceEngineError("Marketplace response exceeded 256 KB safety limit.")
+        parsed = json.loads(raw.decode("utf-8")) if raw else {}
+        if not isinstance(parsed, dict):
+            raise MarketplaceEngineError("Invalid JSON object from marketplace API.")
+        return parsed, resp_hdrs
+    raise MarketplaceEngineError(f"Marketplace API exhausted retries: {last_exc}")
+
+
 class ShopifyAdminPublisher:
-    """Official Shopify Admin REST API product draft/publish adapter."""
+    """Official Shopify Admin REST API product create/update/read-back verification adapter."""
+
+    API_VERSION = "2024-10"
 
     def __init__(
         self,
@@ -66,6 +143,7 @@ class ShopifyAdminPublisher:
         shop: str,
         access_token: str,
         opener: Callable[..., Any] | None = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
         clean_shop = shop.strip().lower().removesuffix(".myshopify.com")
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", clean_shop):
@@ -76,59 +154,82 @@ class ShopifyAdminPublisher:
         self._shop = clean_shop
         self._token = clean_token
         self._opener: Callable[..., Any] = opener if opener is not None else _default_marketplace_opener
+        self._sleep = sleep_fn
 
-    def __call__(self, listing: dict[str, Any]) -> dict[str, Any]:
-        url = f"https://{self._shop}.myshopify.com/admin/api/2024-10/products.json"
-        price_str = f"{(int(listing.get('price_paise') or 0) / 100):.2f}"
-        requested_status = "active" if bool(listing.get("publish_active")) else "draft"
-        body_payload = {
-            "product": {
-                "title": str(listing.get("title") or "")[:200],
-                "body_html": str(listing.get("description") or "")[:5000],
-                "tags": ", ".join(listing.get("tags") or []),
-                "status": requested_status,
-                "variants": [{"price": price_str}],
-            }
+    def _headers(self) -> dict[str, str]:
+        return {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "X-Shopify-Access-Token": self._token,
         }
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(body_payload, ensure_ascii=True).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-                "X-Shopify-Access-Token": self._token,
-            },
-            method="POST",
-        )
-        resp = self._opener(req, timeout=_HTTP_TIMEOUT_SECONDS)
-        try:
-            status = resp.getcode()
-            if type(status) is int and not 200 <= status < 300:
-                raise MarketplaceEngineError(f"Shopify API returned HTTP {status}.")
-            raw = resp.read(_MAX_API_RESPONSE_BYTES + 1)
-        finally:
-            resp.close()
-        if not isinstance(raw, bytes) or len(raw) > _MAX_API_RESPONSE_BYTES:
-            raise MarketplaceEngineError("Shopify response exceeded 256 KB safety limit.")
-        data = json.loads(raw.decode("utf-8"))
+
+    def validate_credentials(self) -> dict[str, Any]:
+        url = f"https://{self._shop}.myshopify.com/admin/api/{self.API_VERSION}/shop.json"
+        data, _ = _http_request_json(url, method="GET", headers=self._headers(), opener=self._opener, sleep_fn=self._sleep)
+        shop = data.get("shop") if isinstance(data, dict) else None
+        if not isinstance(shop, dict) or not shop.get("id"):
+            raise MarketplaceEngineError("Shopify shop verification failed.")
+        return {"ok": True, "provider": "shopify", "shop_id": str(shop["id"]), "domain": str(shop.get("domain") or "")}
+
+    def fetch_listing(self, external_id: str) -> dict[str, Any]:
+        pid = str(external_id or "").strip()
+        if not pid:
+            raise MarketplaceEngineError("external_id is required.")
+        url = f"https://{self._shop}.myshopify.com/admin/api/{self.API_VERSION}/products/{urllib.parse.quote(pid)}.json"
+        data, _ = _http_request_json(url, method="GET", headers=self._headers(), opener=self._opener, sleep_fn=self._sleep)
         prod = data.get("product") if isinstance(data, dict) else None
         if not isinstance(prod, dict) or not prod.get("id"):
-            raise MarketplaceEngineError("Shopify response missing created product id.")
-        pid = str(prod["id"])
-        handle = str(prod.get("handle") or pid).strip("/")
-        remote_status = str(prod.get("status") or requested_status).strip().lower()
-        ext_url = f"https://{self._shop}.myshopify.com/admin/products/{urllib.parse.quote(pid)}"
+            raise MarketplaceEngineError("Shopify read-back response missing product.")
+        resolved_id = str(prod["id"])
+        handle = str(prod.get("handle") or resolved_id).strip("/")
+        remote_status = str(prod.get("status") or "draft").strip().lower()
+        ext_url = f"https://{self._shop}.myshopify.com/admin/products/{urllib.parse.quote(resolved_id)}"
         if handle and remote_status == "active":
             ext_url = f"https://{self._shop}.myshopify.com/products/{urllib.parse.quote(handle)}"
         return {
-            "external_id": pid,
+            "external_id": resolved_id,
             "external_url": ext_url,
             "remote_status": remote_status,
+            "readback_verified": True,
         }
+
+    def __call__(self, listing: dict[str, Any]) -> dict[str, Any]:
+        existing_ext_id = str(listing.get("external_listing_id") or "").strip()
+        price_str = f"{(int(listing.get('price_paise') or 0) / 100):.2f}"
+        requested_status = "active" if bool(listing.get("publish_active")) else "draft"
+        product_body: dict[str, Any] = {
+            "title": str(listing.get("title") or "")[:200],
+            "body_html": str(listing.get("description") or "")[:5000],
+            "tags": ", ".join(listing.get("tags") or []),
+            "status": requested_status,
+            "variants": [{"price": price_str}],
+        }
+        if existing_ext_id:
+            url = f"https://{self._shop}.myshopify.com/admin/api/{self.API_VERSION}/products/{urllib.parse.quote(existing_ext_id)}.json"
+            method = "PUT"
+            product_body["id"] = existing_ext_id
+        else:
+            url = f"https://{self._shop}.myshopify.com/admin/api/{self.API_VERSION}/products.json"
+            method = "POST"
+        data, _ = _http_request_json(
+            url,
+            method=method,
+            headers=self._headers(),
+            opener=self._opener,
+            data=json.dumps({"product": product_body}, ensure_ascii=True).encode("utf-8"),
+            sleep_fn=self._sleep,
+        )
+        prod = data.get("product") if isinstance(data, dict) else None
+        if not isinstance(prod, dict) or not prod.get("id"):
+            raise MarketplaceEngineError("Shopify response missing created/updated product id.")
+        pid = str(prod["id"])
+        # Mandatory subsequent provider read-back verification before declaring active
+        verified = self.fetch_listing(pid)
+        return verified
 
 
 class EtsyOpenAPIPublisher:
-    """Official Etsy Open API v3 draft listing, digital-file upload & activation adapter."""
+    """Official Etsy Open API v3 draft/update listing, digital-file upload, activation & read-back verification."""
 
     def __init__(
         self,
@@ -136,7 +237,10 @@ class EtsyOpenAPIPublisher:
         shop_id: str,
         api_key: str,
         oauth_token: str,
+        refresh_token: str = "",
+        client_id: str = "",
         opener: Callable[..., Any] | None = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
         clean_shop_id = shop_id.strip()
         if not re.fullmatch(r"[0-9]{1,20}", clean_shop_id):
@@ -146,32 +250,77 @@ class EtsyOpenAPIPublisher:
         self._shop_id = clean_shop_id
         self._api_key = api_key.strip()
         self._oauth_token = oauth_token.strip()
+        self._refresh_token = refresh_token.strip()
+        self._client_id = client_id.strip()
         self._opener: Callable[..., Any] = opener if opener is not None else _default_marketplace_opener
+        self._sleep = sleep_fn
 
-    def _request_json(self, url: str, *, method: str, payload: dict[str, Any]) -> dict[str, Any]:
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload, ensure_ascii=True).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-                "x-api-key": self._api_key,
-                "Authorization": f"Bearer {self._oauth_token}",
-            },
-            method=method,
+    def _headers(self, *, content_type: str = "application/json") -> dict[str, str]:
+        return {
+            "Content-Type": content_type,
+            "Accept": "application/json",
+            "x-api-key": self._api_key,
+            "Authorization": f"Bearer {self._oauth_token}",
+        }
+
+    def refresh_access_token(self) -> str:
+        if not self._refresh_token or not self._client_id:
+            raise MarketplaceEngineError("Etsy refresh_token and client_id are required to refresh OAuth token.")
+        form_bytes = urllib.parse.urlencode({
+            "grant_type": "refresh_token",
+            "client_id": self._client_id,
+            "refresh_token": self._refresh_token,
+        }).encode("utf-8")
+        data, _ = _http_request_json(
+            "https://api.etsy.com/v3/public/oauth/token",
+            method="POST",
+            headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
+            opener=self._opener,
+            data=form_bytes,
+            sleep_fn=self._sleep,
         )
-        resp = self._opener(req, timeout=_HTTP_TIMEOUT_SECONDS)
+        new_tok = str(data.get("access_token") or "").strip()
+        if not new_tok:
+            raise MarketplaceEngineError("Etsy token refresh response missing access_token.")
+        self._oauth_token = new_tok
+        if data.get("refresh_token"):
+            self._refresh_token = str(data["refresh_token"]).strip()
+        return new_tok
+
+    def _request_json(self, url: str, *, method: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        body = None if payload is None else json.dumps(payload, ensure_ascii=True).encode("utf-8")
         try:
-            status = resp.getcode()
-            if type(status) is int and not 200 <= status < 300:
-                raise MarketplaceEngineError(f"Etsy API returned HTTP {status}.")
-            raw = resp.read(_MAX_API_RESPONSE_BYTES + 1)
-        finally:
-            resp.close()
-        if not isinstance(raw, bytes) or len(raw) > _MAX_API_RESPONSE_BYTES:
-            raise MarketplaceEngineError("Etsy response exceeded 256 KB safety limit.")
-        data = json.loads(raw.decode("utf-8"))
-        return data if isinstance(data, dict) else {}
+            data, _ = _http_request_json(url, method=method, headers=self._headers(), opener=self._opener, data=body, sleep_fn=self._sleep)
+            return data
+        except MarketplaceEngineError as exc:
+            if "HTTP 401" in str(exc) and self._refresh_token and self._client_id:
+                self.refresh_access_token()
+                data, _ = _http_request_json(url, method=method, headers=self._headers(), opener=self._opener, data=body, sleep_fn=self._sleep)
+                return data
+            raise
+
+    def validate_credentials(self) -> dict[str, Any]:
+        data = self._request_json(f"https://openapi.etsy.com/v3/application/shops/{self._shop_id}", method="GET")
+        return {"ok": True, "provider": "etsy", "shop_id": str(data.get("shop_id") or self._shop_id)}
+
+    def fetch_listing(self, external_id: str) -> dict[str, Any]:
+        lid = str(external_id or "").strip()
+        if not lid:
+            raise MarketplaceEngineError("external_id is required.")
+        data = self._request_json(
+            f"https://openapi.etsy.com/v3/application/listings/{urllib.parse.quote(lid)}",
+            method="GET",
+        )
+        remote_state = str(data.get("state") or "draft").strip().lower()
+        ext_url = str(data.get("url") or f"https://www.etsy.com/listing/{urllib.parse.quote(lid)}").strip()
+        if not ext_url.startswith("https://"):
+            ext_url = f"https://www.etsy.com/listing/{urllib.parse.quote(lid)}"
+        return {
+            "external_id": lid,
+            "external_url": ext_url,
+            "remote_status": remote_state,
+            "readback_verified": True,
+        }
 
     def _upload_digital_file(self, listing_id: str, filename: str, file_bytes: bytes) -> bool:
         boundary = f"----EarnOSEtsy{secrets.token_hex(12)}"
@@ -186,12 +335,7 @@ class EtsyOpenAPIPublisher:
         req = urllib.request.Request(
             f"https://openapi.etsy.com/v3/application/shops/{self._shop_id}/listings/{urllib.parse.quote(listing_id)}/files",
             data=body,
-            headers={
-                "Content-Type": f"multipart/form-data; boundary={boundary}",
-                "Accept": "application/json",
-                "x-api-key": self._api_key,
-                "Authorization": f"Bearer {self._oauth_token}",
-            },
+            headers=self._headers(content_type=f"multipart/form-data; boundary={boundary}"),
             method="POST",
         )
         resp = self._opener(req, timeout=_HTTP_TIMEOUT_SECONDS)
@@ -205,7 +349,7 @@ class EtsyOpenAPIPublisher:
         return True
 
     def __call__(self, listing: dict[str, Any]) -> dict[str, Any]:
-        url = f"https://openapi.etsy.com/v3/application/shops/{self._shop_id}/listings"
+        existing_ext_id = str(listing.get("external_listing_id") or "").strip()
         payload = {
             "quantity": 999,
             "title": str(listing.get("title") or "")[:140],
@@ -217,8 +361,17 @@ class EtsyOpenAPIPublisher:
             "type": "download",
             "tags": [str(t)[:20] for t in (listing.get("tags") or [])[:13]],
         }
-        data = self._request_json(url, method="POST", payload=payload)
-        lid = str(data.get("listing_id") or "").strip()
+        if existing_ext_id:
+            data = self._request_json(
+                f"https://openapi.etsy.com/v3/application/shops/{self._shop_id}/listings/{urllib.parse.quote(existing_ext_id)}",
+                method="PATCH",
+                payload=payload,
+            )
+            lid = str(data.get("listing_id") or existing_ext_id).strip()
+        else:
+            url = f"https://openapi.etsy.com/v3/application/shops/{self._shop_id}/listings"
+            data = self._request_json(url, method="POST", payload=payload)
+            lid = str(data.get("listing_id") or "").strip()
         if not lid:
             raise MarketplaceEngineError("Etsy response missing listing_id.")
 
@@ -228,41 +381,21 @@ class EtsyOpenAPIPublisher:
         if isinstance(pkg_bytes, (bytes, bytearray)) and len(pkg_bytes) > 0:
             file_uploaded = self._upload_digital_file(lid, pkg_name, bytes(pkg_bytes))
 
-        remote_state = str(data.get("state") or "draft").strip().lower()
         if bool(listing.get("publish_active")) and file_uploaded:
-            upd = self._request_json(
+            self._request_json(
                 f"https://openapi.etsy.com/v3/application/shops/{self._shop_id}/listings/{urllib.parse.quote(lid)}",
                 method="PATCH",
                 payload={"state": "active"},
             )
-            remote_state = str(upd.get("state") or "active").strip().lower()
 
-        ext_url = str(data.get("url") or f"https://www.etsy.com/listing/{urllib.parse.quote(lid)}").strip()
-        if not ext_url.startswith("https://"):
-            ext_url = f"https://www.etsy.com/listing/{urllib.parse.quote(lid)}"
-        return {
-            "external_id": lid,
-            "external_url": ext_url,
-            "remote_status": remote_state,
-            "file_uploaded": file_uploaded,
-        }
+        # Mandatory subsequent provider read-back verification
+        verified = self.fetch_listing(lid)
+        verified["file_uploaded"] = file_uploaded
+        return verified
 
 
 def _http_get_json(url: str, headers: dict[str, str], opener: Callable[..., Any]) -> dict[str, Any]:
-    req = urllib.request.Request(url, headers=headers, method="GET")
-    resp = opener(req, timeout=_HTTP_TIMEOUT_SECONDS)
-    try:
-        status = resp.getcode()
-        if type(status) is int and not 200 <= status < 300:
-            raise MarketplaceEngineError(f"Marketplace sales API returned HTTP {status}.")
-        raw = resp.read(_MAX_API_RESPONSE_BYTES + 1)
-    finally:
-        resp.close()
-    if not isinstance(raw, bytes) or len(raw) > _MAX_API_RESPONSE_BYTES:
-        raise MarketplaceEngineError("Marketplace sales API exceeded 256 KB safety limit.")
-    data = json.loads(raw.decode("utf-8"))
-    if not isinstance(data, dict):
-        raise MarketplaceEngineError("Invalid JSON object from marketplace sales API.")
+    data, _ = _http_request_json(url, method="GET", headers=headers, opener=opener)
     return data
 
 
@@ -274,9 +407,18 @@ def _to_paise_from_major(value: Any) -> int:
 
 
 class ShopifyOrdersFetcher:
-    """Fetch normalized orders from Shopify Admin REST API."""
+    """Fetch paginated, normalized orders from Shopify Admin REST API."""
 
-    def __init__(self, *, shop: str, access_token: str, opener: Callable[..., Any] | None = None) -> None:
+    API_VERSION = "2024-10"
+
+    def __init__(
+        self,
+        *,
+        shop: str,
+        access_token: str,
+        opener: Callable[..., Any] | None = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
+    ) -> None:
         clean_shop = shop.strip().lower().removesuffix(".myshopify.com")
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", clean_shop):
             raise MarketplaceEngineError("Invalid Shopify shop slug.")
@@ -285,41 +427,96 @@ class ShopifyOrdersFetcher:
         self._shop = clean_shop
         self._token = access_token.strip()
         self._opener: Callable[..., Any] = opener if opener is not None else _default_marketplace_opener
+        self._sleep = sleep_fn
+
+    def validate_credentials(self) -> dict[str, Any]:
+        url = f"https://{self._shop}.myshopify.com/admin/api/{self.API_VERSION}/shop.json"
+        data, _ = _http_request_json(
+            url,
+            method="GET",
+            headers={"Accept": "application/json", "X-Shopify-Access-Token": self._token},
+            opener=self._opener,
+            sleep_fn=self._sleep,
+        )
+        return {"ok": True, "provider": "shopify", "shop": str((data.get("shop") or {}).get("domain") or self._shop)}
+
+    @staticmethod
+    def _next_link(headers: dict[str, str]) -> str | None:
+        link = headers.get("link") or ""
+        m = re.search(r'<([^>]+)>;\s*rel="next"', link)
+        return m.group(1) if m else None
 
     def __call__(self, limit: int = 50) -> list[dict[str, Any]]:
-        url = f"https://{self._shop}.myshopify.com/admin/api/2024-10/orders.json?status=any&limit={min(50, max(1, limit))}"
-        data = _http_get_json(url, {"Accept": "application/json", "X-Shopify-Access-Token": self._token}, self._opener)
-        orders = data.get("orders") or []
+        next_url: str | None = f"https://{self._shop}.myshopify.com/admin/api/{self.API_VERSION}/orders.json?status=any&limit={min(50, max(1, limit))}"
         out: list[dict[str, Any]] = []
-        for o in orders[:limit]:
-            if not isinstance(o, dict) or not o.get("id"):
-                continue
-            oid = str(o["id"])
-            gross = _to_paise_from_major(o.get("total_price"))
-            refunds = sum(_to_paise_from_major(t.get("amount")) for r in (o.get("refunds") or []) if isinstance(r, dict) for t in (r.get("transactions") or []) if isinstance(t, dict))
-            line_items = o.get("line_items") or []
-            ext_prod = str(line_items[0].get("product_id") or "") if line_items and isinstance(line_items[0], dict) else ""
-            qty = max(1, sum(int(li.get("quantity") or 1) for li in line_items if isinstance(li, dict))) if line_items else 1
-            fin_status = str(o.get("financial_status") or "pending").lower()
-            out.append({
-                "external_order_id": oid,
-                "external_listing_id": ext_prod,
-                "quantity": qty,
-                "gross_paise": gross,
-                "fee_paise": 0,
-                "refund_paise": min(gross, refunds),
-                "currency": str(o.get("currency") or "INR").upper(),
-                "sale_at": _parse_timestamp(o.get("created_at")) or int(time.time()),
-                "evidence_url": f"https://{self._shop}.myshopify.com/admin/orders/{urllib.parse.quote(oid)}",
-                "status": "settled" if fin_status in {"paid", "partially_refunded"} else ("refunded" if fin_status == "refunded" else "pending"),
-            })
+        pages = 0
+        while next_url and len(out) < limit and pages < 5:
+            pages += 1
+            data, resp_hdrs = _http_request_json(
+                next_url,
+                method="GET",
+                headers={"Accept": "application/json", "X-Shopify-Access-Token": self._token},
+                opener=self._opener,
+                sleep_fn=self._sleep,
+            )
+            orders = data.get("orders") or []
+            if not orders:
+                break
+            for o in orders:
+                if len(out) >= limit:
+                    break
+                if not isinstance(o, dict) or not o.get("id"):
+                    continue
+                oid = str(o["id"])
+                gross = _to_paise_from_major(o.get("total_price"))
+                discount = _to_paise_from_major(o.get("total_discounts"))
+                tax = _to_paise_from_major(o.get("total_tax"))
+                refunds = sum(
+                    _to_paise_from_major(t.get("amount"))
+                    for r in (o.get("refunds") or []) if isinstance(r, dict)
+                    for t in (r.get("transactions") or []) if isinstance(t, dict)
+                )
+                line_items = o.get("line_items") or []
+                ext_prod = str(line_items[0].get("product_id") or "") if line_items and isinstance(line_items[0], dict) else ""
+                qty = max(1, sum(int(li.get("quantity") or 1) for li in line_items if isinstance(li, dict))) if line_items else 1
+                fin_status = str(o.get("financial_status") or "pending").lower()
+                is_cancelled = bool(o.get("cancelled_at"))
+                status_norm = (
+                    "cancelled" if is_cancelled
+                    else ("refunded" if fin_status == "refunded" else ("settled" if fin_status in {"paid", "partially_refunded"} else "pending"))
+                )
+                out.append({
+                    "external_order_id": oid,
+                    "external_listing_id": ext_prod,
+                    "quantity": qty,
+                    "gross_paise": gross,
+                    "discount_paise": discount,
+                    "tax_paise": tax,
+                    "fee_paise": 0,
+                    "gateway_fee_paise": 0,
+                    "refund_paise": min(gross, refunds),
+                    "currency": str(o.get("currency") or "INR").upper(),
+                    "sale_at": _parse_timestamp(o.get("created_at")) or int(time.time()),
+                    "evidence_url": f"https://{self._shop}.myshopify.com/admin/orders/{urllib.parse.quote(oid)}",
+                    "status": status_norm,
+                    "settlement_verified_by_provider": False,
+                })
+            next_url = self._next_link(resp_hdrs)
         return out
 
 
 class EtsyReceiptsFetcher:
-    """Fetch normalized receipts from Etsy Open API v3."""
+    """Fetch paginated, normalized receipts from Etsy Open API v3."""
 
-    def __init__(self, *, shop_id: str, api_key: str, oauth_token: str, opener: Callable[..., Any] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        shop_id: str,
+        api_key: str,
+        oauth_token: str,
+        opener: Callable[..., Any] | None = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
+    ) -> None:
         clean_shop_id = shop_id.strip()
         if not re.fullmatch(r"[0-9]{1,20}", clean_shop_id):
             raise MarketplaceEngineError("Invalid Etsy shop_id.")
@@ -329,120 +526,232 @@ class EtsyReceiptsFetcher:
         self._api_key = api_key.strip()
         self._oauth_token = oauth_token.strip()
         self._opener: Callable[..., Any] = opener if opener is not None else _default_marketplace_opener
+        self._sleep = sleep_fn
+
+    def validate_credentials(self) -> dict[str, Any]:
+        url = f"https://openapi.etsy.com/v3/application/shops/{self._shop_id}"
+        data, _ = _http_request_json(
+            url,
+            method="GET",
+            headers={"Accept": "application/json", "x-api-key": self._api_key, "Authorization": f"Bearer {self._oauth_token}"},
+            opener=self._opener,
+            sleep_fn=self._sleep,
+        )
+        return {"ok": True, "provider": "etsy", "shop_id": str(data.get("shop_id") or self._shop_id)}
 
     def __call__(self, limit: int = 50) -> list[dict[str, Any]]:
-        url = f"https://openapi.etsy.com/v3/application/shops/{self._shop_id}/receipts?limit={min(50, max(1, limit))}"
-        data = _http_get_json(
-            url,
-            {"Accept": "application/json", "x-api-key": self._api_key, "Authorization": f"Bearer {self._oauth_token}"},
-            self._opener,
-        )
-        rows = data.get("results") or []
         out: list[dict[str, Any]] = []
-        for r in rows[:limit]:
-            if not isinstance(r, dict) or not r.get("receipt_id"):
-                continue
-            rid = str(r["receipt_id"])
-            gt = r.get("grandtotal") or {}
-            amt = int(gt.get("amount") or 0) if isinstance(gt, dict) else 0
-            div = int(gt.get("divisor") or 100) if isinstance(gt, dict) else 100
-            gross = max(0, int(round((amt / max(1, div)) * 100)))
-            txs = r.get("transactions") or []
-            ext_lid = str(txs[0].get("listing_id") or "") if txs and isinstance(txs[0], dict) else ""
-            qty = max(1, sum(int(t.get("quantity") or 1) for t in txs if isinstance(t, dict))) if txs else 1
-            paid = bool(r.get("is_paid"))
-            out.append({
-                "external_order_id": rid,
-                "external_listing_id": ext_lid,
-                "quantity": qty,
-                "gross_paise": gross,
-                "fee_paise": 0,
-                "refund_paise": 0,
-                "currency": str(gt.get("currency_code") or "INR").upper() if isinstance(gt, dict) else "INR",
-                "sale_at": int(r.get("create_timestamp") or int(time.time())),
-                "evidence_url": f"https://www.etsy.com/your/orders/sold?order_id={urllib.parse.quote(rid)}",
-                "status": "settled" if paid else "pending",
-            })
+        offset = 0
+        page_size = min(25, max(1, limit))
+        pages = 0
+        while len(out) < limit and pages < 5:
+            pages += 1
+            url = f"https://openapi.etsy.com/v3/application/shops/{self._shop_id}/receipts?limit={page_size}&offset={offset}"
+            data, _ = _http_request_json(
+                url,
+                method="GET",
+                headers={"Accept": "application/json", "x-api-key": self._api_key, "Authorization": f"Bearer {self._oauth_token}"},
+                opener=self._opener,
+                sleep_fn=self._sleep,
+            )
+            rows = data.get("results") or []
+            if not rows:
+                break
+            for r in rows:
+                if len(out) >= limit:
+                    break
+                if not isinstance(r, dict) or not r.get("receipt_id"):
+                    continue
+                rid = str(r["receipt_id"])
+                gt = r.get("grandtotal") or {}
+                amt = int(gt.get("amount") or 0) if isinstance(gt, dict) else 0
+                div = int(gt.get("divisor") or 100) if isinstance(gt, dict) else 100
+                gross = max(0, int(round((amt / max(1, div)) * 100)))
+                disc_obj = r.get("discount_amt") or {}
+                disc = max(0, int(round((int(disc_obj.get("amount") or 0) / max(1, int(disc_obj.get("divisor") or 100))) * 100))) if isinstance(disc_obj, dict) else 0
+                tax_obj = r.get("total_tax_cost") or {}
+                tax = max(0, int(round((int(tax_obj.get("amount") or 0) / max(1, int(tax_obj.get("divisor") or 100))) * 100))) if isinstance(tax_obj, dict) else 0
+                txs = r.get("transactions") or []
+                ext_lid = str(txs[0].get("listing_id") or "") if txs and isinstance(txs[0], dict) else ""
+                qty = max(1, sum(int(t.get("quantity") or 1) for t in txs if isinstance(t, dict))) if txs else 1
+                paid = bool(r.get("is_paid"))
+                raw_status = str(r.get("status") or "").lower()
+                st_norm = "cancelled" if "cancel" in raw_status else ("settled" if paid else "pending")
+                out.append({
+                    "external_order_id": rid,
+                    "external_listing_id": ext_lid,
+                    "quantity": qty,
+                    "gross_paise": gross,
+                    "discount_paise": disc,
+                    "tax_paise": tax,
+                    "fee_paise": 0,
+                    "gateway_fee_paise": 0,
+                    "refund_paise": 0,
+                    "currency": str(gt.get("currency_code") or "INR").upper() if isinstance(gt, dict) else "INR",
+                    "sale_at": int(r.get("create_timestamp") or int(time.time())),
+                    "evidence_url": f"https://www.etsy.com/your/orders/sold?order_id={urllib.parse.quote(rid)}",
+                    "status": st_norm,
+                    "settlement_verified_by_provider": False,
+                })
+            if len(rows) < page_size:
+                break
+            offset += len(rows)
         return out
 
 
 class GumroadSalesFetcher:
-    """Fetch normalized sales from Gumroad v2 Sales API."""
+    """Fetch paginated, normalized sales from Gumroad v2 Sales API."""
 
-    def __init__(self, *, access_token: str, opener: Callable[..., Any] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        access_token: str,
+        opener: Callable[..., Any] | None = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
+    ) -> None:
         if not access_token.strip():
             raise MarketplaceEngineError("Gumroad access token is required.")
         self._token = access_token.strip()
         self._opener: Callable[..., Any] = opener if opener is not None else _default_marketplace_opener
+        self._sleep = sleep_fn
+
+    def validate_credentials(self) -> dict[str, Any]:
+        url = "https://api.gumroad.com/v2/user?access_token=" + urllib.parse.quote(self._token)
+        data, _ = _http_request_json(url, method="GET", headers={"Accept": "application/json"}, opener=self._opener, sleep_fn=self._sleep)
+        user = data.get("user") if isinstance(data, dict) else None
+        if not isinstance(user, dict):
+            raise MarketplaceEngineError("Gumroad user validation failed.")
+        return {"ok": True, "provider": "gumroad", "user_id": str(user.get("user_id") or user.get("email") or "verified")}
 
     def __call__(self, limit: int = 50) -> list[dict[str, Any]]:
-        url = "https://api.gumroad.com/v2/sales?access_token=" + urllib.parse.quote(self._token)
-        data = _http_get_json(url, {"Accept": "application/json"}, self._opener)
-        sales = data.get("sales") or []
         out: list[dict[str, Any]] = []
-        for s in sales[:limit]:
-            if not isinstance(s, dict) or not s.get("id"):
-                continue
-            sid = str(s["id"])
-            gross = max(0, int(s.get("price") or 0))
-            fee = max(0, int(s.get("gumroad_fee") or 0))
-            refunded = bool(s.get("refunded"))
-            out.append({
-                "external_order_id": sid,
-                "external_listing_id": str(s.get("product_id") or ""),
-                "quantity": max(1, int(s.get("quantity") or 1)),
-                "gross_paise": gross,
-                "fee_paise": min(gross, fee),
-                "refund_paise": gross if refunded else 0,
-                "currency": str(s.get("currency_symbol") or "INR"),
-                "sale_at": _parse_timestamp(s.get("created_at")) or int(time.time()),
-                "evidence_url": str(s.get("order_url") or f"https://app.gumroad.com/sales/{urllib.parse.quote(sid)}"),
-                "status": "refunded" if refunded else ("settled" if bool(s.get("paid", True)) else "pending"),
-            })
+        page_key = ""
+        pages = 0
+        while len(out) < limit and pages < 5:
+            pages += 1
+            url = "https://api.gumroad.com/v2/sales?access_token=" + urllib.parse.quote(self._token)
+            if page_key:
+                url += "&page_key=" + urllib.parse.quote(page_key)
+            data, _ = _http_request_json(url, method="GET", headers={"Accept": "application/json"}, opener=self._opener, sleep_fn=self._sleep)
+            sales = data.get("sales") or []
+            if not sales:
+                break
+            for s in sales:
+                if len(out) >= limit:
+                    break
+                if not isinstance(s, dict) or not s.get("id"):
+                    continue
+                sid = str(s["id"])
+                gross = max(0, int(s.get("price") or 0))
+                fee = max(0, int(s.get("gumroad_fee") or 0))
+                tax = max(0, int(s.get("tax") or 0))
+                discount = max(0, int(s.get("discount_amount") or 0))
+                refunded = bool(s.get("refunded")) or bool(s.get("chargebacked"))
+                cancelled = bool(s.get("cancelled"))
+                cur = str(s.get("currency_symbol") or "INR").upper()
+                if cur in {"$", "USD"}:
+                    cur = "USD"
+                elif cur in {"₹", "INR", "RS"}:
+                    cur = "INR"
+                out.append({
+                    "external_order_id": sid,
+                    "external_listing_id": str(s.get("product_id") or ""),
+                    "quantity": max(1, int(s.get("quantity") or 1)),
+                    "gross_paise": gross,
+                    "discount_paise": discount,
+                    "tax_paise": tax,
+                    "fee_paise": min(gross, fee),
+                    "gateway_fee_paise": 0,
+                    "refund_paise": gross if refunded else 0,
+                    "currency": cur,
+                    "sale_at": _parse_timestamp(s.get("created_at")) or int(time.time()),
+                    "evidence_url": str(s.get("order_url") or f"https://app.gumroad.com/sales/{urllib.parse.quote(sid)}"),
+                    "status": "refunded" if refunded else ("cancelled" if cancelled else ("settled" if bool(s.get("paid", True)) else "pending")),
+                    "settlement_verified_by_provider": False,
+                })
+            next_key = str(data.get("next_page_key") or "").strip()
+            if not next_key or next_key == page_key:
+                break
+            page_key = next_key
         return out
 
 
 class LemonSqueezyOrdersFetcher:
-    """Fetch normalized orders from Lemon Squeezy JSON:API."""
+    """Fetch paginated, normalized orders from Lemon Squeezy JSON:API."""
 
-    def __init__(self, *, api_key: str, opener: Callable[..., Any] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        opener: Callable[..., Any] | None = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
+    ) -> None:
         if not api_key.strip():
             raise MarketplaceEngineError("Lemon Squeezy API key is required.")
         self._api_key = api_key.strip()
         self._opener: Callable[..., Any] = opener if opener is not None else _default_marketplace_opener
+        self._sleep = sleep_fn
+
+    def validate_credentials(self) -> dict[str, Any]:
+        data, _ = _http_request_json(
+            "https://api.lemonsqueezy.com/v1/users/me",
+            method="GET",
+            headers={"Accept": "application/vnd.api+json", "Authorization": f"Bearer {self._api_key}"},
+            opener=self._opener,
+            sleep_fn=self._sleep,
+        )
+        return {"ok": True, "provider": "lemonsqueezy", "user_id": str((data.get("data") or {}).get("id") or "verified")}
 
     def __call__(self, limit: int = 50) -> list[dict[str, Any]]:
-        url = f"https://api.lemonsqueezy.com/v1/orders?page[size]={min(50, max(1, limit))}"
-        data = _http_get_json(
-            url,
-            {"Accept": "application/vnd.api+json", "Authorization": f"Bearer {self._api_key}"},
-            self._opener,
-        )
-        items = data.get("data") or []
+        next_url: str | None = f"https://api.lemonsqueezy.com/v1/orders?page[size]={min(50, max(1, limit))}"
         out: list[dict[str, Any]] = []
-        for item in items[:limit]:
-            if not isinstance(item, dict) or not item.get("id"):
-                continue
-            oid = str(item["id"])
-            attrs = item.get("attributes") or {}
-            gross = max(0, int(attrs.get("total") or 0))
-            fee = max(0, int(attrs.get("fee") or 0))
-            refunded = bool(attrs.get("refunded"))
-            st = str(attrs.get("status") or "pending").lower()
-            first_item = attrs.get("first_order_item") or {}
-            ext_pid = str(first_item.get("product_id") or "") if isinstance(first_item, dict) else ""
-            out.append({
-                "external_order_id": oid,
-                "external_listing_id": ext_pid,
-                "quantity": 1,
-                "gross_paise": gross,
-                "fee_paise": min(gross, fee),
-                "refund_paise": max(0, int(attrs.get("refunded_amount") or (gross if refunded else 0))),
-                "currency": str(attrs.get("currency") or "INR").upper(),
-                "sale_at": _parse_timestamp(attrs.get("created_at")) or int(time.time()),
-                "evidence_url": f"https://app.lemonsqueezy.com/orders/{urllib.parse.quote(oid)}",
-                "status": "refunded" if refunded else ("settled" if st == "paid" else "pending"),
-            })
+        pages = 0
+        while next_url and len(out) < limit and pages < 5:
+            pages += 1
+            data, _ = _http_request_json(
+                next_url,
+                method="GET",
+                headers={"Accept": "application/vnd.api+json", "Authorization": f"Bearer {self._api_key}"},
+                opener=self._opener,
+                sleep_fn=self._sleep,
+            )
+            items = data.get("data") or []
+            if not items:
+                break
+            for item in items:
+                if len(out) >= limit:
+                    break
+                if not isinstance(item, dict) or not item.get("id"):
+                    continue
+                oid = str(item["id"])
+                attrs = item.get("attributes") or {}
+                gross = max(0, int(attrs.get("total") or 0))
+                discount = max(0, int(attrs.get("discount_total") or 0))
+                tax = max(0, int(attrs.get("tax") or 0))
+                fee = max(0, int(attrs.get("fee") or 0))
+                refunded = bool(attrs.get("refunded"))
+                st = str(attrs.get("status") or "pending").lower()
+                first_item = attrs.get("first_order_item") or {}
+                ext_pid = str(first_item.get("product_id") or "") if isinstance(first_item, dict) else ""
+                out.append({
+                    "external_order_id": oid,
+                    "external_listing_id": ext_pid,
+                    "quantity": 1,
+                    "gross_paise": gross,
+                    "discount_paise": discount,
+                    "tax_paise": tax,
+                    "fee_paise": min(gross, fee),
+                    "gateway_fee_paise": 0,
+                    "refund_paise": max(0, int(attrs.get("refunded_amount") or (gross if refunded else 0))),
+                    "currency": str(attrs.get("currency") or "INR").upper(),
+                    "sale_at": _parse_timestamp(attrs.get("created_at")) or int(time.time()),
+                    "evidence_url": f"https://app.lemonsqueezy.com/orders/{urllib.parse.quote(oid)}",
+                    "status": "refunded" if refunded else ("settled" if st == "paid" else ("cancelled" if st == "void" else "pending")),
+                    "settlement_verified_by_provider": False,
+                })
+            links = data.get("links") or {}
+            cand = str(links.get("next") or "").strip()
+            next_url = cand if cand.startswith("https://api.lemonsqueezy.com/") else None
         return out
 
 _CHANNELS = {
@@ -659,6 +968,27 @@ class MarketplaceEngine:
                 ).fetchall()
             return [self._listing_to_dict(r) for r in rows]
 
+    @staticmethod
+    def _audit(conn: Any, now: int, owner: str, event: str, resource_type: str, resource_id: str) -> None:
+        conn.execute(
+            "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+            (now, owner, event[:120], resource_type[:80], resource_id[:120]),
+        )
+
+    def validate_channel_credentials(self, provider: str) -> dict[str, Any]:
+        """Validate live API credentials/scopes for a configured marketplace channel."""
+        norm_provider = "lemonsqueezy" if provider == "lemon_squeezy" else provider
+        if norm_provider not in _CHANNELS:
+            raise MarketplaceEngineError(f"Unsupported marketplace provider: {provider}")
+        if norm_provider == "manual_export":
+            return {"ok": True, "provider": "manual_export", "mode": "local_export"}
+        pub = self._resolve_publisher(norm_provider)
+        fetcher = self._resolve_sales_fetcher(norm_provider)
+        target: Any = pub if hasattr(pub, "validate_credentials") else (fetcher if hasattr(fetcher, "validate_credentials") else None)
+        if target is None:
+            return {"ok": False, "provider": norm_provider, "configured": False, "detail": "Credentials not configured."}
+        return dict(target.validate_credentials())
+
     def approve_and_publish(
         self,
         token: str,
@@ -678,6 +1008,7 @@ class MarketplaceEngine:
                     "UPDATE marketplace_listings SET status='approved', updated_at=? WHERE id=? AND owner_id=?",
                     (now, listing_id, owner),
                 )
+                self._audit(conn, now, owner, "marketplace_listing_approved", "marketplace_listing", listing_id)
             return self.get_listing(token, listing_id)
 
         if publisher is not None and _CHANNELS[provider]["supports_api_publish"]:
@@ -699,18 +1030,33 @@ class MarketplaceEngine:
                 ext_url = str(res.get("external_url") or "").strip()
                 if not ext_id or not ext_url.startswith("https://"):
                     raise MarketplaceEngineError("Marketplace adapter did not return a verified external_id and https external_url.")
-                remote_status = str(res.get("remote_status") or "active").strip().lower()
-                is_live = remote_status in {"active", "published", "live"}
+                readback_verified = bool(res.get("readback_verified"))
+                if not readback_verified and hasattr(publisher, "fetch_listing"):
+                    rb = publisher.fetch_listing(ext_id)
+                    res = {**res, **rb}
+                    readback_verified = bool(rb.get("readback_verified"))
+                remote_status = str(res.get("remote_status") or "draft").strip().lower()
+                is_live = readback_verified and remote_status in {"active", "published", "live"}
                 local_status = "published" if is_live else "approved"
                 verification = "externally_confirmed" if is_live else "unverified"
                 ev = dict(listing["evidence"])
                 ev["remote_status"] = remote_status
+                ev["readback_verified"] = readback_verified
+                ev["verified_at"] = int(time.time())
                 if "file_uploaded" in res:
                     ev["file_uploaded"] = bool(res["file_uploaded"])
                 with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
                     conn.execute(
                         "UPDATE marketplace_listings SET status=?, verification=?, external_listing_id=?, external_url=?, evidence_json=?, updated_at=? WHERE id=? AND owner_id=?",
                         (local_status, verification, ext_id[:200], ext_url[:2048], json.dumps(ev, ensure_ascii=True)[:4000], now, listing_id, owner),
+                    )
+                    self._audit(
+                        conn,
+                        now,
+                        owner,
+                        "marketplace_listing_published" if is_live else "marketplace_listing_staged_readback",
+                        "marketplace_listing",
+                        listing_id,
                     )
                 return self.get_listing(token, listing_id)
             except Exception as exc:
@@ -721,6 +1067,7 @@ class MarketplaceEngine:
                         "UPDATE marketplace_listings SET status='publish_failed', evidence_json=?, updated_at=? WHERE id=? AND owner_id=?",
                         (json.dumps(ev, ensure_ascii=True)[:4000], now, listing_id, owner),
                     )
+                    self._audit(conn, now, owner, "marketplace_listing_publish_failed", "marketplace_listing", listing_id)
                 raise MarketplaceEngineError(str(exc)) from exc
 
         # Honest fallback: write local manual export JSON pack (never mark externally published without confirmation)
@@ -748,7 +1095,52 @@ class MarketplaceEngine:
                 "UPDATE marketplace_listings SET status='manual_publication_required', verification='manual_export_ready', manual_export_path=?, updated_at=? WHERE id=? AND owner_id=?",
                 (str(export_path), now, listing_id, owner),
             )
+            self._audit(conn, now, owner, "marketplace_manual_export", "marketplace_listing", listing_id)
         return self.get_listing(token, listing_id)
+
+    def verify_listing_status(self, token: str, listing_id: str) -> dict[str, Any]:
+        """Re-read a published/staged external listing directly from its marketplace provider."""
+        listing = self.get_listing(token, listing_id)
+        ext_id = listing["external_listing_id"]
+        if not ext_id:
+            raise MarketplaceEngineError("Listing has no external_listing_id to verify.")
+        publisher = self._resolve_publisher(listing["provider"])
+        if publisher is not None and hasattr(publisher, "fetch_listing"):
+            rb = publisher.fetch_listing(ext_id)
+            remote_status = str(rb.get("remote_status") or "draft").strip().lower()
+            is_live = bool(rb.get("readback_verified")) and remote_status in {"active", "published", "live"}
+            with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+                ev = dict(listing["evidence"])
+                ev["remote_status"] = remote_status
+                ev["readback_verified"] = bool(rb.get("readback_verified"))
+                ev["verified_at"] = now
+                conn.execute(
+                    "UPDATE marketplace_listings SET status=?, verification=?, external_url=?, evidence_json=?, updated_at=? WHERE id=? AND owner_id=?",
+                    (
+                        "published" if is_live else "approved",
+                        "externally_confirmed" if is_live else "unverified",
+                        str(rb.get("external_url") or listing["external_url"])[:2048],
+                        json.dumps(ev, ensure_ascii=True)[:4000],
+                        now,
+                        listing_id,
+                        owner,
+                    ),
+                )
+                self._audit(conn, now, owner, "marketplace_listing_verified", "marketplace_listing", listing_id)
+            return self.get_listing(token, listing_id)
+        if listing["external_url"].startswith("https://"):
+            http_status = self._verify_public_listing_url(listing["external_url"])
+            with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+                ev = dict(listing["evidence"])
+                ev["url_http_status"] = http_status
+                ev["url_verified_at"] = now
+                conn.execute(
+                    "UPDATE marketplace_listings SET evidence_json=?, updated_at=? WHERE id=? AND owner_id=?",
+                    (json.dumps(ev, ensure_ascii=True)[:4000], now, listing_id, owner),
+                )
+                self._audit(conn, now, owner, "marketplace_listing_url_verified", "marketplace_listing", listing_id)
+            return self.get_listing(token, listing_id)
+        raise MarketplaceEngineError("No provider read-back adapter or https URL available to verify listing.")
 
     def _verify_public_listing_url(self, url: str) -> int:
         try:
@@ -803,7 +1195,27 @@ class MarketplaceEngine:
                 "UPDATE marketplace_listings SET status='published', verification='externally_confirmed', external_listing_id=?, external_url=?, evidence_json=?, updated_at=? WHERE id=? AND owner_id=?",
                 ((external_id or "manual")[:200], url, json.dumps(ev, ensure_ascii=True)[:4000], now, listing_id, owner),
             )
+            self._audit(conn, now, owner, "marketplace_manual_published", "marketplace_listing", listing_id)
         return self.get_listing(token, listing_id)
+
+    @staticmethod
+    def _convert_minor_to_paise(amount_minor: int, currency: str, fx_rates: dict[str, float] | None) -> tuple[int, str | None]:
+        cur = (currency or "INR").strip().upper()
+        if cur in {"INR", "RS", "₹"}:
+            return amount_minor, None
+        rate = None
+        if fx_rates and cur in fx_rates:
+            rate = float(fx_rates[cur])
+        else:
+            env_val = os.environ.get(f"AI_EARN_FX_{cur}_INR", "").strip()
+            if env_val:
+                try:
+                    rate = float(env_val)
+                except ValueError:
+                    rate = None
+        if rate is None or rate <= 0:
+            return amount_minor, f"Missing FX rate for {cur}->INR; recorded minor units unscaled pending FX verification."
+        return max(0, min(1_000_000_000_000, int(round(amount_minor * rate)))), None
 
     def sync_marketplace_sales(
         self,
@@ -812,8 +1224,9 @@ class MarketplaceEngine:
         provider: str,
         product_id: str | None = None,
         limit: int = 50,
+        fx_rates: dict[str, float] | None = None,
     ) -> dict[str, Any]:
-        """Synchronize orders, fees, and refunds from a marketplace API into ProductSales & Finance."""
+        """Synchronize orders, discounts, taxes, fees, and refunds from a marketplace API into ProductSales & Finance."""
         norm_provider = "lemonsqueezy" if provider == "lemon_squeezy" else provider
         if norm_provider not in _CHANNELS or not _CHANNELS[norm_provider]["supports_sales_sync"]:
             raise MarketplaceEngineError(f"Marketplace provider '{provider}' does not support API sales sync.")
@@ -834,28 +1247,58 @@ class MarketplaceEngine:
                 by_ext_id[lst["external_listing_id"]] = lst["product_id"]
 
         synced_orders: list[dict[str, Any]] = []
+        warnings: list[str] = []
+        seen_order_ids: set[str] = set()
+        duplicate_count = 0
         unmatched_count = 0
         total_gross = 0
+        total_discount = 0
+        total_tax = 0
         total_fee = 0
+        total_gateway_fee = 0
         total_refund = 0
 
         for order in orders:
             ext_order_id = re.sub(r"[^A-Za-z0-9_.-]", "_", str(order.get("external_order_id") or "").strip())[:80]
             if not ext_order_id:
                 continue
+            if ext_order_id in seen_order_ids:
+                duplicate_count += 1
+                continue
+            seen_order_ids.add(ext_order_id)
+
             ext_listing_id = str(order.get("external_listing_id") or "").strip()
             target_pid = by_ext_id.get(ext_listing_id) or fallback_pid
             if not target_pid:
                 unmatched_count += 1
                 continue
             qty = max(1, min(10_000, int(order.get("quantity") or 1)))
-            gross = max(0, min(1_000_000_000_000, int(order.get("gross_paise") or 0)))
-            fee = max(0, min(gross, int(order.get("fee_paise") or 0)))
-            refund = max(0, min(gross, int(order.get("refund_paise") or 0)))
+            cur = str(order.get("currency") or "INR").upper()
+            gross_raw = max(0, min(1_000_000_000_000, int(order.get("gross_paise") or 0)))
+            disc_raw = max(0, min(gross_raw, int(order.get("discount_paise") or 0)))
+            tax_raw = max(0, min(gross_raw, int(order.get("tax_paise") or 0)))
+            fee_raw = max(0, min(gross_raw, int(order.get("fee_paise") or 0)))
+            gw_fee_raw = max(0, min(gross_raw, int(order.get("gateway_fee_paise") or 0)))
+            refund_raw = max(0, min(gross_raw, int(order.get("refund_paise") or 0)))
+
+            gross, fx_warn = self._convert_minor_to_paise(gross_raw, cur, fx_rates)
+            if fx_warn and fx_warn not in warnings:
+                warnings.append(fx_warn)
+            discount, _ = self._convert_minor_to_paise(disc_raw, cur, fx_rates)
+            tax, _ = self._convert_minor_to_paise(tax_raw, cur, fx_rates)
+            fee, _ = self._convert_minor_to_paise(fee_raw, cur, fx_rates)
+            gw_fee, _ = self._convert_minor_to_paise(gw_fee_raw, cur, fx_rates)
+            refund, _ = self._convert_minor_to_paise(refund_raw, cur, fx_rates)
+
             sale_at = max(0, min(4102444800, int(order.get("sale_at") or int(time.time()))))
             ev_url = str(order.get("evidence_url") or "").strip()[:2048]
             order_status = str(order.get("status") or "pending").lower()
             sale_verif = "verified" if (order_status == "settled" and ev_url.startswith("https://")) else "unverified"
+
+            if order_status == "settled" and fee == 0 and gw_fee == 0 and norm_provider in {"shopify", "etsy"}:
+                msg = f"{norm_provider} order {ext_order_id} returned 0 fee; reconcile payout/gateway fees from statement."
+                if len(warnings) < 20:
+                    warnings.append(msg)
 
             sale_id = self._sales.record(
                 token,
@@ -906,6 +1349,26 @@ class MarketplaceEngine:
                     verified=0,
                     operation_key=f"sync_fee_{norm_provider}_{ext_order_id}",
                 )
+            gw_fee_id = ""
+            if gw_fee > 0:
+                gw_fee_id = self._fees.create(
+                    token,
+                    gw_fee,
+                    "gateway",
+                    payment_id=pay_id,
+                    verified=0,
+                    operation_key=f"sync_gwfee_{norm_provider}_{ext_order_id}",
+                )
+            tax_id = ""
+            if tax > 0:
+                tax_id = self._fees.create(
+                    token,
+                    tax,
+                    "other",
+                    payment_id=pay_id,
+                    verified=0,
+                    operation_key=f"sync_tax_{norm_provider}_{ext_order_id}",
+                )
             refund_id = ""
             if refund > 0:
                 refund_id = self._refunds.create(
@@ -918,7 +1381,10 @@ class MarketplaceEngine:
                 )
 
             total_gross += gross
+            total_discount += discount
+            total_tax += tax
             total_fee += fee
+            total_gateway_fee += gw_fee
             total_refund += refund
             synced_orders.append({
                 "external_order_id": ext_order_id,
@@ -926,23 +1392,40 @@ class MarketplaceEngine:
                 "sale_id": sale_id,
                 "payment_id": pay_id,
                 "fee_id": fee_id,
+                "gateway_fee_id": gw_fee_id,
+                "tax_id": tax_id,
                 "refund_id": refund_id,
+                "currency": cur,
                 "gross_paise": gross,
+                "discount_paise": discount,
+                "tax_paise": tax,
                 "fee_paise": fee,
+                "gateway_fee_paise": gw_fee,
                 "refund_paise": refund,
+                "net_estimated_paise": max(0, gross - fee - gw_fee - tax - refund),
                 "status": order_status,
                 "sale_verification": sale_verif,
                 "payment_verified": 0,
             })
 
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            self._audit(conn, now, owner, f"marketplace_sales_synced:{norm_provider}", "marketplace_sync", f"{norm_provider}:{len(synced_orders)}")
+
         return {
             "provider": norm_provider,
+            "synced_at": int(time.time()),
             "fetched_count": len(orders),
             "synced_count": len(synced_orders),
+            "duplicate_skipped_count": duplicate_count,
             "unmatched_count": unmatched_count,
             "total_gross_paise": total_gross,
+            "total_discount_paise": total_discount,
+            "total_tax_paise": total_tax,
             "total_fee_paise": total_fee,
+            "total_gateway_fee_paise": total_gateway_fee,
             "total_refund_paise": total_refund,
+            "net_proceeds_estimated_paise": max(0, total_gross - total_fee - total_gateway_fee - total_tax - total_refund),
+            "warnings": warnings,
             "synced_orders": synced_orders,
             "note": "Payment records remain verified=0 until operator confirms bank settlement.",
         }

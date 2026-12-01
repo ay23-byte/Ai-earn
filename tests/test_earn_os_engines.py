@@ -42,9 +42,10 @@ from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage
 
 
 class _FakeResp:
-    def __init__(self, body: bytes, status: int = 200):
+    def __init__(self, body: bytes, status: int = 200, headers: dict[str, str] | None = None):
         self._body = body
         self._status = status
+        self.headers = headers or {}
 
     def getcode(self) -> int:
         return self._status
@@ -489,22 +490,35 @@ class EarnOSEnginesTests(unittest.TestCase):
 
     def test_official_marketplace_http_adapters_and_source_roi(self) -> None:
         tok = self.t1
-        seen_urls: list[str] = []
+        seen_calls: list[tuple[str, str]] = []
+        shopify_state = {"status": "draft"}
+        etsy_state = {"state": "draft"}
 
         def shopify_opener(req_obj, timeout=12):
-            seen_urls.append(req_obj.full_url)
+            seen_calls.append((req_obj.get_method(), req_obj.full_url))
             self.assertEqual(req_obj.get_header("X-shopify-access-token"), "shpat_test_123")
+            if req_obj.get_method() == "GET":
+                if req_obj.full_url.endswith("/shop.json"):
+                    return _FakeResp(json.dumps({"shop": {"id": 101, "domain": "my-demo-shop.myshopify.com"}}).encode(), 200)
+                return _FakeResp(json.dumps({"product": {"id": 9901, "handle": "calc-kit", "status": shopify_state["status"]}}).encode(), 200)
             payload = json.loads(req_obj.data.decode("utf-8"))
-            st = payload["product"]["status"]
-            return _FakeResp(json.dumps({"product": {"id": 9901, "handle": "calc-kit", "status": st}}).encode(), 201)
+            shopify_state["status"] = payload["product"]["status"]
+            return _FakeResp(json.dumps({"product": {"id": 9901, "handle": "calc-kit", "status": shopify_state["status"]}}).encode(), 201)
 
         def etsy_opener(req_obj, timeout=12):
-            seen_urls.append(req_obj.full_url)
+            seen_calls.append((req_obj.get_method(), req_obj.full_url))
             self.assertEqual(req_obj.get_header("X-api-key"), "etsy_key_123")
+            if req_obj.get_method() == "GET":
+                if "/shops/" in req_obj.full_url:
+                    return _FakeResp(json.dumps({"shop_id": 123456}).encode(), 200)
+                return _FakeResp(json.dumps({"listing_id": 554433, "state": etsy_state["state"], "url": "https://www.etsy.com/listing/554433"}).encode(), 200)
             if req_obj.get_method() == "PATCH":
-                return _FakeResp(json.dumps({"listing_id": 554433, "state": "active"}).encode(), 200)
+                payload = json.loads(req_obj.data.decode("utf-8"))
+                etsy_state["state"] = payload.get("state", etsy_state["state"])
+                return _FakeResp(json.dumps({"listing_id": 554433, "state": etsy_state["state"]}).encode(), 200)
             if "/files" in req_obj.full_url:
                 return _FakeResp(json.dumps({"listing_file_id": 77}).encode(), 201)
+            etsy_state["state"] = "draft"
             return _FakeResp(json.dumps({"listing_id": 554433, "state": "draft", "url": "https://www.etsy.com/listing/554433"}).encode(), 201)
 
         prods = Products(self.auth, self.state)
@@ -515,15 +529,16 @@ class EarnOSEnginesTests(unittest.TestCase):
         factory.run_job(tok, job["id"])
         factory.approve_job(tok, job["id"])
 
+        sh_pub = ShopifyAdminPublisher(shop="my-demo-shop", access_token="shpat_test_123", opener=shopify_opener, sleep_fn=lambda _s: None)
+        et_pub = EtsyOpenAPIPublisher(shop_id="123456", api_key="etsy_key_123", oauth_token="oauth_tok", opener=etsy_opener, sleep_fn=lambda _s: None)
         mp = MarketplaceEngine(
             self.auth,
             self.state,
-            publishers={
-                "shopify": ShopifyAdminPublisher(shop="my-demo-shop", access_token="shpat_test_123", opener=shopify_opener),
-                "etsy": EtsyOpenAPIPublisher(shop_id="123456", api_key="etsy_key_123", oauth_token="oauth_tok", opener=etsy_opener),
-            },
+            publishers={"shopify": sh_pub, "etsy": et_pub},
             url_opener=lambda req_obj, timeout=12: _FakeResp(b"<html>ok</html>", 200),
         )
+        self.assertTrue(mp.validate_channel_credentials("shopify")["ok"])
+        self.assertTrue(mp.validate_channel_credentials("etsy")["ok"])
         channels = {c["provider"]: c for c in mp.list_supported_channels()}
         self.assertTrue(channels["shopify"]["configured"])
         self.assertTrue(channels["etsy"]["configured"])
@@ -535,20 +550,31 @@ class EarnOSEnginesTests(unittest.TestCase):
         self.assertEqual(sh_draft["status"], "approved")
         self.assertEqual(sh_draft["verification"], "unverified")
         self.assertEqual(sh_draft["evidence"]["remote_status"], "draft")
+        self.assertTrue(sh_draft["evidence"]["readback_verified"])
 
-        # Shopify active (publish_active=True) becomes published
+        # Shopify active (publish_active=True) becomes published via PUT update + GET read-back
         sh_live = mp.approve_and_publish(tok, sh_lst["id"], confirm_publish=True, publish_active=True)
         self.assertEqual(sh_live["status"], "published")
         self.assertEqual(sh_live["external_listing_id"], "9901")
         self.assertEqual(sh_live["external_url"], "https://my-demo-shop.myshopify.com/products/calc-kit")
+        self.assertTrue(any(m == "PUT" and "/products/9901.json" in u for m, u in seen_calls))
+        self.assertTrue(any(m == "GET" and "/products/9901.json" in u for m, u in seen_calls))
 
-        # Etsy uploads digital ZIP + activates when publish_active=True
+        # Live re-verify downgrades listing if remote provider flips back to draft
+        shopify_state["status"] = "draft"
+        rechecked = mp.verify_listing_status(tok, sh_lst["id"])
+        self.assertEqual(rechecked["status"], "approved")
+        self.assertEqual(rechecked["verification"], "unverified")
+
+        # Etsy uploads digital ZIP + activates + verifies via GET read-back
         et_lst = mp.create_listing_draft(tok, product_id=pid, provider="etsy")
         et_pub = mp.approve_and_publish(tok, et_lst["id"], confirm_publish=True, publish_active=True)
         self.assertEqual(et_pub["status"], "published")
         self.assertEqual(et_pub["external_listing_id"], "554433")
         self.assertTrue(et_pub["evidence"]["file_uploaded"])
-        self.assertTrue(any("/files" in u for u in seen_urls))
+        self.assertTrue(et_pub["evidence"]["readback_verified"])
+        self.assertTrue(any("/files" in u for _, u in seen_calls))
+        self.assertTrue(any(m == "GET" and "/listings/554433" in u for m, u in seen_calls))
 
         # Manual URL validation rejects private IP & verifies live URL when verify_url=True
         with self.assertRaises(MarketplaceEngineError):
@@ -835,6 +861,135 @@ class EarnOSEnginesTests(unittest.TestCase):
         self.assertEqual(final_intel["pipeline_vs_verified"]["verified_received_paise"], 99900)
         self.assertEqual(final_intel["pipeline_vs_verified"]["fees_paise"], 9900)
         self.assertEqual(final_intel["pipeline_vs_verified"]["net_profit_paise"], 90000)
+
+    def test_marketplace_rate_limits_refresh_pagination_and_fx_sync(self) -> None:
+        tok = self.t1
+        prods = Products(self.auth, self.state)
+        pid = prods.create(tok, "FX Paginated Kit", "Multi-currency pack", "1.0.0", 50000, operation_key="fx_prod_1")
+
+        # 1. Shopify 429 retry + Link pagination
+        shopify_calls = {"count": 0}
+
+        def shopify_paginated_opener(req_obj, timeout=12):
+            shopify_calls["count"] += 1
+            if shopify_calls["count"] == 1:
+                return _FakeResp(b"{}", 429, headers={"Retry-After": "1"})
+            if "page_info=p2" in req_obj.full_url:
+                return _FakeResp(json.dumps({
+                    "orders": [
+                        {
+                            "id": 9102,
+                            "total_price": "10.00",
+                            "total_discounts": "1.00",
+                            "total_tax": "1.50",
+                            "currency": "USD",
+                            "financial_status": "paid",
+                            "created_at": "2026-11-30T09:00:00Z",
+                            "line_items": [{"product_id": 9901, "quantity": 1}],
+                        }
+                    ]
+                }).encode(), 200)
+            return _FakeResp(
+                json.dumps({
+                    "orders": [
+                        {
+                            "id": 9101,
+                            "total_price": "20.00",
+                            "total_discounts": "0.00",
+                            "total_tax": "2.00",
+                            "currency": "USD",
+                            "financial_status": "paid",
+                            "created_at": "2026-11-30T08:00:00Z",
+                            "line_items": [{"product_id": 9901, "quantity": 1}],
+                        },
+                        # Duplicate external_order_id should be skipped cleanly
+                        {
+                            "id": 9101,
+                            "total_price": "20.00",
+                            "currency": "USD",
+                            "financial_status": "paid",
+                            "created_at": "2026-11-30T08:00:00Z",
+                            "line_items": [{"product_id": 9901, "quantity": 1}],
+                        },
+                    ]
+                }).encode(),
+                200,
+                headers={"Link": '<https://fx-shop.myshopify.com/admin/api/2024-10/orders.json?page_info=p2>; rel="next"'},
+            )
+
+        # 2. Etsy 401 triggers OAuth refresh token call
+        etsy_calls: list[str] = []
+
+        def etsy_refresh_opener(req_obj, timeout=12):
+            etsy_calls.append(req_obj.full_url)
+            if "/oauth/token" in req_obj.full_url:
+                return _FakeResp(json.dumps({"access_token": "fresh_tok_999", "refresh_token": "rot_ref"}).encode(), 200)
+            if req_obj.get_header("Authorization") == "Bearer expired_tok":
+                return _FakeResp(b'{"error":"expired"}', 401)
+            return _FakeResp(json.dumps({"shop_id": 123456}).encode(), 200)
+
+        etsy_pub = EtsyOpenAPIPublisher(
+            shop_id="123456",
+            api_key="key1",
+            oauth_token="expired_tok",
+            refresh_token="ref_tok",
+            client_id="client_1",
+            opener=etsy_refresh_opener,
+            sleep_fn=lambda _s: None,
+        )
+        cred_check = etsy_pub.validate_credentials()
+        self.assertTrue(cred_check["ok"])
+        self.assertTrue(any("/oauth/token" in u for u in etsy_calls))
+
+        # 3. Missing FX rate produces explicit warning; supplying fx_rates converts cleanly
+        mp = MarketplaceEngine(
+            self.auth,
+            self.state,
+            sales_fetchers={
+                "shopify": ShopifyOrdersFetcher(shop="fx-shop", access_token="tok", opener=shopify_paginated_opener, sleep_fn=lambda _s: None),
+            },
+        )
+        lst = mp.create_listing_draft(tok, product_id=pid, provider="shopify")
+        with _authorized_transaction(self.auth, self.state, tok) as (conn, owner, now):
+            conn.execute("UPDATE marketplace_listings SET external_listing_id='9901', updated_at=? WHERE id=? AND owner_id=?", (now, lst["id"], owner))
+
+        no_fx = mp.sync_marketplace_sales(tok, provider="shopify", product_id=pid, limit=50)
+        self.assertEqual(no_fx["synced_count"], 2)
+        self.assertEqual(no_fx["duplicate_skipped_count"], 1)
+        self.assertTrue(any("Missing FX rate for USD->INR" in w for w in no_fx["warnings"]))
+        self.assertEqual(no_fx["total_tax_paise"], 350)
+        self.assertEqual(no_fx["total_discount_paise"], 100)
+
+        # Now sync with explicit FX rate on a fresh order stream (1 USD = 85 INR)
+        gum_fetcher = GumroadSalesFetcher(
+            access_token="gtok",
+            opener=lambda req_obj, timeout=12: _FakeResp(
+                json.dumps({
+                    "sales": [
+                        {
+                            "id": "gr_fx_1",
+                            "product_id": "g1",
+                            "quantity": 1,
+                            "price": 1000,
+                            "gumroad_fee": 100,
+                            "discount_amount": 100,
+                            "tax": 50,
+                            "currency_symbol": "$",
+                            "paid": True,
+                            "created_at": "2026-11-30T10:00:00Z",
+                        }
+                    ]
+                }).encode(),
+                200,
+            ),
+            sleep_fn=lambda _s: None,
+        )
+        mp2 = MarketplaceEngine(self.auth, self.state, sales_fetchers={"gumroad": gum_fetcher})
+        fx_res = mp2.sync_marketplace_sales(tok, provider="gumroad", product_id=pid, fx_rates={"USD": 85.0})
+        self.assertEqual(fx_res["total_gross_paise"], 85000)
+        self.assertEqual(fx_res["total_fee_paise"], 8500)
+        self.assertEqual(fx_res["total_discount_paise"], 8500)
+        self.assertEqual(fx_res["total_tax_paise"], 4250)
 
 
 if __name__ == "__main__":
