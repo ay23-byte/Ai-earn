@@ -65,6 +65,7 @@ _SECRET_PATTERNS = (
     re.compile(r"ghp_[A-Za-z0-9]{20,}"),
     re.compile(r"AIza[0-9A-Za-z\-_]{20,}"),
 )
+_PLACEHOLDER_LEAK_RE = re.compile(r"\b(?:TODO|FIXME|TBD|XXX|LOREM\s+IPSUM|PLACEHOLDER_)\b", re.IGNORECASE)
 
 
 class ProductFactoryError(Exception):
@@ -579,6 +580,12 @@ class ProductFactory:
             if idea_id is not None:
                 if conn.execute("SELECT 1 FROM product_ideas WHERE id=? AND owner_id=?", (idea_id, owner)).fetchone() is None:
                     raise AccessDenied("Access denied.")
+            existing_active = conn.execute(
+                "SELECT * FROM product_jobs WHERE owner_id=? AND product_id=? AND product_type=? AND spec_json=? AND status IN ('queued','running') LIMIT 1",
+                (owner, product_id, product_type, spec_json),
+            ).fetchone()
+            if existing_active is not None:
+                return self._row_to_dict(existing_active)
             conn.execute(
                 "INSERT INTO product_jobs(id, owner_id, product_id, idea_id, product_type, stage, status, spec_json, qa_report_json, package_path, error_detail, attempts, lease_id, leased_until, created_at, updated_at) "
                 "VALUES(?,?,?, ?,?, 'generation_queued', 'queued', ?, '{}', '', '', 0, '', 0, ?, ?)",
@@ -1005,24 +1012,48 @@ class ProductFactory:
         files["LICENSE"] = b"Commercial Single-Owner Digital Product License (All Rights Reserved by Creator)\n"
         files["CHANGELOG.md"] = f"## v{version}\n- Initial generated & QA-verified release package.\n".encode("utf-8")
 
-        # Secret scan & broken local link scan across all generated files
+        # Secret scan, accidental placeholder leak scan & deterministic build manifest
         secret_hits: list[str] = []
+        placeholder_hits: list[str] = []
         for path_str, content in files.items():
             if path_str.endswith((".md", ".py", ".html", ".css", ".js", ".toml", ".txt", ".csv")):
                 txt = content.decode("utf-8", errors="replace")
                 for pat in _SECRET_PATTERNS:
                     if pat.search(txt):
                         secret_hits.append(path_str)
+                if _PLACEHOLDER_LEAK_RE.search(txt):
+                    placeholder_hits.append(path_str)
         if secret_hits:
             raise ProductFactoryError(f"Secret scan failed on: {', '.join(secret_hits)}")
+        if placeholder_hits:
+            raise ProductFactoryError(f"Placeholder leak detected on: {', '.join(placeholder_hits)}")
 
-        # Write deterministic ZIP and verify reopen + testzip
+        spec_hash = hashlib.sha256(
+            json.dumps({"title": title, "version": version, "product_type": product_type, "spec": spec}, sort_keys=True, ensure_ascii=True).encode("utf-8")
+        ).hexdigest()
+        file_checksums = {name: hashlib.sha256(content).hexdigest() for name, content in sorted(files.items())}
+        files["MANIFEST.json"] = json.dumps(
+            {
+                "product_title": title,
+                "version": version,
+                "product_type": product_type,
+                "spec_hash": spec_hash,
+                "files": file_checksums,
+            },
+            indent=2,
+            sort_keys=True,
+            ensure_ascii=True,
+        ).encode("utf-8")
+
+        # Write deterministic ZIP (fixed timestamp for reproducible builds) and verify reopen + testzip
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for arcname, content in sorted(files.items()):
                 if ".." in arcname or arcname.startswith("/"):
                     raise ProductFactoryError("Unsafe archive path.")
-                zf.writestr(arcname, content)
+                info = zipfile.ZipInfo(arcname, date_time=(2026, 1, 1, 0, 0, 0))
+                info.compress_type = zipfile.ZIP_DEFLATED
+                zf.writestr(info, content)
         pkg_bytes = buf.getvalue()
         if len(pkg_bytes) > _MAX_PACKAGE_BYTES:
             raise ProductFactoryError("Generated package exceeds 10 MB limit.")
@@ -1032,7 +1063,7 @@ class ProductFactory:
             if bad is not None:
                 raise ProductFactoryError(f"ZIP integrity failed on {bad}")
             archived_names = set(check_zf.namelist())
-            required_meta = {"README.md", "USAGE.md", "DESCRIPTION.md", "VERSION", "LICENSE", "CHANGELOG.md", "preview.svg", main_name}
+            required_meta = {"README.md", "USAGE.md", "DESCRIPTION.md", "VERSION", "LICENSE", "CHANGELOG.md", "MANIFEST.json", "preview.svg", main_name}
             missing_meta = sorted(required_meta - archived_names)
             if missing_meta:
                 raise ProductFactoryError(f"Missing required package files: {missing_meta}")
@@ -1040,11 +1071,16 @@ class ProductFactory:
         qa_report = {
             "passed": True,
             "product_type": product_type,
+            "version": version,
+            "spec_hash": spec_hash,
             "package_bytes": len(pkg_bytes),
+            "package_sha256": hashlib.sha256(pkg_bytes).hexdigest(),
             "file_count": len(files),
             "required_files_present": True,
             "zip_reopen_verified": True,
             "secret_scan_clean": True,
+            "placeholder_scan_clean": True,
+            "reproducible_manifest": True,
             "broken_links": 0,
             "format_checks": format_report,
         }

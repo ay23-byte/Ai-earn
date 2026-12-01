@@ -33,7 +33,7 @@ from ai_earn.marketplace_engine import (
 from ai_earn.opportunities import Opportunities
 from ai_earn.opportunity_agent import OpportunityAgent, sanitize_external_text
 from ai_earn.opportunity_intel import OpportunityIntelError, OpportunityIntelService
-from ai_earn.product_factory import ProductFactory, validate_pdf_bytes, validate_xlsx_bytes
+from ai_earn.product_factory import ProductFactory, ProductFactoryError, validate_pdf_bytes, validate_xlsx_bytes
 from ai_earn.product_research import ProductResearchEngine, ProductResearchError
 from ai_earn.product_workspace import ProductSales
 from ai_earn.products import Products
@@ -1095,6 +1095,56 @@ class EarnOSEnginesTests(unittest.TestCase):
         self.assertTrue(sched.status()["paused"])
         sched.resume()
         self.assertFalse(sched.status()["paused"])
+
+    def test_stage5_factory_manifest_qa_block_and_research_staleness_provenance(self) -> None:
+        tok = self.t1
+        prods = Products(self.auth, self.state)
+        pid = prods.create(tok, "Clean Reproducible Kit", "Zero leak checklist", "1.2.0", 49900, operation_key="s5_prod_1")
+        factory = ProductFactory(self.auth, self.state)
+
+        # Duplicate queued job returns existing active job
+        j1 = factory.create_job(tok, product_id=pid, product_type="notion_template", spec={"target_customer": "Consultants"})
+        j2 = factory.create_job(tok, product_id=pid, product_type="notion_template", spec={"target_customer": "Consultants"})
+        self.assertEqual(j1["id"], j2["id"])
+
+        done = factory.run_job(tok, j1["id"])
+        self.assertTrue(done["qa_report"]["reproducible_manifest"])
+        self.assertTrue(done["qa_report"]["placeholder_scan_clean"])
+        pkg_bytes, _ = factory.read_package_bytes(tok, j1["id"])
+        with zipfile.ZipFile(io.BytesIO(pkg_bytes), "r") as zf:
+            manifest = json.loads(zf.read("MANIFEST.json").decode("utf-8"))
+            self.assertEqual(manifest["spec_hash"], done["qa_report"]["spec_hash"])
+            self.assertIn("deliverables/tasks_database.csv", manifest["files"])
+
+        # Placeholder leak is caught by QA and blocks marketplace publishing
+        pid_bad = prods.create(tok, "Leaky TODO Kit", "Contains TODO placeholder", "1.0.0", 19900, operation_key="s5_prod_bad")
+        j_bad = factory.create_job(tok, product_id=pid_bad, product_type="notion_template", spec={"target_customer": "Testers"})
+        with self.assertRaises(ProductFactoryError):
+            factory.run_job(tok, j_bad["id"])
+        mp = MarketplaceEngine(self.auth, self.state)
+        lst_bad = mp.create_listing_draft(tok, product_id=pid_bad, provider="manual_export")
+        with self.assertRaises(MarketplaceEngineError):
+            mp.approve_and_publish(tok, lst_bad["id"], confirm_publish=True)
+
+        # Research report confidence score + stale evidence detection
+        pr = ProductResearchEngine(self.auth, self.state, opener=lambda r, timeout=10: _FakeResp(b"<title>Buyer Pain</title>", 200))
+        rep = pr.create_report(tok, customer_problem="Need tax checklist", target_buyer="Solo devs", evidence_urls=["https://example.org/pain"])
+        self.assertGreaterEqual(rep["confidence_score"], 40)
+        self.assertFalse(rep["stale_evidence"])
+        self.assertIn("verified_facts", rep["score_breakdown"])
+        self.assertIn("hypotheses", rep["score_breakdown"])
+
+        # Backdate checked_at > 14 days to verify stale_evidence warning triggers
+        with _authorized_transaction(self.auth, self.state, tok) as (conn, owner, _now):
+            bd = dict(rep["score_breakdown"])
+            bd["evidence_checks"][0]["checked_at"] = 1000
+            conn.execute(
+                "UPDATE product_research_reports SET score_breakdown_json=? WHERE id=? AND owner_id=?",
+                (json.dumps(bd, ensure_ascii=True, separators=(",", ":")), rep["id"], owner),
+            )
+        stale_rep = pr.get_report(tok, rep["id"])
+        self.assertTrue(stale_rep["stale_evidence"])
+        self.assertTrue(any("older than 14 days" in w for w in stale_rep["warnings"]))
 
 
 if __name__ == "__main__":

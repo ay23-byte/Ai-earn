@@ -1011,6 +1011,16 @@ class MarketplaceEngine:
                 self._audit(conn, now, owner, "marketplace_listing_approved", "marketplace_listing", listing_id)
             return self.get_listing(token, listing_id)
 
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            latest_job = conn.execute(
+                "SELECT status, qa_report_json FROM product_jobs WHERE owner_id=? AND product_id=? ORDER BY updated_at DESC, id DESC LIMIT 1",
+                (owner, listing["product_id"]),
+            ).fetchone()
+            if latest_job is not None:
+                qa_data = json.loads(latest_job["qa_report_json"]) if latest_job["qa_report_json"] else {}
+                if latest_job["status"] == "failed" or not bool(qa_data.get("passed", False)):
+                    raise MarketplaceEngineError("Cannot publish product whose latest QA build job has not passed.")
+
         if publisher is not None and _CHANNELS[provider]["supports_api_publish"]:
             publish_payload = dict(listing)
             publish_payload["publish_active"] = bool(publish_active)

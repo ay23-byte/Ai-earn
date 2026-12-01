@@ -175,7 +175,9 @@ class OpportunityAgent:
     def get_analysis(self, token: str, analysis_id: str) -> dict[str, Any]:
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
             row = conn.execute(
-                "SELECT * FROM opportunity_analyses WHERE id=? AND owner_id=?",
+                "SELECT a.*, o.source_type, o.connector_id, o.source_url, o.budget_paise, o.deadline_at, o.risk_level, o.skill_tags "
+                "FROM opportunity_analyses a LEFT JOIN opportunities o ON o.id=a.opportunity_id AND o.owner_id=a.owner_id "
+                "WHERE a.id=? AND a.owner_id=?",
                 (analysis_id, owner),
             ).fetchone()
             if row is None:
@@ -188,12 +190,16 @@ class OpportunityAgent:
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
             if opportunity_id:
                 rows = conn.execute(
-                    "SELECT * FROM opportunity_analyses WHERE owner_id=? AND opportunity_id=? ORDER BY created_at DESC, id DESC LIMIT ?",
+                    "SELECT a.*, o.source_type, o.connector_id, o.source_url, o.budget_paise, o.deadline_at, o.risk_level, o.skill_tags "
+                    "FROM opportunity_analyses a LEFT JOIN opportunities o ON o.id=a.opportunity_id AND o.owner_id=a.owner_id "
+                    "WHERE a.owner_id=? AND a.opportunity_id=? ORDER BY a.created_at DESC, a.id DESC LIMIT ?",
                     (owner, opportunity_id, limit),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT * FROM opportunity_analyses WHERE owner_id=? ORDER BY created_at DESC, id DESC LIMIT ?",
+                    "SELECT a.*, o.source_type, o.connector_id, o.source_url, o.budget_paise, o.deadline_at, o.risk_level, o.skill_tags "
+                    "FROM opportunity_analyses a LEFT JOIN opportunities o ON o.id=a.opportunity_id AND o.owner_id=a.owner_id "
+                    "WHERE a.owner_id=? ORDER BY a.created_at DESC, a.id DESC LIMIT ?",
                     (owner, limit),
                 ).fetchall()
             return [self._row_to_dict(r) for r in rows]
@@ -250,6 +256,14 @@ class OpportunityAgent:
 
     @staticmethod
     def _row_to_dict(row) -> dict[str, Any]:
+        keys = set(row.keys())
+        src_type = row["source_type"] if "source_type" in keys else ""
+        conn_id = row["connector_id"] if "connector_id" in keys else ""
+        src_url = row["source_url"] if "source_url" in keys else ""
+        budget = int(row["budget_paise"] or 0) if "budget_paise" in keys else 0
+        deadline = int(row["deadline_at"] or 0) if "deadline_at" in keys else 0
+        risk_lvl = row["risk_level"] if "risk_level" in keys else "unknown"
+        skill_tags = row["skill_tags"] if "skill_tags" in keys else ""
         return {
             "id": row["id"],
             "opportunity_id": row["opportunity_id"],
@@ -261,5 +275,18 @@ class OpportunityAgent:
             "project_plan": json.loads(row["project_plan_json"]),
             "cover_letter_draft": row["cover_letter_draft"],
             "verification": row["verification"],
+            "provenance": {
+                "source_type": src_type or "manual",
+                "connector_id": conn_id or "",
+                "source_url": src_url or "",
+                "verification_status": row["verification"],
+            },
+            "eligibility": {
+                "required_skills": [s.strip() for s in str(skill_tags or "").split(",") if s.strip()],
+                "estimated_effort_hours": row["effort_hours"],
+                "potential_reward_paise": budget,
+                "deadline_at": deadline,
+                "risk_level": risk_lvl or "unknown",
+            },
             "created_at": row["created_at"],
         }
