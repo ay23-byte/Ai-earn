@@ -4,7 +4,7 @@ This service deliberately reports assertions, drafts and payment observations
 separately. No local record in the current schema is evidence of received money.
 It is an internal application service, not an HTTP or public API.
 """
-from typing import cast
+from typing import Any, cast
 from .financial_math import net_cash_paise
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage
@@ -61,7 +61,7 @@ class DashboardMetrics:
             pass
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             version = _schema_version(conn)
-            result = {
+            result: dict[str, Any] = {
                 "generated_at": now,
                 "schema_version": version,
                 "read_only": True,
