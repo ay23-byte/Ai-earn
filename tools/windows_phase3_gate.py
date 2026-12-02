@@ -64,6 +64,14 @@ _FOCUS = (
     "tests.test_phase3_completion",
     "tests.test_phase5_completion",
     "tests.test_service_workspace",
+    "tests.test_pr1_integration_boundaries",
+    "tests.test_pr2_opportunity_proposal",
+    "tests.test_pr3_product_factory",
+    "tests.test_pr4_marketplace",
+    "tests.test_pr5_finance_reconciliation",
+    "tests.test_pr6_agents_scheduler",
+    "tests.test_pr7_dashboard_e2e",
+    "tests.test_pr8_security_hardening",
 )
 _WINDOWS_AUTH = "tests.test_windows_auth.WindowsAuthenticationTests."
 # Explicitly POSIX-specific tests; any newly skipped required test fails closed.

@@ -11,10 +11,10 @@ It is an earning-workflow tool, not an income guarantee, autonomous client-acqui
 - **CRM & projects:** owner-scoped customer records, notes and requirements, customer-linked projects, project task lifecycle and execution history.
 - **Digital Product Research & Product Factory:** 9-factor opportunity scoring with live SSRF-safe HTTP evidence verification (`evidence_checked` only on HTTP 2xx) and GitHub competitor signal lookup; deterministic stdlib generators and QA pipeline producing downloadable ZIP packages across all 5 formats (`pdf_ebook`, `spreadsheet_xlsx`, `notion_template`, `python_tool`, `website_asset`).
 - **Marketplace Distribution, Sales Sync & Marketing Studio:** truthful API draft/active status for Shopify/Etsy (including Etsy digital-file upload), manual export pack workflow (`manual_publication_required` until confirmed), idempotent sales/order/fee/refund reconciliation (`gumroad`, `lemonsqueezy`, `shopify`, `etsy`), and editable marketing asset drafts.
-- **Orders, invoices & finance:** convert accepted customer-linked proposals into orders; create/issue invoices with local PDF artifacts; ledger, expense/fee/refund tracking, and strict separation between pipeline estimates, unverified sales/payments, and operator-verified settled cash.
-- **AI assistance & Multi-Agent Orchestrator:** local Ollama/provider abstraction, read/draft/consequential permission tiers, TTL-bound human approvals, scheduled background cycle (`run_scheduled_cycle` / `AgentScheduler`) with stale-lease recovery, and emergency stop controls.
-- **Dashboard and workspace API:** authenticated local workspace endpoints and 17-section SPA UI, with the read-only snapshot workflow retained as an offline fallback.
-- **Security and recovery:** local authentication, owner-scoped data access, audit/idempotency records, private database paths, schema v31 integrity checks, backup and recovery tooling.
+- **Orders, invoices & finance:** convert accepted customer-linked proposals into orders; create/issue invoices with local PDF artifacts; ledger, expense/fee/partial-refund/chargeback/FX-difference tracking, tolerance-aware bank CSV statement reconciliation, and strict separation between pipeline estimates, unverified sales/payments, and operator-verified settled cash.
+- **AI assistance & Multi-Agent Orchestrator:** local Ollama/provider abstraction, read/draft/consequential permission tiers, TTL-bound human approvals, scheduled background cycle (`run_scheduled_cycle` / `AgentScheduler`) with HTTP pause/resume/start/stop controls, failure classification (`permanent` vs `transient`), exponential retry backoff, stale-lease recovery, and emergency stop controls.
+- **Dashboard and workspace API:** authenticated local workspace endpoints and 17-section SPA UI (with UI controls for draft proposal editing, refunds/fees/chargebacks/FX logging & verification, CSV statement upload & reconciliation reporting, and scheduler controls), plus the read-only snapshot workflow retained as an offline fallback.
+- **Security and recovery:** local authentication, owner-scoped data access, audit/idempotency records, private database paths, schema v33 integrity checks, backup and recovery tooling.
 
 The feature set is evolving. Local task completion does not prove that an external deliverable was sent or accepted. A local invoice or synced marketplace order does not prove bank settlement (`payment_records.verified` remains `0` until explicitly reconciled).
 
@@ -27,7 +27,7 @@ The feature set is evolving. Local task completion does not prove that an extern
 - Keep backups; do not delete, overwrite, or reset an existing database as a troubleshooting shortcut.
 - Ai-earn does not guarantee earnings or independently obtain paying clients.
 
-See [the current release checkpoint](docs/CURRENT_RELEASE_CHECKPOINT.md), [production-readiness gate](docs/PRODUCTION_READINESS.md), [security review](docs/SECURITY_REVIEW.md), and [payments boundary](docs/PAYMENTS.md).
+See [the current release checkpoint](docs/CURRENT_RELEASE_CHECKPOINT.md), [Phase 4 acceptance report](docs/PHASE_4_ACCEPTANCE_REPORT.md), [production-readiness gate](docs/PRODUCTION_READINESS.md), [security review](docs/SECURITY_REVIEW.md), and [payments boundary](docs/PAYMENTS.md).
 
 ## Supported local setup (Windows-first)
 

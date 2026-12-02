@@ -40,7 +40,11 @@ def scan_secrets() -> list[str]:
     if (ROOT / ".env").exists():
         offenders.append(".env file present in repo — keep secrets outside the repository")
 
-    for path in (ROOT / "dashboard" / "app.js", ROOT / "dashboard" / "connected.html"):
+    for path in (
+        ROOT / "dashboard" / "app.html",
+        ROOT / "dashboard" / "app.js",
+        ROOT / "dashboard" / "connected.html",
+    ):
         if path.exists() and "0.0.0.0" in path.read_text(encoding="utf-8", errors="ignore"):
             offenders.append(f"{path}: must not bind 0.0.0.0 with local SQLite")
     return offenders
