@@ -76,7 +76,8 @@ The current domain model does not expose generic deletion for these resources, s
 - `POST /api/v1/workspace/settlement/reconcile` (supports optional `tolerance_paise`, `tolerance_bps`, `allow_fx_adjustment`, and CSV columns `source_currency`, `source_amount_minor`, `note`), `POST /api/v1/workspace/settlement/{payment_id}/confirm`, `GET /api/v1/workspace/settlement/{payment_id}/evidence`
 - `GET /api/v1/workspace/earnings-intel`
 - `GET /api/v1/workspace/agents`, `POST /api/v1/workspace/agents/run`, `POST /api/v1/workspace/agents/cycle`, `POST /api/v1/workspace/agents/recover`, `POST /api/v1/workspace/agents/emergency-stop`
-- `POST /api/v1/workspace/agents/runs/{id}/approve`, `POST /api/v1/workspace/agents/runs/{id}/cancel`, `POST /api/v1/workspace/agents/runs/{id}/retry`
+- `GET /api/v1/workspace/agents/scheduler`, `POST /api/v1/workspace/agents/scheduler/pause`, `POST /api/v1/workspace/agents/scheduler/resume`, `POST /api/v1/workspace/agents/scheduler/start`, `POST /api/v1/workspace/agents/scheduler/stop`
+- `POST /api/v1/workspace/agents/runs/{id}/approve`, `POST /api/v1/workspace/agents/runs/{id}/cancel`, `POST /api/v1/workspace/agents/runs/{id}/retry`, `GET /api/v1/workspace/agents/runs/{id}/classification`
 
 ## AI assistant API
 
