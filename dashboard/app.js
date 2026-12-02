@@ -815,9 +815,9 @@ async function apiJson(path, options) {
 
 const LIVE_RESOURCES = {
   projects:{title:"Client projects",fields:[["customer_id","Customer","select",true],["title","Project title","text",true],["description","Project scope / description","textarea",false],["priority","Priority (0–9)","number",false],["deadline_at","Deadline (Unix seconds; optional)","number",false]],actions:{draft:["submit_for_review"],pending_review:["approve","reject"],approved:["start","cancel"],scheduled:["start","cancel"],in_progress:["complete","cancel"]}},
-  opportunities:{title:"Opportunity records",fields:[["title","Title","text",true],["source_url","Source URL","url",true],["budget_paise","Budget (paise)","number",true],["deadline_at","Deadline (Unix seconds; optional)","number",false],["risk_level","Risk: low / medium / high / unknown","text",false],["skill_tags","Skills / tags","text",false]],actions:{discovered:["vetted","archived","dismissed"],vetted:["pursuing","archived","dismissed"],pursuing:["archived","dismissed"]}},
+  opportunities:{title:"Opportunity records",fields:[["title","Title","text",true],["source_url","Source URL","url",true],["budget_paise","Budget (paise)","number",true],["deadline_at","Deadline (Unix seconds; optional)","number",false],["risk_level","Risk: low / medium / high / unknown","text",false],["skill_tags","Skills / tags","text",false]],actions:{discovered:["vetted","select","archived","dismissed"],vetted:["pursuing","select","archived","dismissed"],pursuing:["archived","dismissed"]}},
   services:{title:"Service catalog",fields:[["title","Service title","text",true],["scope","Scope","textarea",true],["deliverable","Deliverable","text",true],["price_paise","Price (paise)","number",true],["revisions","Revisions","number",true]],actions:{draft:["publish","archive"],published:["archive"]}},
-  proposals:{title:"Proposals",fields:[["service_id","Service","select",true],["customer_id","Customer (optional)","select",false],["title","Proposal title","text",true],["description","Description","textarea",true],["price_paise","Price (paise)","number",true],["delivery_days","Delivery days","number",true]],actions:{draft:["send"],sent:["accept","reject","cancel"],rejected:["archive"],accepted:["archive"]}},
+  proposals:{title:"Proposals",fields:[["service_id","Service","select",true],["customer_id","Customer (optional)","select",false],["title","Proposal title","text",true],["description","Description","textarea",true],["price_paise","Price (paise)","number",true],["delivery_days","Delivery days","number",true]],actions:{draft:["approve","send"],sent:["accept","reject","cancel"],rejected:["archive"],accepted:["archive"]}},
   orders:{title:"Customer orders",fields:[["proposal_id","Accepted proposal","select",true]],actions:{draft:["cancel"]}},
   customers:{title:"Customer CRM",fields:[["name","Customer name","text",true],["contact","Email / contact","text",true],["source","Lead source","text",false]],actions:{lead:["contacted","rejected"],contacted:["converted","rejected"]}},
   communications:{title:"Client communications",fields:[["customer_id","Customer","select",true],["channel","Channel (e.g. email, call, chat)","text",true],["body","Message summary / body","textarea",true]],actions:{draft:["send","archive"],sent:["archive"]}},
@@ -882,8 +882,8 @@ function populateLiveSelects() {
 }
 
 function liveItemSummary(item) {
-  const preferred = ["title", "name", "status", "provider", "verified", "contact", "channel", "source_url", "problem", "target_buyer", "description", "body", "note", "amount_paise", "budget_paise", "price_paise", "proposed_price_paise", "category", "kind", "due_at"];
-  return preferred.filter((k) => item[k] !== undefined && item[k] !== null && item[k] !== "").slice(0, 7).map((k) => {
+  const preferred = ["title", "name", "status", "approval_status", "submission_status", "submission_channel", "submission_ref", "opportunity_id", "provider", "verified", "contact", "channel", "source_url", "problem", "target_buyer", "description", "body", "note", "amount_paise", "budget_paise", "price_paise", "proposed_price_paise", "category", "kind", "due_at"];
+  return preferred.filter((k) => item[k] !== undefined && item[k] !== null && item[k] !== "").slice(0, 8).map((k) => {
     const v = k==="verified"?(item[k]===1?"VERIFIED":"UNVERIFIED"):(k.endsWith("_paise")&&Number.isSafeInteger(item[k])?rupees(item[k]):(k==="due_at"&&Number.isSafeInteger(item[k])?new Date(item[k]*1000).toLocaleDateString():String(item[k])));
     const label = k === "verified" ? "payment verification" : k.replaceAll("_", " ");
     return "<span><b>" + escapeHtml(label) + "</b> " + escapeHtml(v.slice(0, 180)) + "</span>";
@@ -894,6 +894,12 @@ function liveActionButtons(resource, item) {
   const actions = LIVE_RESOURCES[resource].actions || {};
   const names = actions[item.status] || [];
   let html = names.map((action) => '<button type="button" class="button ghost" data-live-action="' + escapeHtml(action) + '" data-live-id="' + escapeHtml(item.task_id || item.id) + '" data-live-resource="' + resource + '">' + escapeHtml(action.replaceAll("_", " ")) + "</button>").join("");
+  if (resource === "proposals" && item.status === "draft") {
+    html += '<button type="button" class="button ghost" data-proposal-edit="' + escapeHtml(item.id) + '">Edit proposal</button>';
+  }
+  if (resource === "proposals" && (item.status === "sent" || item.status === "accepted" || item.status === "rejected")) {
+    html += '<button type="button" class="button ghost" data-proposal-track="' + escapeHtml(item.id) + '">Track submission</button>';
+  }
   if (resource === "proposals" && item.status === "accepted" && item.customer_id) {
     html += '<button type="button" class="button" data-pipeline-convert="order" data-source-id="' + escapeHtml(item.id) + '">Convert to order</button>';
   }
@@ -988,6 +994,45 @@ function toggleServiceEditor(recordEl, item) {
     '<label class="live-field">Deliverable<input name="deliverable" value="' + escapeHtml(item.deliverable || "") + '" required></label>' +
     "</div>" +
     '<div class="form-actions"><button class="button primary" type="submit">Save changes</button><button class="button ghost" type="button" data-cancel-edit>Cancel</button></div>';
+  recordEl.querySelector(".live-record-main").appendChild(editor);
+}
+
+function toggleProposalEditor(recordEl, item) {
+  const existing = recordEl.querySelector("[data-proposal-edit-id], [data-proposal-track-id]");
+  if (existing) { existing.remove(); return; }
+  const editor = document.createElement("form");
+  editor.className = "live-inline-edit";
+  editor.dataset.proposalEditId = item.id;
+  editor.innerHTML =
+    '<div class="live-form-grid">' +
+    '<label class="live-field">Proposal title<input name="title" value="' + escapeHtml(item.title || "") + '" required></label>' +
+    '<label class="live-field">Price (paise)<input name="price_paise" type="number" min="0" step="1" value="' + escapeHtml(String(item.price_paise || 0)) + '" required></label>' +
+    '<label class="live-field">Delivery days<input name="delivery_days" type="number" min="1" max="365" step="1" value="' + escapeHtml(String(item.delivery_days || 1)) + '" required></label>' +
+    '<label class="live-field">Proposal description<textarea name="description" rows="3" required>' + escapeHtml(item.description || "") + "</textarea></label>" +
+    "</div>" +
+    '<div class="form-actions"><button class="button primary" type="submit">Save proposal</button><button class="button ghost" type="button" data-cancel-edit>Cancel</button></div>';
+  recordEl.querySelector(".live-record-main").appendChild(editor);
+}
+
+function toggleProposalSubmissionTracker(recordEl, item) {
+  const existing = recordEl.querySelector("[data-proposal-edit-id], [data-proposal-track-id]");
+  if (existing) { existing.remove(); return; }
+  const statuses = ["submitted", "acknowledged", "won", "lost", "withdrawn"];
+  const cur = item.submission_status && statuses.includes(item.submission_status) ? item.submission_status : "submitted";
+  const editor = document.createElement("form");
+  editor.className = "live-inline-edit";
+  editor.dataset.proposalTrackId = item.id;
+  editor.innerHTML =
+    '<div class="live-form-grid">' +
+    '<label class="live-field">Submission status<select name="submission_status">' +
+    statuses.map((s) => '<option value="' + s + '"' + (s === cur ? " selected" : "") + ">" + s + "</option>").join("") +
+    "</select></label>" +
+    '<label class="live-field">Channel<input name="submission_channel" maxlength="64" placeholder="e.g. email, upwork, github" value="' + escapeHtml(item.submission_channel || "") + '"></label>' +
+    '<label class="live-field">External reference<input name="submission_ref" maxlength="200" placeholder="e.g. thread-id or portal ref" value="' + escapeHtml(item.submission_ref || "") + '"></label>' +
+    '<label class="live-field">Submission URL<input name="submission_url" type="url" maxlength="500" placeholder="https://..." value="' + escapeHtml(item.submission_url || "") + '"></label>' +
+    '<label class="live-field">Submission notes<textarea name="submission_notes" rows="2">' + escapeHtml(item.submission_notes || "") + "</textarea></label>" +
+    "</div>" +
+    '<div class="form-actions"><button class="button primary" type="submit">Save tracking</button><button class="button ghost" type="button" data-cancel-edit>Cancel</button></div>';
   recordEl.querySelector(".live-record-main").appendChild(editor);
 }
 
@@ -1118,6 +1163,59 @@ function initWorkspaceCrud() {
         return;
       }
 
+      const propEditForm = e.target.closest("[data-proposal-edit-id]");
+      if (propEditForm) {
+        e.preventDefault();
+        if (!apiState.account) { showToast("Sign in to edit proposals.", "error"); return; }
+        const id = propEditForm.dataset.proposalEditId;
+        const payload = {
+          title: propEditForm.elements.namedItem("title").value.trim(),
+          description: propEditForm.elements.namedItem("description").value.trim(),
+          price_paise: Number(propEditForm.elements.namedItem("price_paise").value),
+          delivery_days: Number(propEditForm.elements.namedItem("delivery_days").value),
+        };
+        try {
+          await apiJson("/api/v1/workspace/proposals/" + encodeURIComponent(id), {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json", "X-CSRF-Token": apiState.csrf, "Idempotency-Key": liveIdempotencyKey() },
+            body: JSON.stringify(payload),
+          });
+          showToast("Proposal updated (human approval required before sending).", "success");
+          await loadLiveResource("proposals");
+          await refreshAuditAndDiagnostics();
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+        return;
+      }
+
+      const propTrackForm = e.target.closest("[data-proposal-track-id]");
+      if (propTrackForm) {
+        e.preventDefault();
+        if (!apiState.account) { showToast("Sign in to track submissions.", "error"); return; }
+        const id = propTrackForm.dataset.proposalTrackId;
+        const payload = {
+          submission_status: propTrackForm.elements.namedItem("submission_status").value,
+          submission_channel: propTrackForm.elements.namedItem("submission_channel").value.trim(),
+          submission_ref: propTrackForm.elements.namedItem("submission_ref").value.trim(),
+          submission_url: propTrackForm.elements.namedItem("submission_url").value.trim(),
+          submission_notes: propTrackForm.elements.namedItem("submission_notes").value.trim(),
+        };
+        try {
+          await apiJson("/api/v1/workspace/proposals/" + encodeURIComponent(id) + "/actions/track_submission", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-CSRF-Token": apiState.csrf, "Idempotency-Key": liveIdempotencyKey() },
+            body: JSON.stringify(payload),
+          });
+          showToast("Submission tracking updated.", "success");
+          await loadLiveResource("proposals");
+          await refreshAuditAndDiagnostics();
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+        return;
+      }
+
       const detailForm = e.target.closest("[data-customer-detail-kind]");
       if (detailForm) {
         e.preventDefault();
@@ -1194,6 +1292,24 @@ function initWorkspaceCrud() {
         const item = (liveRecordCache.services || []).find((x) => x.id === id);
         const recordEl = edit.closest(".live-record");
         if (item && recordEl) toggleServiceEditor(recordEl, item);
+        return;
+      }
+      const propEditBtn = e.target.closest("[data-proposal-edit]");
+      if (propEditBtn) {
+        if (!apiState.account) { showToast("Sign in to edit proposals.", "error"); return; }
+        const id = propEditBtn.dataset.proposalEdit;
+        const item = (liveRecordCache.proposals || []).find((x) => x.id === id);
+        const recordEl = propEditBtn.closest(".live-record");
+        if (item && recordEl) toggleProposalEditor(recordEl, item);
+        return;
+      }
+      const propTrackBtn = e.target.closest("[data-proposal-track]");
+      if (propTrackBtn) {
+        if (!apiState.account) { showToast("Sign in to track submissions.", "error"); return; }
+        const id = propTrackBtn.dataset.proposalTrack;
+        const item = (liveRecordCache.proposals || []).find((x) => x.id === id);
+        const recordEl = propTrackBtn.closest(".live-record");
+        if (item && recordEl) toggleProposalSubmissionTracker(recordEl, item);
         return;
       }
       const convert = e.target.closest("[data-pipeline-convert]");
@@ -2048,6 +2164,7 @@ async function refreshEarnOsEngines() {
             " · Risk: " + escapeHtml(it.risk_level || "unknown") + " · " + rupees(it.budget_paise || 0) + "</small>" +
             '<div class="live-record-details"><span>Matched skills: ' + escapeHtml((rd.matched_skills || []).join(", ") || "none") + "</span></div></div>" +
             '<div class="live-record-actions">' +
+            '<button type="button" class="button ghost" data-opp-select="' + escapeHtml(it.id) + '">Select for proposal</button>' +
             '<button type="button" class="button ghost" data-opp-analyze="' + escapeHtml(it.id) + '">Analyze fit</button>' +
             '<button type="button" class="button" data-opp-draft="' + escapeHtml(it.id) + '">Prepare draft</button>' +
             "</div></article>";
@@ -2316,11 +2433,23 @@ function initEarnOsEngines() {
   const radarList = $("intelRadarList");
   if (radarList) {
     radarList.addEventListener("click", async (e) => {
+      const selBtn = e.target.closest("[data-opp-select]");
       const anBtn = e.target.closest("[data-opp-analyze]");
       const drBtn = e.target.closest("[data-opp-draft]");
       if (!apiState.account) return;
       const out = $("oppAgentOutput");
-      if (anBtn) {
+      if (selBtn) {
+        try {
+          const res = await apiJson("/api/v1/workspace/opportunities/" + encodeURIComponent(selBtn.dataset.oppSelect) + "/actions/select", {
+            method: "POST",
+            headers: hdrs(),
+            body: "{}",
+          });
+          if (out) out.textContent = JSON.stringify(res, null, 2);
+          showToast("Opportunity validated and selected for proposal drafting.", "success");
+          await Promise.all([refreshEarnOsEngines(), loadLiveResource("opportunities")]);
+        } catch (err) { showToast(err.message, "error"); }
+      } else if (anBtn) {
         try {
           const res = await apiJson("/api/v1/workspace/opp-agent/analyze", {
             method: "POST",
@@ -2337,11 +2466,60 @@ function initEarnOsEngines() {
             headers: hdrs(),
             body: JSON.stringify({ opportunity_id: drBtn.dataset.oppDraft }),
           });
-          if (out) out.textContent = res.proposal_draft ? (res.proposal_draft.description || JSON.stringify(res, null, 2)) : JSON.stringify(res, null, 2);
-          showToast("Editable proposal draft saved (not sent).", "success");
-          await loadLiveResource("proposals");
+          if (out) out.textContent = res.proposal ? (res.proposal.description || JSON.stringify(res, null, 2)) : JSON.stringify(res, null, 2);
+          showToast("Editable proposal draft saved (human approval required before sending).", "success");
+          await Promise.all([loadLiveResource("proposals"), refreshAuditAndDiagnostics()]);
         } catch (err) { showToast(err.message, "error"); }
       }
+    });
+  }
+
+  const checkDupBtn = $("checkDuplicatesBtn");
+  const dupOut = $("oppDuplicatesOutput");
+  async function loadDuplicatesView() {
+    if (!apiState.account || !dupOut) return;
+    const res = await apiJson("/api/v1/workspace/intel/duplicates");
+    const groups = res.duplicate_groups || [];
+    dupOut.innerHTML = groups.length
+      ? groups.map((g) =>
+          '<article class="live-record"><div class="live-record-main"><strong>Duplicate candidate (' + escapeHtml(g.match_reason) + ")</strong>" +
+          "<small>" + escapeHtml(g.duplicate_title) + " → " + escapeHtml(g.canonical_title) + "</small></div>" +
+          '<div class="live-record-actions">' +
+          (g.already_linked
+            ? '<span class="pill">Linked</span>'
+            : '<button type="button" class="button ghost" data-link-dup="' + escapeHtml(g.duplicate_opportunity_id) +
+              '" data-canon-opp="' + escapeHtml(g.canonical_opportunity_id) +
+              '" data-match-reason="' + escapeHtml(g.match_reason) + '">Link duplicate</button>') +
+          "</div></article>"
+        ).join("")
+      : '<div class="empty">No duplicate opportunities detected.</div>';
+  }
+  if (checkDupBtn) {
+    checkDupBtn.addEventListener("click", async () => {
+      if (!apiState.account) { showToast("Sign in first.", "error"); return; }
+      try {
+        await loadDuplicatesView();
+        showToast("Duplicate check complete.", "success");
+      } catch (err) { showToast(err.message, "error"); }
+    });
+  }
+  if (dupOut) {
+    dupOut.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-link-dup]");
+      if (!btn || !apiState.account) return;
+      try {
+        await apiJson("/api/v1/workspace/intel/duplicates/link", {
+          method: "POST",
+          headers: hdrs(),
+          body: JSON.stringify({
+            opportunity_id: btn.dataset.linkDup,
+            canonical_opportunity_id: btn.dataset.canonOpp,
+            match_reason: btn.dataset.matchReason || "manual_merge",
+          }),
+        });
+        showToast("Duplicate linked to canonical opportunity.", "success");
+        await loadDuplicatesView();
+      } catch (err) { showToast(err.message, "error"); }
     });
   }
 

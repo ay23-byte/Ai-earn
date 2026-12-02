@@ -217,6 +217,14 @@ class OpportunityIntelService:
             if not 1 <= len(query) <= 256:
                 raise OpportunityIntelError("Invalid GitHub query.")
             cfg["query"] = query
+        elif source_kind == "manual_url":
+            if "entries" not in cfg and isinstance(cfg.get("url"), str) and cfg["url"].strip():
+                try:
+                    valid_url = validate_public_fetch_url(cfg["url"])
+                except ConnectorError as exc:
+                    raise OpportunityIntelError(str(exc)) from exc
+                cfg["entries"] = [{"title": source_name.strip(), "source_url": valid_url}]
+                cfg["url"] = valid_url
 
         cats = _clean_str_list(categories or (["software_contract", "bug_bounty"] if source_kind == "github_public" else ["remote_contract"]))
         for c in cats:
@@ -510,21 +518,25 @@ class OpportunityIntelService:
         deadline_at: int = 0,
         risk_level: str = "unknown",
         skill_tags: str = "",
+        allow_title_duplicate: bool = False,
     ) -> dict[str, Any]:
         try:
             canon = canonicalize_url(source_url)
         except ConnectorError as exc:
             raise OpportunityIntelError(str(exc)) from exc
+        norm_title = _norm_title(title)
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
             _version_check(conn)
-            rows = conn.execute("SELECT id, title, source_url FROM opportunities WHERE owner_id=?", (owner,)).fetchall()
+            rows = conn.execute("SELECT id, title, source_url FROM opportunities WHERE owner_id=? ORDER BY created_at ASC, id ASC", (owner,)).fetchall()
             for r in rows:
                 try:
                     existing_canon = canonicalize_url(r["source_url"])
                 except Exception:
                     existing_canon = r["source_url"]
                 if existing_canon == canon:
-                    return {"id": r["id"], "deduplicated": True, "canonical_url": canon}
+                    return {"id": r["id"], "deduplicated": True, "match_reason": "canonical_url", "canonical_url": canon}
+                if not allow_title_duplicate and norm_title and _norm_title(r["title"]) == norm_title:
+                    return {"id": r["id"], "deduplicated": True, "match_reason": "normalized_title", "canonical_url": canon}
         op_key = f"manual_{hashlib.sha256(canon.encode('utf-8')).hexdigest()[:20]}"
         created = self._opportunities.create(
             token,
@@ -537,7 +549,151 @@ class OpportunityIntelService:
             skill_tags=skill_tags,
             source_type="manual",
         )
-        return {"id": created, "deduplicated": False, "canonical_url": canon}
+        return {"id": created, "deduplicated": False, "match_reason": None, "canonical_url": canon}
+
+    def find_duplicates(self, token: str) -> dict[str, Any]:
+        """Detect canonical-URL and normalized-title duplicates across owner opportunities."""
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            _version_check(conn)
+            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            rows = conn.execute(
+                "SELECT id, title, source_url, source_type, status, created_at FROM opportunities WHERE owner_id=? ORDER BY created_at ASC, id ASC",
+                (owner,),
+            ).fetchall()
+            links: list[dict[str, Any]] = []
+            linked_ids: set[str] = set()
+            if ver >= 32:
+                link_rows = conn.execute(
+                    "SELECT * FROM opportunity_links WHERE owner_id=? ORDER BY created_at ASC, id ASC",
+                    (owner,),
+                ).fetchall()
+                links = [dict(lr) for lr in link_rows]
+                linked_ids = {lr["opportunity_id"] for lr in link_rows}
+
+        by_url: dict[str, list[dict[str, Any]]] = {}
+        by_title: dict[str, list[dict[str, Any]]] = {}
+        for r in rows:
+            item = dict(r)
+            try:
+                canon = canonicalize_url(item["source_url"])
+            except Exception:
+                canon = item["source_url"]
+            item["canonical_url"] = canon
+            item["normalized_title"] = _norm_title(item["title"])
+            item["linked"] = item["id"] in linked_ids
+            by_url.setdefault(canon, []).append(item)
+            if item["normalized_title"]:
+                by_title.setdefault(item["normalized_title"], []).append(item)
+
+        groups: list[dict[str, Any]] = []
+        seen_pairs: set[tuple[str, str]] = set()
+        for reason, bucket in (("canonical_url", by_url), ("normalized_title", by_title)):
+            for key_val, items in bucket.items():
+                if len(items) < 2:
+                    continue
+                canonical = items[0]
+                for dup in items[1:]:
+                    pair = (canonical["id"], dup["id"])
+                    if pair in seen_pairs:
+                        continue
+                    seen_pairs.add(pair)
+                    groups.append({
+                        "match_reason": reason,
+                        "match_key": key_val,
+                        "canonical_opportunity_id": canonical["id"],
+                        "duplicate_opportunity_id": dup["id"],
+                        "canonical_title": canonical["title"],
+                        "duplicate_title": dup["title"],
+                        "already_linked": dup["id"] in linked_ids,
+                    })
+        return {
+            "duplicate_groups": groups,
+            "linked_duplicates": links,
+            "total_candidates": len(groups),
+        }
+
+    def link_duplicate(
+        self,
+        token: str,
+        opportunity_id: str,
+        canonical_opportunity_id: str,
+        *,
+        match_reason: str = "manual_merge",
+    ) -> dict[str, Any]:
+        """Persist an owner-scoped duplicate relationship between two opportunities."""
+        if match_reason not in {"canonical_url", "normalized_title", "manual_merge"}:
+            raise OpportunityIntelError("match_reason must be canonical_url, normalized_title, or manual_merge.")
+        if opportunity_id == canonical_opportunity_id:
+            raise OpportunityIntelError("Cannot link an opportunity to itself.")
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            _version_check(conn)
+            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            if ver < 32:
+                raise StateStorageError("State schema version 32 is required for duplicate linking.")
+            dup = conn.execute("SELECT * FROM opportunities WHERE id=? AND owner_id=?", (opportunity_id, owner)).fetchone()
+            canon = conn.execute("SELECT * FROM opportunities WHERE id=? AND owner_id=?", (canonical_opportunity_id, owner)).fetchone()
+            if dup is None or canon is None:
+                raise AccessDenied("Access denied.")
+            try:
+                canon_url = canonicalize_url(canon["source_url"])
+            except Exception:
+                canon_url = canon["source_url"]
+            norm_title = (_norm_title(canon["title"]) or canon["title"])[:200]
+            existing = conn.execute(
+                "SELECT id FROM opportunity_links WHERE opportunity_id=? AND owner_id=?",
+                (opportunity_id, owner),
+            ).fetchone()
+            if existing is not None:
+                link_id = existing["id"]
+                conn.execute(
+                    "UPDATE opportunity_links SET canonical_opportunity_id=?, canonical_url=?, normalized_title=?, match_reason=? WHERE id=? AND owner_id=?",
+                    (canonical_opportunity_id, canon_url, norm_title, match_reason, link_id, owner),
+                )
+            else:
+                link_id = secrets.token_hex(16)
+                conn.execute(
+                    "INSERT INTO opportunity_links(id, owner_id, opportunity_id, canonical_opportunity_id, canonical_url, normalized_title, match_reason, created_at) "
+                    "VALUES(?,?,?,?,?,?,?,?)",
+                    (link_id, owner, opportunity_id, canonical_opportunity_id, canon_url, norm_title, match_reason, now),
+                )
+            conn.execute(
+                "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                (now, owner, "opportunity_duplicate_linked", "opportunity_link", link_id),
+            )
+            row = conn.execute("SELECT * FROM opportunity_links WHERE id=? AND owner_id=?", (link_id, owner)).fetchone()
+            return dict(row)
+
+    def select_for_proposal(
+        self,
+        token: str,
+        opportunity_id: str,
+        *,
+        operation_key: str,
+    ) -> dict[str, Any]:
+        """Validate, evaluate, and advance an opportunity to pursuing for proposal drafting."""
+        opp = self._opportunities.get(token, opportunity_id)
+        if opp["status"] in {"dismissed", "archived"}:
+            raise OpportunityIntelError(f"Cannot select a {opp['status']} opportunity.")
+        now = int(time.time())
+        deadline = int(opp.get("deadline_at") or 0)
+        if deadline > 0 and deadline < now:
+            raise OpportunityIntelError("Cannot select an expired opportunity.")
+        from .opportunities import verify_source_tos
+        verify_source_tos(opp["source_url"])
+        status = opp["status"]
+        if status == "discovered":
+            self._opportunities.vetted(token, opportunity_id, operation_key=f"{operation_key}_vet"[:128])
+            status = "vetted"
+        if status == "vetted":
+            self._opportunities.pursuing(token, opportunity_id, operation_key=f"{operation_key}_pursue"[:128])
+        updated = self._opportunities.get(token, opportunity_id)
+        radar_list = self.rank_radar(token, limit=100)
+        radar_match = next((r.get("radar") for r in radar_list if r["id"] == opportunity_id), None)
+        return {
+            "opportunity": updated,
+            "radar": radar_match,
+            "selected_for_proposal": updated["status"] == "pursuing",
+        }
 
     # ---- Transparent Multi-Factor Scoring & Verification Engine -----------
 

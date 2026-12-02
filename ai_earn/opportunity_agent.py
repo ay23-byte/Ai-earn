@@ -216,9 +216,51 @@ class OpportunityAgent:
         service_id: str | None = None,
         customer_id: str | None = None,
         operation_key: str,
+        allow_multiple: bool = False,
     ) -> dict[str, Any]:
         """Analyze opportunity and save an editable draft Proposal (never auto-sends)."""
         opp = self._opps.get(token, opportunity_id)
+        prop_op_key = f"{operation_key}_prop"[:128]
+        replayed_prop_id: str | None = None
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            op_row = conn.execute(
+                "SELECT resource_type, resource_id FROM state_operations WHERE owner_id=? AND operation_key=?",
+                (owner, prop_op_key),
+            ).fetchone()
+            if op_row is not None and op_row["resource_type"] == "proposal":
+                replayed_prop_id = str(op_row["resource_id"])
+            elif not allow_multiple and ver >= 32:
+                existing_active = conn.execute(
+                    "SELECT p.id, p.status FROM proposal_workflows pw "
+                    "JOIN proposals p ON p.id=pw.proposal_id AND p.owner_id=pw.owner_id "
+                    "WHERE pw.owner_id=? AND pw.opportunity_id=? AND p.status IN ('draft','sent','accepted') "
+                    "LIMIT 1",
+                    (owner, opportunity_id),
+                ).fetchone()
+                if existing_active is not None:
+                    raise OpportunityAgentError(
+                        f"An active proposal ({existing_active['id']}, status={existing_active['status']}) already exists for this opportunity; edit or cancel it before drafting another."
+                    )
+        if replayed_prop_id is not None:
+            proposal = self._proposals.get(token, replayed_prop_id)
+            if proposal.get("opportunity_id") and proposal["opportunity_id"] != opportunity_id:
+                raise OpportunityAgentError("Idempotency key already used for a different opportunity.")
+            analysis = (
+                self.get_analysis(token, proposal["analysis_id"])
+                if proposal.get("analysis_id")
+                else self.analyze(token, opportunity_id)
+            )
+            return {
+                "analysis": analysis,
+                "opportunity_id": opportunity_id,
+                "proposal_id": replayed_prop_id,
+                "proposal": proposal,
+                "service_id": proposal["service_id"],
+                "status": proposal["status"],
+                "approval_status": proposal.get("approval_status", "pending_review"),
+                "requires_human_approval": bool(proposal.get("requires_approval", 1)),
+            }
         analysis = self.analyze(token, opportunity_id)
         # Ensure we have an owner service to link the Proposal to
         sid = service_id
@@ -246,20 +288,27 @@ class OpportunityAgent:
             flat_desc,
             price,
             days,
-            operation_key=f"{operation_key}_prop"[:128],
+            operation_key=prop_op_key,
             customer_id=customer_id,
             ai_generated=True,
+            opportunity_id=opportunity_id,
+            analysis_id=analysis["id"],
+            requires_approval=True,
         )
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             conn.execute(
                 "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
                 (now, owner, "opportunity_proposal_drafted", "opportunity_proposal_draft", proposal_id),
             )
+        proposal = self._proposals.get(token, proposal_id)
         return {
             "analysis": analysis,
+            "opportunity_id": opportunity_id,
             "proposal_id": proposal_id,
+            "proposal": proposal,
             "service_id": sid,
-            "status": "draft",
+            "status": proposal["status"],
+            "approval_status": proposal.get("approval_status", "pending_review"),
             "requires_human_approval": True,
         }
 

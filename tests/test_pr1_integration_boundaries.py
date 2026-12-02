@@ -215,7 +215,25 @@ class PR1IntegrationBoundaryTests(unittest.TestCase):
         )
         self.assertEqual(st, 404)
 
-        # Send proposal and verify post-send editing is blocked while history replay stays intact
+        # Unapproved AI proposal draft cannot be sent before human approval
+        st, unapproved = self._http(
+            "POST",
+            f"/api/v1/workspace/proposals/{prop_id}/actions/send",
+            {},
+            session=s1,
+            csrf=c1,
+        )
+        self.assertEqual(st, 400)
+
+        # Approve, then send proposal and verify post-send editing is blocked while history replay stays intact
+        st, approved = self._http(
+            "POST",
+            f"/api/v1/workspace/proposals/{prop_id}/actions/approve",
+            {"note": "Reviewed edited scope and price"},
+            session=s1,
+            csrf=c1,
+        )
+        self.assertEqual(st, 200)
         st, sent = self._http(
             "POST",
             f"/api/v1/workspace/proposals/{prop_id}/actions/send",

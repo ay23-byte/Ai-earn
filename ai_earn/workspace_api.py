@@ -485,6 +485,37 @@ class WorkspaceAPI:
                 if len(parts) == 5 and parts[4] == "radar" and method == "GET":
                     limit = self._int_param(params, "limit", 30)
                     return 200, self._ok({"items": intel.rank_radar(token, limit=limit)})
+                if len(parts) == 5 and parts[4] == "import-url" and method == "POST":
+                    values = self._only(
+                        payload,
+                        {"title", "source_url", "budget_paise", "deadline_at", "risk_level", "skill_tags", "allow_title_duplicate"},
+                    )
+                    if not values.get("title") or not values.get("source_url"):
+                        raise WorkspaceAPIError("title and source_url are required.")
+                    res = intel.import_manual_url(
+                        token,
+                        title=values["title"],
+                        source_url=values["source_url"],
+                        budget_paise=values.get("budget_paise", 0),
+                        deadline_at=values.get("deadline_at", 0),
+                        risk_level=values.get("risk_level", "unknown"),
+                        skill_tags=values.get("skill_tags", ""),
+                        allow_title_duplicate=bool(values.get("allow_title_duplicate", False)),
+                    )
+                    return (200 if res.get("deduplicated") else 201), self._ok(res)
+                if len(parts) == 5 and parts[4] == "duplicates" and method == "GET":
+                    return 200, self._ok(intel.find_duplicates(token))
+                if len(parts) == 6 and parts[4] == "duplicates" and parts[5] == "link" and method == "POST":
+                    values = self._only(payload, {"opportunity_id", "canonical_opportunity_id", "match_reason"})
+                    if not values.get("opportunity_id") or not values.get("canonical_opportunity_id"):
+                        raise WorkspaceAPIError("opportunity_id and canonical_opportunity_id are required.")
+                    link = intel.link_duplicate(
+                        token,
+                        values["opportunity_id"],
+                        values["canonical_opportunity_id"],
+                        match_reason=str(values.get("match_reason") or "manual_merge"),
+                    )
+                    return 200, self._ok({"link": link})
                 if len(parts) == 5 and parts[4] == "sync-runs" and method == "GET":
                     limit = self._int_param(params, "limit", 20)
                     return 200, self._ok({"items": intel.list_sync_runs(token, limit=limit)})
@@ -506,7 +537,7 @@ class WorkspaceAPI:
                         raise WorkspaceAPIError("opportunity_id is required.")
                     return 201, self._ok({"analysis": agent.analyze(token, values["opportunity_id"], extra_notes=values.get("extra_notes", ""))})
                 if len(parts) == 5 and parts[4] == "draft" and method == "POST":
-                    values = self._only(payload, {"opportunity_id", "service_id", "customer_id"})
+                    values = self._only(payload, {"opportunity_id", "service_id", "customer_id", "allow_multiple"})
                     if not values.get("opportunity_id"):
                         raise WorkspaceAPIError("opportunity_id is required.")
                     return 201, self._ok(
@@ -516,6 +547,7 @@ class WorkspaceAPI:
                             service_id=values.get("service_id"),
                             customer_id=values.get("customer_id"),
                             operation_key=key,
+                            allow_multiple=bool(values.get("allow_multiple", False)),
                         )
                     )
                 return 404, self._error("not_found", "Opportunity agent route not found.")
@@ -747,6 +779,8 @@ class WorkspaceAPI:
                     return 200, self._ok({"summary": self.ledger.net(token)})
                 if len(parts) == 4:
                     page = self._page(params)
+                    if resource == "proposals" and "opportunity_id" in params:
+                        page["opportunity_id"] = params["opportunity_id"][0]
                     rows = self._list(resource, token, page)
                     return 200, self._ok({
                         "items": rows,
@@ -773,6 +807,14 @@ class WorkspaceAPI:
 
             if method == "POST" and len(parts) == 7 and parts[5] == "actions":
                 action = parts[6]
+                if resource == "opportunities" and action == "select":
+                    intel = getattr(self, "intel", None)
+                    if intel is None:
+                        raise WorkspaceAPIError("Opportunity intelligence is unavailable.")
+                    if payload and set(payload) - {"operation_key"}:
+                        raise WorkspaceAPIError("This action does not accept extra fields.")
+                    sel = intel.select_for_proposal(token, ident or "", operation_key=key)
+                    return 200, self._ok({"id": ident, "action": action, **sel})
                 result = self._action(resource, action, token, ident or "", payload, key)
                 return 200, self._ok({"id": result, "action": action})
 
@@ -826,7 +868,7 @@ class WorkspaceAPI:
         fields = {
             "opportunities": {"title", "source_url", "budget_paise", "deadline_at", "risk_level", "skill_tags", "source_type", "connector_id"},
             "services": {"title", "scope", "deliverable", "price_paise", "revisions"},
-            "proposals": {"service_id", "title", "description", "price_paise", "delivery_days", "customer_id", "ai_generated"},
+            "proposals": {"service_id", "title", "description", "price_paise", "delivery_days", "customer_id", "ai_generated", "opportunity_id", "analysis_id", "requires_approval"},
             "customers": {"name", "contact", "source"},
             "products": {"title", "description", "version", "price_paise"},
             "product-ideas": {"title", "description"},
@@ -904,7 +946,10 @@ class WorkspaceAPI:
             },
             "services": {"publish": self.services.publish, "archive": self.services.archive},
             "proposals": {
+                "approve": self.proposals.approve,
+                "request_changes": self.proposals.request_changes,
                 "send": self.proposals.send,
+                "track_submission": self.proposals.track_submission,
                 "accept": self.proposals.accept,
                 "reject": self.proposals.reject,
                 "cancel": self.proposals.cancel,
@@ -960,6 +1005,26 @@ class WorkspaceAPI:
         fn = actions.get(resource, {}).get(action)
         if fn is None:
             raise WorkspaceAPIError("This action is not supported for the resource.")
+        if resource == "proposals" and action == "approve":
+            return fn(token, ident, operation_key=key, **self._only(payload, {"note"}))
+        if resource == "proposals" and action == "request_changes":
+            values = self._only(payload, {"note"})
+            if not values.get("note"):
+                raise WorkspaceAPIError("note is required.")
+            return fn(token, ident, operation_key=key, **values)
+        if resource == "proposals" and action == "send":
+            return fn(
+                token,
+                ident,
+                operation_key=key,
+                **self._only(payload, {"channel", "submission_ref", "submission_url", "follow_up_at", "notes"}),
+            )
+        if resource == "proposals" and action == "track_submission":
+            values = self._only(
+                payload,
+                {"submission_status", "submission_channel", "submission_ref", "submission_url", "follow_up_at", "submission_notes"},
+            )
+            return fn(token, ident, operation_key=key, **values)
         if resource == "payments" and action in {"received", "settled"}:
             return fn(token, ident, operation_key=key, **self._only(payload, {"verified"}))
         if resource in {"payments", "fees"} and action == "verify":
