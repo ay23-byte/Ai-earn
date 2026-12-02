@@ -115,6 +115,7 @@ from .migrations import v29 as _migration_v29
 from .migrations import v30 as _migration_v30
 from .migrations import v31 as _migration_v31
 from .migrations import v32 as _migration_v32
+from .migrations import v33 as _migration_v33
 from .migrations.v29 import (
     _V29_AI_CONFIG_INDEX,
     _V29_AI_USAGE_INDEX,
@@ -143,6 +144,14 @@ from .migrations.v32 import (
     _V32_OPP_LINKS_CANON_IDX,
     _V32_PROP_WORKFLOW_OPP_IDX,
     _V32_SCHEMA,
+)
+from .migrations.v33 import (
+    _V33_CHARGEBACK_ID_OWNER_IDX,
+    _V33_CHARGEBACK_PAYMENT_IDX,
+    _V33_FX_DIFF_ID_OWNER_IDX,
+    _V33_FX_DIFF_PAYMENT_IDX,
+    _V33_SETTLEMENT_DETAIL_PAYMENT_IDX,
+    _V33_SCHEMA,
 )
 from .migrations.v28 import (
     _V28_TAX_INDEX,
@@ -190,10 +199,11 @@ _apply_v29 = _migration_v29.apply
 _apply_v30 = _migration_v30.apply
 _apply_v31 = _migration_v31.apply
 _apply_v32 = _migration_v32.apply
+_apply_v33 = _migration_v33.apply
 
 APPLICATION_ID = 0x41494533  # AIE3, distinct from the auth-only database.
 SCHEMA_VERSION = 1  # New files still bootstrap as version 1; upgrades are explicit.
-LATEST_SCHEMA_VERSION = 32
+LATEST_SCHEMA_VERSION = 33
 SUPPORTED_STATE_VERSIONS = frozenset(range(1, LATEST_SCHEMA_VERSION + 1))
 
 
@@ -671,6 +681,28 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
             ("follow_up_at", "INTEGER", 1, 0), ("submission_notes", "TEXT", 1, 0),
             ("created_at", "INTEGER", 1, 0), ("updated_at", "INTEGER", 1, 0),
         ]
+    if version >= 33:
+        expected_columns["chargeback_records"] = [
+            ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0), ("payment_id", "TEXT", 1, 0),
+            ("amount_paise", "INTEGER", 1, 0), ("fee_paise", "INTEGER", 1, 0),
+            ("currency", "TEXT", 1, 0), ("reason", "TEXT", 1, 0), ("provider_ref", "TEXT", 1, 0),
+            ("status", "TEXT", 1, 0), ("verified", "INTEGER", 1, 0),
+            ("created_at", "INTEGER", 1, 0), ("updated_at", "INTEGER", 1, 0),
+        ]
+        expected_columns["fx_differences"] = [
+            ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0), ("payment_id", "TEXT", 1, 0),
+            ("source_currency", "TEXT", 1, 0), ("source_amount_minor", "INTEGER", 1, 0),
+            ("expected_inr_paise", "INTEGER", 1, 0), ("settled_inr_paise", "INTEGER", 1, 0),
+            ("fx_diff_paise", "INTEGER", 1, 0), ("note", "TEXT", 1, 0), ("verified", "INTEGER", 1, 0),
+            ("created_at", "INTEGER", 1, 0), ("updated_at", "INTEGER", 1, 0),
+        ]
+        expected_columns["settlement_reconciliation_details"] = [
+            ("settlement_evidence_id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0),
+            ("payment_id", "TEXT", 1, 0), ("recorded_amount_paise", "INTEGER", 1, 0),
+            ("statement_amount_paise", "INTEGER", 1, 0), ("tolerance_paise", "INTEGER", 1, 0),
+            ("variance_paise", "INTEGER", 1, 0), ("match_mode", "TEXT", 1, 0),
+            ("source_currency", "TEXT", 1, 0), ("created_at", "INTEGER", 1, 0),
+        ]
     if version >= 29:
         expected_columns["ai_provider_configs"] = [
             ("owner_id", "TEXT", 1, 1), ("provider", "TEXT", 1, 0), ("model", "TEXT", 1, 0), ("base_url", "TEXT", 1, 0), ("api_key_hash", "BLOB", 0, 0), ("created_at", "INTEGER", 1, 0), ("updated_at", "INTEGER", 1, 0),
@@ -793,6 +825,14 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
             ("index", "opportunity_links_canonical_idx"),
             ("index", "proposal_workflows_opp_idx"),
         ])
+    if version >= 33:
+        expected_objects.extend([
+            ("index", "chargeback_records_id_owner_idx"),
+            ("index", "chargeback_records_payment_idx"),
+            ("index", "fx_differences_id_owner_idx"),
+            ("index", "fx_differences_payment_idx"),
+            ("index", "settlement_recon_details_payment_idx"),
+        ])
     if version >= 29:
         expected_objects.append(("index", "ai_provider_configs_owner_idx"))
         expected_objects.append(("index", "ai_token_usage_owner_idx"))
@@ -831,6 +871,17 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
             ("opportunity_analyses_id_owner_idx", _V32_OPP_ANALYSIS_ID_OWNER_IDX),
             ("opportunity_links_canonical_idx", _V32_OPP_LINKS_CANON_IDX),
             ("proposal_workflows_opp_idx", _V32_PROP_WORKFLOW_OPP_IDX),
+        ):
+            row = conn.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name=?", (idx_name,)).fetchone()
+            if row is None or row[0] != idx_sql:
+                raise StateStorageError("State database schema constraints are incompatible.")
+    if version >= 33:
+        for idx_name, idx_sql in (
+            ("chargeback_records_id_owner_idx", _V33_CHARGEBACK_ID_OWNER_IDX),
+            ("chargeback_records_payment_idx", _V33_CHARGEBACK_PAYMENT_IDX),
+            ("fx_differences_id_owner_idx", _V33_FX_DIFF_ID_OWNER_IDX),
+            ("fx_differences_payment_idx", _V33_FX_DIFF_PAYMENT_IDX),
+            ("settlement_recon_details_payment_idx", _V33_SETTLEMENT_DETAIL_PAYMENT_IDX),
         ):
             row = conn.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name=?", (idx_name,)).fetchone()
             if row is None or row[0] != idx_sql:
@@ -1067,6 +1118,8 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
         schemas.append(_V31_SCHEMA)
     if version >= 32:
         schemas.append(_V32_SCHEMA)
+    if version >= 33:
+        schemas.append(_V33_SCHEMA)
     for schema in schemas:
         for name, statement in schema.items():
             # v24 alters project_tasks via ALTER TABLE; sql formatting differs from CREATE literal, so rely on PRAGMA table_info instead
@@ -2154,6 +2207,19 @@ class StateStorage:
             self.backup_to(backup, confirmed=True)
             _apply_v32(conn)
             if _validate_schema(conn) != 32:
+                raise StateStorageError("Migration produced an incompatible schema.")
+            _check_integrity(conn)
+
+    def migrate_to_v33(self, backup: Path, *, confirmed: bool = False) -> None:
+        """Upgrade version 32 only after a checked non-overwriting backup."""
+        if confirmed is not True:
+            raise StateStorageError("Explicit confirmation is required to migrate state.")
+        with self.transaction() as conn:
+            if _validate_schema(conn) != 32:
+                raise StateStorageError("Only version 32 can be upgraded to version 33.")
+            self.backup_to(backup, confirmed=True)
+            _apply_v33(conn)
+            if _validate_schema(conn) != 33:
                 raise StateStorageError("Migration produced an incompatible schema.")
             _check_integrity(conn)
 

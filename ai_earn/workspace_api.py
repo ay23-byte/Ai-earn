@@ -10,7 +10,15 @@ from .connectors.github import GitHubConnector
 from .connectors.gmail import GmailConnector
 from .crm import ActivityTimeline, CustomerNotes, CustomerProjects, CustomerRequirements
 from .customers import Customers
-from .finance import ExpenseRecords, FeeRecords, PaymentRecords, RefundRecords
+from .finance import (
+    ChargebackRecords,
+    ExpenseRecords,
+    FeeRecords,
+    FinancialReports,
+    FxDifferences,
+    PaymentRecords,
+    RefundRecords,
+)
 from .followups import Followups
 from .invoices import Invoices
 from .ledger import Ledger
@@ -65,6 +73,9 @@ class WorkspaceAPI:
         self.refunds = RefundRecords(auth, state)
         self.fees = FeeRecords(auth, state)
         self.expenses = ExpenseRecords(auth, state)
+        self.chargebacks = ChargebackRecords(auth, state)
+        self.fx_differences = FxDifferences(auth, state)
+        self.financial_reports = FinancialReports(auth, state)
         self.ledger = Ledger(auth, state)
         self.onboarding = OnboardingChecklist(auth, state)
         self.audit = StateAudit(auth, state)
@@ -95,6 +106,8 @@ class WorkspaceAPI:
             "refunds": getattr(self, "refunds", None),
             "fees": getattr(self, "fees", None),
             "expenses": getattr(self, "expenses", None),
+            "chargebacks": getattr(self, "chargebacks", None),
+            "fx-differences": getattr(self, "fx_differences", None),
             "ledger": getattr(self, "ledger", None),
         }
         return {k: v for k, v in candidates.items() if v is not None}
@@ -719,15 +732,37 @@ class WorkspaceAPI:
                     raise WorkspaceAPIError("Financial reconciliation is unavailable.")
                 return 200, self._ok(rec.detailed_reconciliation(token))
 
+            if resource == "finance" and len(parts) == 5 and parts[4] == "eleven-concepts" and method == "GET":
+                reports = getattr(self, "financial_reports", None)
+                if reports is None:
+                    raise WorkspaceAPIError("Financial reports are unavailable.")
+                return 200, self._ok(reports.eleven_concepts(token))
+
+            if resource == "payments" and len(parts) == 6 and parts[5] == "refund-summary" and method == "GET":
+                return 200, self._ok(self.refunds.summary_for_payment(token, parts[4]))
+
             if resource == "settlement":
                 stl = getattr(self, "settlement", None)
                 if stl is None:
                     raise WorkspaceAPIError("Settlement reconciliation is unavailable.")
                 if len(parts) == 5 and parts[4] == "reconcile" and method == "POST":
-                    values = self._only(payload, {"csv_text"})
+                    values = self._only(
+                        payload,
+                        {"csv_text", "tolerance_paise", "tolerance_bps", "allow_fx_adjustment"},
+                    )
                     if not isinstance(values.get("csv_text"), str):
                         raise WorkspaceAPIError("csv_text is required.")
-                    return 200, self._ok(stl.reconcile_statement(token, values["csv_text"], operation_key=key, include_details=True))
+                    return 200, self._ok(
+                        stl.reconcile_statement(
+                            token,
+                            values["csv_text"],
+                            operation_key=key,
+                            include_details=True,
+                            tolerance_paise=values.get("tolerance_paise", 0),
+                            tolerance_bps=values.get("tolerance_bps", 0),
+                            allow_fx_adjustment=values.get("allow_fx_adjustment", False),
+                        )
+                    )
                 if len(parts) == 6 and parts[5] == "confirm" and method == "POST":
                     values = self._only(payload, {"confirmed"})
                     pid = stl.confirm_verified(token, parts[4], confirmed=bool(values.get("confirmed", False)), operation_key=key)
@@ -806,6 +841,8 @@ class WorkspaceAPI:
                     page = self._page(params)
                     if resource == "proposals" and "opportunity_id" in params:
                         page["opportunity_id"] = params["opportunity_id"][0]
+                    if resource in {"refunds", "fees", "chargebacks", "fx-differences"} and "payment_id" in params:
+                        page["payment_id"] = params["payment_id"][0]
                     rows = self._list(resource, token, page)
                     return 200, self._ok({
                         "items": rows,
@@ -906,6 +943,8 @@ class WorkspaceAPI:
             "refunds": {"payment_id", "amount_paise", "reason", "verified"},
             "fees": {"amount_paise", "fee_type", "note", "payment_id", "verified"},
             "expenses": {"amount_paise", "category", "note", "incurred_at", "verified"},
+            "chargebacks": {"payment_id", "amount_paise", "fee_paise", "reason", "provider_ref", "verified"},
+            "fx-differences": {"payment_id", "source_currency", "source_amount_minor", "expected_inr_paise", "settled_inr_paise", "note", "verified"},
             "ledger": {"kind", "amount_paise", "note"},
         }
         if resource not in fields:
@@ -954,6 +993,8 @@ class WorkspaceAPI:
             "refunds": lambda: self.refunds.create(token, operation_key=key, **data),
             "fees": lambda: self.fees.create(token, operation_key=key, **data),
             "expenses": lambda: self.expenses.create(token, operation_key=key, **data),
+            "chargebacks": lambda: self.chargebacks.create(token, operation_key=key, **data),
+            "fx-differences": lambda: self.fx_differences.record(token, operation_key=key, **data),
             "ledger": lambda: self.ledger.add(token, operation_key=key, **data),
         }
         create = creators.get(resource)
@@ -1011,6 +1052,15 @@ class WorkspaceAPI:
         }
         if getattr(self, "fees", None) is not None:
             actions["fees"] = {"verify": self.fees.set_verified}
+        if getattr(self, "refunds", None) is not None:
+            actions["refunds"] = {"verify": self.refunds.set_verified}
+        if getattr(self, "chargebacks", None) is not None:
+            actions["chargebacks"] = {
+                "resolve": self.chargebacks.resolve,
+                "verify": self.chargebacks.set_verified,
+            }
+        if getattr(self, "fx_differences", None) is not None:
+            actions["fx-differences"] = {"verify": self.fx_differences.set_verified}
         if getattr(self, "followups", None) is not None:
             actions["followups"] = {
                 "complete": self.followups.completed,
@@ -1052,7 +1102,12 @@ class WorkspaceAPI:
             return fn(token, ident, operation_key=key, **values)
         if resource == "payments" and action in {"received", "settled"}:
             return fn(token, ident, operation_key=key, **self._only(payload, {"verified"}))
-        if resource in {"payments", "fees"} and action == "verify":
+        if resource == "chargebacks" and action == "resolve":
+            values = self._only(payload, {"outcome", "verified"})
+            if not values.get("outcome"):
+                raise WorkspaceAPIError("outcome is required.")
+            return fn(token, ident, operation_key=key, **values)
+        if resource in {"payments", "fees", "refunds", "chargebacks", "fx-differences"} and action == "verify":
             values = self._only(payload, {"verified"})
             if "verified" not in values:
                 raise WorkspaceAPIError("verified is required.")

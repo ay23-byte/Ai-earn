@@ -48,7 +48,7 @@ All workspace routes are served only by the local loopback server started with t
 - POST /api/v1/workspace/{resource}/{id}/actions/{action}
 - GET /api/v1/workspace/ledger/summary
 
-Initial resource adapters: opportunities, services, proposals, customers, products, tasks, customer-linked projects, order drafts (create/get only), invoices, payments, refunds, fees, expenses and ledger entries. Client notes and requirements are exposed as owner-scoped customer subresources. Supported transitions are intentionally allowlisted in the adapter and enforced again by each domain service. Financial amounts are integer paise. Verified status is never inferred from payment status.
+Initial resource adapters: opportunities, services, proposals, customers, products, tasks, customer-linked projects, order drafts (create/get only), invoices, payments, refunds, fees, expenses, chargebacks, fx-differences, and ledger entries. Client notes and requirements are exposed as owner-scoped customer subresources. Supported transitions are intentionally allowlisted in the adapter and enforced again by each domain service. Financial amounts are integer paise. Verified status is never inferred from payment status.
 
 The current domain model does not expose generic deletion for these resources, so the HTTP API does not invent delete endpoints. Project records are represented by existing project_tasks linked to customers through customer_projects; the API creates the task and relationship using deterministic idempotency keys.
 
@@ -67,9 +67,13 @@ The current domain model does not expose generic deletion for these resources, s
 - `POST /api/v1/workspace/marketplace/listings/{id}/publish`, `POST /api/v1/workspace/marketplace/listings/{id}/confirm-manual`, `POST /api/v1/workspace/marketplace/listings/{id}/verify`, `POST /api/v1/workspace/marketplace/listings/{id}/archive` (field-level read-back verification on provider GET)
 - `POST /api/v1/workspace/marketplace/sales-sync`
 - `GET /api/v1/workspace/marketing/assets`, `POST /api/v1/workspace/marketing/pack`, `PATCH /api/v1/workspace/marketing/assets/{id}`
-- `GET /api/v1/workspace/refunds`, `POST /api/v1/workspace/refunds`, `GET /api/v1/workspace/fees`, `POST /api/v1/workspace/fees`, `POST /api/v1/workspace/fees/{id}/actions/verify`
-- `GET /api/v1/workspace/reconciliation` — 11-dimension financial verification & discrepancy report (orders, fees by type, refunds, taxes, expenses, duplicate ref detection, settlement evidence, realized profit)
-- `POST /api/v1/workspace/settlement/reconcile`, `POST /api/v1/workspace/settlement/{payment_id}/confirm`, `GET /api/v1/workspace/settlement/{payment_id}/evidence`
+- `GET /api/v1/workspace/refunds`, `POST /api/v1/workspace/refunds` (enforces cumulative refund cap <= payment amount), `POST /api/v1/workspace/refunds/{id}/actions/verify`, `GET /api/v1/workspace/payments/{id}/refund-summary`
+- `GET /api/v1/workspace/fees`, `POST /api/v1/workspace/fees`, `POST /api/v1/workspace/fees/{id}/actions/verify`
+- `GET /api/v1/workspace/chargebacks`, `POST /api/v1/workspace/chargebacks`, `GET /api/v1/workspace/chargebacks/{id}`, `POST /api/v1/workspace/chargebacks/{id}/actions/resolve` (`outcome`: `won` | `lost`), `POST /api/v1/workspace/chargebacks/{id}/actions/verify`
+- `GET /api/v1/workspace/fx-differences`, `POST /api/v1/workspace/fx-differences`, `GET /api/v1/workspace/fx-differences/{id}`, `POST /api/v1/workspace/fx-differences/{id}/actions/verify`
+- `GET /api/v1/workspace/finance/eleven-concepts` — 11-concept financial lifecycle report (including verified/unverified refunds, lost chargebacks, and FX differences)
+- `GET /api/v1/workspace/reconciliation` — full financial verification & discrepancy report (orders, fees by type, partial/full refunds, chargebacks, FX differences, taxes, expenses, duplicate ref detection, settlement evidence & variance, realized profit)
+- `POST /api/v1/workspace/settlement/reconcile` (supports optional `tolerance_paise`, `tolerance_bps`, `allow_fx_adjustment`, and CSV columns `source_currency`, `source_amount_minor`, `note`), `POST /api/v1/workspace/settlement/{payment_id}/confirm`, `GET /api/v1/workspace/settlement/{payment_id}/evidence`
 - `GET /api/v1/workspace/earnings-intel`
 - `GET /api/v1/workspace/agents`, `POST /api/v1/workspace/agents/run`, `POST /api/v1/workspace/agents/cycle`, `POST /api/v1/workspace/agents/recover`, `POST /api/v1/workspace/agents/emergency-stop`
 - `POST /api/v1/workspace/agents/runs/{id}/approve`, `POST /api/v1/workspace/agents/runs/{id}/cancel`, `POST /api/v1/workspace/agents/runs/{id}/retry`

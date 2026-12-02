@@ -132,16 +132,80 @@ class ReportingReconciliation:
                 "total_fees_paise": int(fee_row[0]) + int(fee_row[1]) + int(fee_row[2]),
             }
 
-            # 4. Refunds
+            # 4. Refunds (including partial vs full payment breakdown)
             ref_row = conn.execute(
                 "SELECT COUNT(*), COALESCE(SUM(amount_paise),0), COALESCE(SUM(CASE WHEN verified=1 THEN amount_paise ELSE 0 END),0) "
                 "FROM refund_records WHERE owner_id=?",
                 (owner,),
             ).fetchone()
+            ref_pay_rows = conn.execute(
+                "SELECT r.payment_id, COALESCE(SUM(r.amount_paise),0) AS refunded, p.amount_paise AS paid "
+                "FROM refund_records r JOIN payment_records p ON p.id=r.payment_id AND p.owner_id=r.owner_id "
+                "WHERE r.owner_id=? GROUP BY r.payment_id",
+                (owner,),
+            ).fetchall()
+            partial_ref_payments = sum(1 for r in ref_pay_rows if 0 < int(r["refunded"]) < int(r["paid"]))
+            full_ref_payments = sum(1 for r in ref_pay_rows if int(r["refunded"]) >= int(r["paid"]) > 0)
             refunds_summary = {
                 "count": int(ref_row[0]),
                 "total_refunds_paise": int(ref_row[1]),
                 "verified_refunds_paise": int(ref_row[2]),
+                "partial_refund_payments_count": partial_ref_payments,
+                "full_refund_payments_count": full_ref_payments,
+            }
+
+            # 4b. Chargebacks & FX differences (v33+)
+            has_v33 = conn.execute("PRAGMA user_version").fetchone()[0] >= 33
+            if has_v33:
+                cb_row = conn.execute(
+                    "SELECT "
+                    "COALESCE(SUM(CASE WHEN status='open' THEN 1 ELSE 0 END),0), "
+                    "COALESCE(SUM(CASE WHEN status='open' THEN amount_paise ELSE 0 END),0), "
+                    "COALESCE(SUM(CASE WHEN status='won' THEN 1 ELSE 0 END),0), "
+                    "COALESCE(SUM(CASE WHEN status='lost' THEN 1 ELSE 0 END),0), "
+                    "COALESCE(SUM(CASE WHEN status='lost' THEN amount_paise ELSE 0 END),0), "
+                    "COALESCE(SUM(CASE WHEN status='lost' THEN fee_paise ELSE 0 END),0), "
+                    "COALESCE(SUM(CASE WHEN status='lost' AND verified=1 THEN amount_paise + fee_paise ELSE 0 END),0) "
+                    "FROM chargeback_records WHERE owner_id=?",
+                    (owner,),
+                ).fetchone()
+                fx_row = conn.execute(
+                    "SELECT COUNT(*), "
+                    "COALESCE(SUM(fx_diff_paise),0), "
+                    "COALESCE(SUM(CASE WHEN verified=1 THEN fx_diff_paise ELSE 0 END),0), "
+                    "COALESCE(SUM(CASE WHEN fx_diff_paise > 0 THEN fx_diff_paise ELSE 0 END),0), "
+                    "COALESCE(SUM(CASE WHEN fx_diff_paise < 0 THEN -fx_diff_paise ELSE 0 END),0) "
+                    "FROM fx_differences WHERE owner_id=?",
+                    (owner,),
+                ).fetchone()
+                sdet_row = conn.execute(
+                    "SELECT "
+                    "COALESCE(SUM(CASE WHEN match_mode='tolerance' THEN 1 ELSE 0 END),0), "
+                    "COALESCE(SUM(CASE WHEN match_mode='fx_adjusted' THEN 1 ELSE 0 END),0), "
+                    "COALESCE(SUM(variance_paise),0) "
+                    "FROM settlement_reconciliation_details WHERE owner_id=?",
+                    (owner,),
+                ).fetchone()
+            else:
+                cb_row = (0, 0, 0, 0, 0, 0, 0)
+                fx_row = (0, 0, 0, 0, 0)
+                sdet_row = (0, 0, 0)
+
+            chargebacks_summary = {
+                "open_count": int(cb_row[0]),
+                "open_amount_paise": int(cb_row[1]),
+                "won_count": int(cb_row[2]),
+                "lost_count": int(cb_row[3]),
+                "lost_amount_paise": int(cb_row[4]),
+                "lost_fee_paise": int(cb_row[5]),
+                "verified_lost_total_paise": int(cb_row[6]),
+            }
+            fx_summary = {
+                "count": int(fx_row[0]),
+                "total_fx_diff_paise": int(fx_row[1]),
+                "verified_fx_diff_paise": int(fx_row[2]),
+                "gain_paise": int(fx_row[3]),
+                "loss_paise": int(fx_row[4]),
             }
 
             # 5. Business Expenses
@@ -173,6 +237,9 @@ class ReportingReconciliation:
                 "matched_evidence_count": int(ev_row[0]),
                 "confirmed_evidence_count": int(ev_row[1]),
                 "settled_without_evidence_ids": missing_ev_ids,
+                "tolerance_matched_count": int(sdet_row[0]),
+                "fx_adjusted_count": int(sdet_row[1]),
+                "total_variance_paise": int(sdet_row[2]),
             }
 
             # 7. Duplicate external payment reference detection
@@ -225,20 +292,38 @@ class ReportingReconciliation:
                 warnings.append(
                     f"Unverified fee records total {fees_summary['unverified_fees_paise']} paise."
                 )
+            if chargebacks_summary["open_count"] > 0:
+                warnings.append(
+                    f"{chargebacks_summary['open_count']} open chargeback dispute(s) ({chargebacks_summary['open_amount_paise']} paise) require resolution."
+                )
+            if settlement_summary["total_variance_paise"] != 0:
+                warnings.append(
+                    f"Tolerance/FX settlement matching recorded net variance of {settlement_summary['total_variance_paise']} paise."
+                )
 
             settled_all = payments_summary["settled_verified_paise"] + payments_summary["settled_unverified_paise"]
-            net_estimated = max(0, settled_all - fees_summary["total_fees_paise"] - refunds_summary["total_refunds_paise"])
+            cb_lost_all = chargebacks_summary["lost_amount_paise"] + chargebacks_summary["lost_fee_paise"]
+            net_estimated = max(
+                0,
+                settled_all
+                - fees_summary["total_fees_paise"]
+                - refunds_summary["total_refunds_paise"]
+                - cb_lost_all
+                + fx_summary["total_fx_diff_paise"],
+            )
             settled_verified_proceeds = max(
                 0,
                 payments_summary["settled_verified_paise"]
                 - fees_summary["verified_fees_paise"]
-                - refunds_summary["verified_refunds_paise"],
+                - refunds_summary["verified_refunds_paise"]
+                - chargebacks_summary["verified_lost_total_paise"]
+                + fx_summary["verified_fx_diff_paise"],
             )
             realized_profit = settled_verified_proceeds - expenses_summary["verified_expenses_paise"]
 
             audit_rows = conn.execute(
                 "SELECT occurred_at, event, resource_type, resource_id FROM state_audit "
-                "WHERE actor_id=? AND resource_type IN ('payment_record','fee_record','refund_record','expense_record','settlement_evidence','marketplace_sync') "
+                "WHERE actor_id=? AND resource_type IN ('payment_record','fee_record','refund_record','expense_record','settlement_evidence','marketplace_sync','chargeback_record','fx_difference') "
                 "ORDER BY occurred_at DESC, id DESC LIMIT 25",
                 (owner,),
             ).fetchall()
@@ -249,6 +334,8 @@ class ReportingReconciliation:
                 "payments": payments_summary,
                 "fees": fees_summary,
                 "refunds": refunds_summary,
+                "chargebacks": chargebacks_summary,
+                "fx_differences": fx_summary,
                 "expenses": expenses_summary,
                 "settlement": settlement_summary,
                 "ledger": {"income_paise": ledger_income, "expense_paise": ledger_expense},
@@ -258,6 +345,8 @@ class ReportingReconciliation:
                     "payment_processing_fees_paise": fees_summary["payment_processing_fees_paise"],
                     "taxes_and_other_paise": fees_summary["taxes_and_other_paise"],
                     "refunds_paise": refunds_summary["total_refunds_paise"],
+                    "chargebacks_lost_paise": cb_lost_all,
+                    "fx_difference_paise": fx_summary["total_fx_diff_paise"],
                     "net_proceeds_estimated_paise": net_estimated,
                     "settled_verified_proceeds_paise": settled_verified_proceeds,
                     "verified_business_expenses_paise": expenses_summary["verified_expenses_paise"],
