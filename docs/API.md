@@ -63,8 +63,8 @@ The current domain model does not expose generic deletion for these resources, s
 - `GET /api/v1/workspace/product-research` (supports `?idea_id=...`), `POST /api/v1/workspace/product-research`, `POST /api/v1/workspace/product-research/{id}/verify`, `GET /api/v1/workspace/product-research/{id}/freshness`
 - `GET /api/v1/workspace/factory/jobs`, `POST /api/v1/workspace/factory/jobs`, `POST /api/v1/workspace/factory/jobs/{id}/run`, `POST /api/v1/workspace/factory/jobs/{id}/retry`, `POST /api/v1/workspace/factory/jobs/{id}/verify`, `POST /api/v1/workspace/factory/jobs/{id}/approve`, `GET /api/v1/workspace/factory/jobs/{id}/download` (verifies archive & `MANIFEST.json` SHA-256 checksums before serving)
 - `GET /api/v1/workspace/marketplace/channels`, `POST /api/v1/workspace/marketplace/channels/{provider}/validate`
-- `GET /api/v1/workspace/marketplace/listings`, `POST /api/v1/workspace/marketplace/listings`
-- `POST /api/v1/workspace/marketplace/listings/{id}/publish`, `POST /api/v1/workspace/marketplace/listings/{id}/confirm-manual`, `POST /api/v1/workspace/marketplace/listings/{id}/verify`
+- `GET /api/v1/workspace/marketplace/listings`, `POST /api/v1/workspace/marketplace/listings`, `PATCH /api/v1/workspace/marketplace/listings/{id}` (blocks duplicate active listings per product/provider)
+- `POST /api/v1/workspace/marketplace/listings/{id}/publish`, `POST /api/v1/workspace/marketplace/listings/{id}/confirm-manual`, `POST /api/v1/workspace/marketplace/listings/{id}/verify`, `POST /api/v1/workspace/marketplace/listings/{id}/archive` (field-level read-back verification on provider GET)
 - `POST /api/v1/workspace/marketplace/sales-sync`
 - `GET /api/v1/workspace/marketing/assets`, `POST /api/v1/workspace/marketing/pack`, `PATCH /api/v1/workspace/marketing/assets/{id}`
 - `GET /api/v1/workspace/refunds`, `POST /api/v1/workspace/refunds`, `GET /api/v1/workspace/fees`, `POST /api/v1/workspace/fees`, `POST /api/v1/workspace/fees/{id}/actions/verify`

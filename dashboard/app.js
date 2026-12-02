@@ -2239,26 +2239,35 @@ async function refreshEarnOsEngines() {
   if (mpEl && listRes) {
     const ls = listRes.items || [];
     mpEl.innerHTML = ls.length
-      ? ls.map((l) =>
-          '<article class="live-record"><div class="live-record-main"><strong>' + escapeHtml(l.title) + "</strong>" +
-          "<small>" + escapeHtml(l.provider || l.channel) + " · " + escapeHtml(l.status) + " (" + escapeHtml(l.verification) + ") · " + rupees(l.price_paise || 0) + "</small>" +
-          (l.external_url || l.manual_export_path
-            ? '<div class="live-record-details"><span>' + escapeHtml(l.external_url || ("Export: " + l.manual_export_path)) + "</span></div>"
-            : "") +
-          "</div>" +
-          '<div class="live-record-actions">' +
-          (l.status === "draft" || l.status === "publish_failed"
-            ? '<button type="button" class="button" data-mp-publish="' + escapeHtml(l.id) + '">Prepare / Publish</button>'
-            : "") +
-          (l.status === "manual_publication_required"
-            ? '<input class="input" type="url" placeholder="https://..." aria-label="External listing URL" data-mp-confirm-url="' + escapeHtml(l.id) + '">' +
-              '<button type="button" class="button primary" data-mp-confirm="' + escapeHtml(l.id) + '">Confirm published URL</button>'
-            : "") +
-          (l.external_listing_id
-            ? '<button type="button" class="button ghost" data-mp-verify="' + escapeHtml(l.id) + '">Re-verify live</button>'
-            : "") +
-          "</div></article>"
-        ).join("")
+      ? ls.map((l) => {
+          const ev = l.evidence || {};
+          const rc = ev.readback_comparison || {};
+          const mismatchText = (rc.matched === false && Array.isArray(rc.mismatches) && rc.mismatches.length)
+            ? ("Read-back mismatch: " + rc.mismatches.map((m) => m.field).join(", "))
+            : "";
+          return '<article class="live-record"><div class="live-record-main"><strong>' + escapeHtml(l.title) + "</strong>" +
+            "<small>" + escapeHtml(l.provider || l.channel) + " · " + escapeHtml(l.status) + " (" + escapeHtml(l.verification) + ") · " + rupees(l.price_paise || 0) + "</small>" +
+            (l.external_url || l.manual_export_path || mismatchText
+              ? '<div class="live-record-details"><span>' + escapeHtml(l.external_url || ("Export: " + l.manual_export_path)) +
+                (mismatchText ? " · " + escapeHtml(mismatchText) : "") + "</span></div>"
+              : "") +
+            "</div>" +
+            '<div class="live-record-actions">' +
+            (l.status === "draft" || l.status === "publish_failed"
+              ? '<button type="button" class="button" data-mp-publish="' + escapeHtml(l.id) + '">Prepare / Publish</button>'
+              : "") +
+            (l.status === "manual_publication_required"
+              ? '<input class="input" type="url" placeholder="https://..." aria-label="External listing URL" data-mp-confirm-url="' + escapeHtml(l.id) + '">' +
+                '<button type="button" class="button primary" data-mp-confirm="' + escapeHtml(l.id) + '">Confirm published URL</button>'
+              : "") +
+            (l.external_listing_id
+              ? '<button type="button" class="button ghost" data-mp-verify="' + escapeHtml(l.id) + '">Re-verify live</button>'
+              : "") +
+            (l.status !== "archived"
+              ? '<button type="button" class="button ghost" data-mp-archive="' + escapeHtml(l.id) + '">Archive</button>'
+              : "") +
+            "</div></article>";
+        }).join("")
       : '<div class="empty">No marketplace listings drafted yet.</div>';
   }
 
@@ -2682,6 +2691,7 @@ function initEarnOsEngines() {
       const pubBtn = e.target.closest("[data-mp-publish]");
       const confBtn = e.target.closest("[data-mp-confirm]");
       const verifyBtn = e.target.closest("[data-mp-verify]");
+      const archiveBtn = e.target.closest("[data-mp-archive]");
       if (!apiState.account) return;
       if (pubBtn) {
         try {
@@ -2701,6 +2711,16 @@ function initEarnOsEngines() {
             body: JSON.stringify({}),
           });
           showToast("Listing status re-verified.", "success");
+          await refreshEarnOsEngines();
+        } catch (err) { showToast(err.message, "error"); }
+      } else if (archiveBtn) {
+        try {
+          await apiJson("/api/v1/workspace/marketplace/listings/" + encodeURIComponent(archiveBtn.dataset.mpArchive) + "/archive", {
+            method: "POST",
+            headers: hdrs(),
+            body: JSON.stringify({}),
+          });
+          showToast("Listing archived.", "success");
           await refreshEarnOsEngines();
         } catch (err) { showToast(err.message, "error"); }
       } else if (confBtn) {
