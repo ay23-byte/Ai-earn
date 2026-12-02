@@ -24,7 +24,6 @@ import json
 import os
 import re
 import secrets
-import time
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -59,6 +58,7 @@ _STAGES = frozenset({
     "failed",
 })
 _MAX_PACKAGE_BYTES = 10 * 1024 * 1024  # 10 MB cap
+_MAX_JOB_ATTEMPTS = 5
 _SECRET_PATTERNS = (
     re.compile(r"BEGIN\s+PRIVATE\s+KEY"),
     re.compile(r"sk-[A-Za-z0-9]{20,}"),
@@ -543,6 +543,31 @@ def _build_preview_svg(title: str, subtitle: str, product_type: str) -> bytes:
     return svg.encode("utf-8")
 
 
+def _validate_spec(product_type: str, spec: dict[str, Any]) -> None:
+    if "chapters" in spec:
+        chapters = spec["chapters"]
+        if not isinstance(chapters, list) or not chapters:
+            raise ProductFactoryError("spec.chapters must be a non-empty list when provided.")
+        for ch in chapters:
+            if isinstance(ch, dict):
+                heading = str(ch.get("heading") or "").strip()
+                body = str(ch.get("body") or "").strip()
+                if not heading or not body:
+                    raise ProductFactoryError("Each chapter in spec.chapters must have non-empty heading and body.")
+            elif not isinstance(ch, str) or not ch.strip():
+                raise ProductFactoryError("Each chapter in spec.chapters must be non-empty.")
+    if "rows" in spec:
+        rows = spec["rows"]
+        if not isinstance(rows, list) or not rows:
+            raise ProductFactoryError("spec.rows must be a non-empty list when provided.")
+        for r in rows:
+            if not isinstance(r, dict) or not str(r.get("item") or "").strip():
+                raise ProductFactoryError("Each row in spec.rows must be an object with a non-empty item name.")
+    if "target_customer" in spec and spec["target_customer"] is not None:
+        if not isinstance(spec["target_customer"], str):
+            raise ProductFactoryError("spec.target_customer must be a string.")
+
+
 class ProductFactory:
     """Durable product creation, quality assurance, and packaging service."""
 
@@ -567,6 +592,7 @@ class ProductFactory:
             raise ProductFactoryError(f"Unsupported product_type: {product_type}")
         if not isinstance(spec, dict):
             raise ProductFactoryError("spec must be a JSON object.")
+        _validate_spec(product_type, spec)
         self._products.get(token, product_id)
         spec_json = json.dumps(spec, ensure_ascii=True, separators=(",", ":"))
         if len(spec_json) > 8000:
@@ -580,6 +606,20 @@ class ProductFactory:
             if idea_id is not None:
                 if conn.execute("SELECT 1 FROM product_ideas WHERE id=? AND owner_id=?", (idea_id, owner)).fetchone() is None:
                     raise AccessDenied("Access denied.")
+            rep_id = spec.get("research_report_id")
+            if isinstance(rep_id, str) and rep_id.strip():
+                rep_row = conn.execute(
+                    "SELECT verification, score_breakdown_json FROM product_research_reports WHERE id=? AND owner_id=?",
+                    (rep_id.strip(), owner),
+                ).fetchone()
+                if rep_row is None:
+                    raise AccessDenied("Access denied.")
+                if bool(spec.get("require_fresh_research")):
+                    bd = json.loads(rep_row["score_breakdown_json"])
+                    checks = list(bd.get("evidence_checks") or [])
+                    checked_times = [int(c["checked_at"]) for c in checks if c.get("ok") and c.get("checked_at")]
+                    if rep_row["verification"] != "evidence_checked" or not checked_times or (now - min(checked_times)) > 14 * 86400:
+                        raise ProductFactoryError("Referenced product research report is missing fresh verified evidence.")
             existing_active = conn.execute(
                 "SELECT * FROM product_jobs WHERE owner_id=? AND product_id=? AND product_type=? AND spec_json=? AND status IN ('queued','running') LIMIT 1",
                 (owner, product_id, product_type, spec_json),
@@ -590,6 +630,10 @@ class ProductFactory:
                 "INSERT INTO product_jobs(id, owner_id, product_id, idea_id, product_type, stage, status, spec_json, qa_report_json, package_path, error_detail, attempts, lease_id, leased_until, created_at, updated_at) "
                 "VALUES(?,?,?, ?,?, 'generation_queued', 'queued', ?, '{}', '', '', 0, '', 0, ?, ?)",
                 (job_id, owner, product_id, idea_id, product_type, spec_json, now, now),
+            )
+            conn.execute(
+                "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                (now, owner, "factory_job_created", "product_factory_job", job_id),
             )
         return self.get_job(token, job_id)
 
@@ -630,10 +674,13 @@ class ProductFactory:
                 raise AccessDenied("Access denied.")
             if row["stage"] not in {"generation_queued", "failed"}:
                 raise ProductFactoryError(f"Job in stage '{row['stage']}' cannot be started.")
+            if int(row["attempts"] or 0) >= _MAX_JOB_ATTEMPTS:
+                raise ProductFactoryError(f"Maximum retry attempts ({_MAX_JOB_ATTEMPTS}) reached for this job.")
+            attempt_num = int(row["attempts"] or 0) + 1
             lease_id = secrets.token_hex(16)
             conn.execute(
-                "UPDATE product_jobs SET stage='generating', status='running', attempts=attempts+1, lease_id=?, leased_until=?, error_detail='', updated_at=? WHERE id=? AND owner_id=?",
-                (lease_id, now + 120, now, job_id, owner),
+                "UPDATE product_jobs SET stage='generating', status='running', attempts=?, lease_id=?, leased_until=?, error_detail='', updated_at=? WHERE id=? AND owner_id=?",
+                (attempt_num, lease_id, now + 120, now, job_id, owner),
             )
             product = conn.execute(
                 "SELECT * FROM products WHERE id=? AND owner_id=?",
@@ -655,6 +702,10 @@ class ProductFactory:
                     "UPDATE product_jobs SET stage='failed', status='failed', error_detail=?, updated_at=? WHERE id=? AND owner_id=? AND lease_id=?",
                     (str(exc)[:900], now2, job_id, owner_id, lease_id),
                 )
+                conn.execute(
+                    "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                    (now2, owner_id, "factory_job_failed", "product_factory_job", job_id),
+                )
             raise ProductFactoryError(str(exc)) from exc
 
         # Persist package privately under owner-scoped directory
@@ -667,8 +718,8 @@ class ProductFactory:
         pkg_path.write_bytes(package_bytes)
         pkg_hash = hashlib.sha256(package_bytes).digest()
 
-        # Register in ProductDeliverables + ProductFiles cleanly with unique operation keys
-        op_base = f"factory_{job_id[:16]}_{int(time.time())}"
+        # Register in ProductDeliverables + ProductFiles cleanly with deterministic per-attempt operation keys
+        op_base = f"factory_{job_id[:16]}_a{attempt_num}"
         self._deliverables.add(
             token,
             product_dict["id"],
@@ -704,11 +755,119 @@ class ProductFactory:
                     lease_id,
                 ),
             )
+            conn.execute(
+                "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                (now3, owner_id, "factory_job_completed" if qa_report.get("passed") else "factory_job_failed", "product_factory_job", job_id),
+            )
         return self.get_job(token, job_id)
 
-    def approve_job(self, token: str, job_id: str) -> dict[str, Any]:
-        """Promote a QA-passed job from quality_review -> approved -> ready_to_sell."""
+    def retry_job(self, token: str, job_id: str, *, spec: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Retry a failed product build job, optionally updating its spec first."""
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            row = conn.execute(
+                "SELECT * FROM product_jobs WHERE id=? AND owner_id=?",
+                (job_id, owner),
+            ).fetchone()
+            if row is None:
+                raise AccessDenied("Access denied.")
+            if row["stage"] != "failed":
+                raise ProductFactoryError("Only failed factory jobs can be retried.")
+            if int(row["attempts"] or 0) >= _MAX_JOB_ATTEMPTS:
+                raise ProductFactoryError(f"Maximum retry attempts ({_MAX_JOB_ATTEMPTS}) reached for this job.")
+            new_spec_json = row["spec_json"]
+            if spec is not None:
+                if not isinstance(spec, dict):
+                    raise ProductFactoryError("spec must be a JSON object.")
+                _validate_spec(row["product_type"], spec)
+                new_spec_json = json.dumps(spec, ensure_ascii=True, separators=(",", ":"))
+                if len(new_spec_json) > 8000:
+                    raise ProductFactoryError("spec exceeds 8000 bytes.")
+            conn.execute(
+                "UPDATE product_jobs SET stage='generation_queued', status='queued', spec_json=?, error_detail='', updated_at=? WHERE id=? AND owner_id=?",
+                (new_spec_json, now, job_id, owner),
+            )
+        return self.run_job(token, job_id)
+
+    def verify_package(self, token: str, job_id: str) -> dict[str, Any]:
+        """Verify on-disk ZIP archive integrity, required files, and MANIFEST.json SHA-256 checksums."""
+        job = self.get_job(token, job_id)
+        pkg_str = job.get("package_path") or ""
+        if not pkg_str:
+            raise ProductFactoryError("No package generated for this job.")
+        pkg_path = Path(pkg_str).resolve()
+        try:
+            pkg_path.relative_to(_artifacts_root())
+        except ValueError as exc:
+            raise ProductFactoryError("Package path escapes artifacts directory.") from exc
+        if not pkg_path.is_file():
+            raise ProductFactoryError("Package file is missing on disk.")
+        pkg_bytes = pkg_path.read_bytes()
+        if not pkg_bytes:
+            raise ProductFactoryError("Package file is empty.")
+
+        qa = dict(job.get("qa_report") or {})
+        actual_pkg_sha = hashlib.sha256(pkg_bytes).hexdigest()
+        expected_pkg_sha = qa.get("package_sha256")
+        if expected_pkg_sha and actual_pkg_sha != expected_pkg_sha:
+            raise ProductFactoryError("Package SHA-256 mismatch against recorded QA report.")
+
+        try:
+            with zipfile.ZipFile(io.BytesIO(pkg_bytes), "r") as zf:
+                bad = zf.testzip()
+                if bad is not None:
+                    raise ProductFactoryError(f"Corrupt ZIP entry: {bad}")
+                infolist = zf.infolist()
+                names_list = [info.filename for info in infolist]
+                if len(names_list) != len(set(names_list)):
+                    raise ProductFactoryError("Archive contains duplicate file entries.")
+                for arcname in names_list:
+                    if ".." in arcname or arcname.startswith("/") or "\\" in arcname:
+                        raise ProductFactoryError(f"Unsafe archive entry path: {arcname}")
+                names = set(names_list)
+                required = {"README.md", "USAGE.md", "DESCRIPTION.md", "VERSION", "LICENSE", "CHANGELOG.md", "MANIFEST.json", "preview.svg"}
+                missing = sorted(required - names)
+                if missing:
+                    raise ProductFactoryError(f"Archive missing required files: {missing}")
+                try:
+                    manifest = json.loads(zf.read("MANIFEST.json").decode("utf-8"))
+                except Exception as exc:
+                    raise ProductFactoryError("Invalid MANIFEST.json in archive.") from exc
+                if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), dict):
+                    raise ProductFactoryError("MANIFEST.json missing valid 'files' map.")
+                if qa.get("spec_hash") and manifest.get("spec_hash") != qa.get("spec_hash"):
+                    raise ProductFactoryError("MANIFEST.json spec_hash mismatch.")
+                manifest_files = manifest["files"]
+                expected_names = set(manifest_files.keys()) | {"MANIFEST.json"}
+                if expected_names != names:
+                    extra = sorted(names - expected_names)
+                    missing_from_zip = sorted(set(manifest_files.keys()) - names)
+                    raise ProductFactoryError(f"Archive contents mismatch MANIFEST.json (missing={missing_from_zip}, extra={extra}).")
+                for fname, expected_hex in manifest_files.items():
+                    content = zf.read(fname)
+                    if not content:
+                        raise ProductFactoryError(f"Empty file inside archive: {fname}")
+                    if hashlib.sha256(content).hexdigest() != expected_hex:
+                        raise ProductFactoryError(f"Checksum mismatch for archived file: {fname}")
+        except zipfile.BadZipFile as exc:
+            raise ProductFactoryError("Archive is not a valid ZIP file.") from exc
+
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            conn.execute(
+                "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                (now, owner, "factory_package_verified", "product_factory_job", job_id),
+            )
+        return {
+            "verified": True,
+            "job_id": job_id,
+            "package_name": pkg_path.name,
+            "package_bytes": len(pkg_bytes),
+            "package_sha256": actual_pkg_sha,
+            "file_count": len(manifest_files) + 1,
+        }
+
+    def approve_job(self, token: str, job_id: str) -> dict[str, Any]:
+        """Promote a QA-passed and manifest-verified job from quality_review -> ready_to_sell."""
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
             row = conn.execute(
                 "SELECT * FROM product_jobs WHERE id=? AND owner_id=?",
                 (job_id, owner),
@@ -720,13 +879,21 @@ class ProductFactory:
             qa = json.loads(row["qa_report_json"])
             if not qa.get("passed"):
                 raise ProductFactoryError("Cannot approve a job whose QA checks failed.")
+        self.verify_package(token, job_id)
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             conn.execute(
                 "UPDATE product_jobs SET stage='ready_to_sell', updated_at=? WHERE id=? AND owner_id=?",
                 (now, job_id, owner),
             )
+            conn.execute(
+                "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                (now, owner, "factory_job_approved", "product_factory_job", job_id),
+            )
         return self.get_job(token, job_id)
 
-    def read_package_bytes(self, token: str, job_id: str) -> tuple[bytes, str]:
+    def read_package_bytes(self, token: str, job_id: str, *, verify: bool = True) -> tuple[bytes, str]:
+        if verify:
+            self.verify_package(token, job_id)
         job = self.get_job(token, job_id)
         pkg_str = job.get("package_path") or ""
         if not pkg_str:
@@ -1012,10 +1179,18 @@ class ProductFactory:
         files["LICENSE"] = b"Commercial Single-Owner Digital Product License (All Rights Reserved by Creator)\n"
         files["CHANGELOG.md"] = f"## v{version}\n- Initial generated & QA-verified release package.\n".encode("utf-8")
 
-        # Secret scan, accidental placeholder leak scan & deterministic build manifest
+        # Secret scan, accidental placeholder leak scan (including spec/binary inputs) & deterministic build manifest
         secret_hits: list[str] = []
         placeholder_hits: list[str] = []
+        spec_text = json.dumps({"title": title, "description": desc, "spec": spec}, ensure_ascii=True)
+        for pat in _SECRET_PATTERNS:
+            if pat.search(spec_text):
+                secret_hits.append("product_spec")
+        if _PLACEHOLDER_LEAK_RE.search(spec_text):
+            placeholder_hits.append("product_spec")
         for path_str, content in files.items():
+            if not content:
+                raise ProductFactoryError(f"Generated deliverable file is empty: {path_str}")
             if path_str.endswith((".md", ".py", ".html", ".css", ".js", ".toml", ".txt", ".csv")):
                 txt = content.decode("utf-8", errors="replace")
                 for pat in _SECRET_PATTERNS:
@@ -1024,9 +1199,9 @@ class ProductFactory:
                 if _PLACEHOLDER_LEAK_RE.search(txt):
                     placeholder_hits.append(path_str)
         if secret_hits:
-            raise ProductFactoryError(f"Secret scan failed on: {', '.join(secret_hits)}")
+            raise ProductFactoryError(f"Secret scan failed on: {', '.join(sorted(set(secret_hits)))}")
         if placeholder_hits:
-            raise ProductFactoryError(f"Placeholder leak detected on: {', '.join(placeholder_hits)}")
+            raise ProductFactoryError(f"Placeholder leak detected on: {', '.join(sorted(set(placeholder_hits)))}")
 
         spec_hash = hashlib.sha256(
             json.dumps({"title": title, "version": version, "product_type": product_type, "spec": spec}, sort_keys=True, ensure_ascii=True).encode("utf-8")
@@ -1047,10 +1222,14 @@ class ProductFactory:
 
         # Write deterministic ZIP (fixed timestamp for reproducible builds) and verify reopen + testzip
         buf = io.BytesIO()
+        seen_arcnames: set[str] = set()
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for arcname, content in sorted(files.items()):
-                if ".." in arcname or arcname.startswith("/"):
+                if ".." in arcname or arcname.startswith("/") or "\\" in arcname:
                     raise ProductFactoryError("Unsafe archive path.")
+                if arcname in seen_arcnames:
+                    raise ProductFactoryError(f"Duplicate archive path: {arcname}")
+                seen_arcnames.add(arcname)
                 info = zipfile.ZipInfo(arcname, date_time=(2026, 1, 1, 0, 0, 0))
                 info.compress_type = zipfile.ZIP_DEFLATED
                 zf.writestr(info, content)
@@ -1083,6 +1262,14 @@ class ProductFactory:
             "reproducible_manifest": True,
             "broken_links": 0,
             "format_checks": format_report,
+            "checks": [
+                {"name": "archive_integrity", "passed": True},
+                {"name": "required_files", "passed": True},
+                {"name": "manifest_checksums", "passed": True},
+                {"name": "secret_scan", "passed": True},
+                {"name": "placeholder_scan", "passed": True},
+                {"name": "format_validation", "passed": True},
+            ],
         }
         return pkg_bytes, main_name, main_mime, qa_report
 

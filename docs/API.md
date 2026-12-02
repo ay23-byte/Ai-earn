@@ -60,8 +60,8 @@ The current domain model does not expose generic deletion for these resources, s
 - `GET /api/v1/workspace/intel/sync-runs`, `POST /api/v1/workspace/intel/sync-runs/{id}/cancel`, `GET /api/v1/workspace/intel/radar`
 - `POST /api/v1/workspace/intel/import-url`, `GET /api/v1/workspace/intel/duplicates`, `POST /api/v1/workspace/intel/duplicates/link`
 - `GET /api/v1/workspace/opp-agent/analyses` (supports `?opportunity_id=...`), `POST /api/v1/workspace/opp-agent/analyze`, `POST /api/v1/workspace/opp-agent/draft` (links `opportunity_id`/`analysis_id`, enforces `requires_approval`, blocks duplicate active drafts unless `allow_multiple: true`)
-- `GET /api/v1/workspace/product-research`, `POST /api/v1/workspace/product-research`, `POST /api/v1/workspace/product-research/{id}/verify`
-- `GET /api/v1/workspace/factory/jobs`, `POST /api/v1/workspace/factory/jobs`, `POST /api/v1/workspace/factory/jobs/{id}/run`, `POST /api/v1/workspace/factory/jobs/{id}/approve`, `GET /api/v1/workspace/factory/jobs/{id}/download`
+- `GET /api/v1/workspace/product-research` (supports `?idea_id=...`), `POST /api/v1/workspace/product-research`, `POST /api/v1/workspace/product-research/{id}/verify`, `GET /api/v1/workspace/product-research/{id}/freshness`
+- `GET /api/v1/workspace/factory/jobs`, `POST /api/v1/workspace/factory/jobs`, `POST /api/v1/workspace/factory/jobs/{id}/run`, `POST /api/v1/workspace/factory/jobs/{id}/retry`, `POST /api/v1/workspace/factory/jobs/{id}/verify`, `POST /api/v1/workspace/factory/jobs/{id}/approve`, `GET /api/v1/workspace/factory/jobs/{id}/download` (verifies archive & `MANIFEST.json` SHA-256 checksums before serving)
 - `GET /api/v1/workspace/marketplace/channels`, `POST /api/v1/workspace/marketplace/channels/{provider}/validate`
 - `GET /api/v1/workspace/marketplace/listings`, `POST /api/v1/workspace/marketplace/listings`
 - `POST /api/v1/workspace/marketplace/listings/{id}/publish`, `POST /api/v1/workspace/marketplace/listings/{id}/confirm-manual`, `POST /api/v1/workspace/marketplace/listings/{id}/verify`

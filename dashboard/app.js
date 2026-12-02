@@ -2178,8 +2178,13 @@ async function refreshEarnOsEngines() {
     prEl.innerHTML = reps.length
       ? reps.map((r) =>
           '<article class="live-record"><div class="live-record-main"><strong>' + escapeHtml(r.customer_problem || "Research report") + "</strong>" +
-          "<small>Target: " + escapeHtml(r.target_buyer || "") + " · Score: " + escapeHtml(String(r.score_total || 0)) + "/100 · Recommendation: " +
-          escapeHtml(r.recommendation) + " · " + escapeHtml(r.verification) + "</small></div>" +
+          "<small>Target: " + escapeHtml(r.target_buyer || "") + " · Score: " + escapeHtml(String(r.score_total || 0)) + "/100 · Confidence: " +
+          escapeHtml(String(r.confidence_score || 0)) + "% · Recommendation: " + escapeHtml(r.recommendation) + " · " +
+          escapeHtml(r.verification) + " (" + escapeHtml(r.freshness_status || (r.stale_evidence ? "stale" : "fresh")) + ")</small>" +
+          (Array.isArray(r.warnings) && r.warnings.length
+            ? '<div class="live-record-details"><span>' + escapeHtml(r.warnings.join(" | ")) + "</span></div>"
+            : "") +
+          "</div>" +
           ((r.evidence_urls && r.evidence_urls.length)
             ? '<div class="live-record-actions"><button type="button" class="button ghost" data-pr-verify="' + escapeHtml(r.id) + '">Verify evidence URLs</button></div>'
             : "") +
@@ -2206,7 +2211,10 @@ async function refreshEarnOsEngines() {
             "</div>" +
             '<div class="live-record-actions">' +
             (j.stage === "generation_queued" || j.stage === "failed"
-              ? '<button type="button" class="button" data-job-act="run" data-job-id="' + escapeHtml(j.id) + '">' + (j.stage === "failed" ? "Retry build &amp; QA" : "Run build &amp; QA") + "</button>"
+              ? '<button type="button" class="button" data-job-act="' + (j.stage === "failed" ? "retry" : "run") + '" data-job-id="' + escapeHtml(j.id) + '">' + (j.stage === "failed" ? "Retry build &amp; QA" : "Run build &amp; QA") + "</button>"
+              : "") +
+            (j.has_package
+              ? '<button type="button" class="button ghost" data-job-act="verify" data-job-id="' + escapeHtml(j.id) + '">Verify ZIP</button>'
               : "") +
             (j.stage === "quality_review"
               ? '<button type="button" class="button primary" data-job-act="approve" data-job-id="' + escapeHtml(j.id) + '">Approve ready_to_sell</button>'
@@ -2594,13 +2602,14 @@ function initEarnOsEngines() {
     jobsList.addEventListener("click", async (e) => {
       const btn = e.target.closest("[data-job-act]");
       if (!btn || !apiState.account) return;
+      const act = btn.dataset.jobAct;
       try {
-        await apiJson("/api/v1/workspace/factory/jobs/" + encodeURIComponent(btn.dataset.jobId) + "/" + encodeURIComponent(btn.dataset.jobAct), {
+        await apiJson("/api/v1/workspace/factory/jobs/" + encodeURIComponent(btn.dataset.jobId) + "/" + encodeURIComponent(act), {
           method: "POST",
           headers: hdrs(),
           body: "{}",
         });
-        showToast("Factory job updated.", "success");
+        showToast(act === "verify" ? "Package ZIP & MANIFEST checksums verified." : "Factory job updated.", "success");
         await refreshEarnOsEngines();
       } catch (err) { showToast(err.message, "error"); }
     });

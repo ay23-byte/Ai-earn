@@ -558,7 +558,8 @@ class WorkspaceAPI:
                     raise WorkspaceAPIError("Product research is unavailable.")
                 if len(parts) == 4 and method == "GET":
                     limit = self._int_param(params, "limit", 30)
-                    return 200, self._ok({"items": pr.list_reports(token, limit=limit)})
+                    idea_id = params["idea_id"][0] if "idea_id" in params else None
+                    return 200, self._ok({"items": pr.list_reports(token, idea_id=idea_id, limit=limit)})
                 if len(parts) == 4 and method == "POST":
                     values = self._only(
                         payload,
@@ -596,6 +597,9 @@ class WorkspaceAPI:
                     return 201, self._ok({"report": rep, "id": rep["id"]})
                 if len(parts) == 6 and parts[5] == "verify" and method == "POST":
                     return 200, self._ok({"report": pr.verify_report_evidence(token, parts[4])})
+                if len(parts) == 6 and parts[5] == "freshness" and method == "GET":
+                    max_age = self._int_param(params, "max_age_seconds", 14 * 86400)
+                    return 200, self._ok({"freshness": pr.check_freshness(token, parts[4], max_age_seconds=max_age)})
                 return 404, self._error("not_found", "Product research route not found.")
 
             if resource == "factory":
@@ -611,7 +615,8 @@ class WorkspaceAPI:
                         values = self._only(payload, {"product_id", "product_type", "spec", "idea_id"})
                         if not values.get("product_id") or not values.get("product_type"):
                             raise WorkspaceAPIError("product_id and product_type are required.")
-                        job = factory.create_job(token, product_id=values["product_id"], product_type=values["product_type"], spec=values.get("spec") or {}, idea_id=values.get("idea_id"))
+                        spec_val = values.get("spec") if "spec" in values else {}
+                        job = factory.create_job(token, product_id=values["product_id"], product_type=values["product_type"], spec=spec_val, idea_id=values.get("idea_id"))
                         return 201, self._ok({"job": job, "id": job["id"]})
                 if len(parts) == 7 and parts[4] == "jobs" and method == "POST":
                     jid, act = parts[5], parts[6]
@@ -619,6 +624,11 @@ class WorkspaceAPI:
                         return 200, self._ok({"job": factory.run_job(token, jid)})
                     if act == "approve":
                         return 200, self._ok({"job": factory.approve_job(token, jid)})
+                    if act == "verify":
+                        return 200, self._ok({"verification": factory.verify_package(token, jid)})
+                    if act == "retry":
+                        values = self._only(payload, {"spec"})
+                        return 200, self._ok({"job": factory.retry_job(token, jid, spec=values.get("spec"))})
                 return 404, self._error("not_found", "Product factory route not found.")
 
             if resource == "marketplace":
