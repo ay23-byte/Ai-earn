@@ -33,6 +33,7 @@ from .auth import AccessDenied, AuthService
 from .opportunity_drafts import DraftError, _digest as _base_digest, _key, _record_id
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
+from .storage.backend import schema_version as _schema_version, table_columns
 
 _RESOURCE = "provider_order"
 _PROVIDERS = frozenset({"razorpay", "stripe"})
@@ -119,7 +120,7 @@ def _mode(value: str) -> str:
 def _version_check(conn: sqlite3.Connection) -> None:
     from .state_storage import SUPPORTED_STATE_VERSIONS
 
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    version = _schema_version(conn)
     if version not in SUPPORTED_STATE_VERSIONS or version < 21:
         raise StateStorageError("State schema version 21 is required for provider orders.")
 
@@ -661,11 +662,11 @@ class PaymentProviders:
             events = conn.execute("SELECT event_id, event_type, amount_paise, raw_body_hash, received_at FROM payment_provider_events WHERE owner_id=? AND order_id=? ORDER BY received_at", (owner, ident)).fetchall()
             # Verify no card details in stored hashes (defense: raw bodies hashed, but ensure no card column exists)
             # Check schema has no card columns
-            cols = [r[1] for r in conn.execute("PRAGMA table_info(payment_provider_orders)").fetchall()]
+            cols = table_columns(conn, "payment_provider_orders")
             card_cols = [c for c in cols if "card" in c.lower()]
             if card_cols:
                 raise StateStorageError("Provider orders must not store card details.")
-            cols2 = [r[1] for r in conn.execute("PRAGMA table_info(payment_provider_events)").fetchall()]
+            cols2 = table_columns(conn, "payment_provider_events")
             if any("card" in c.lower() for c in cols2):
                 raise StateStorageError("Provider events must not store card details.")
             # Amount consistency: all events must match order amount

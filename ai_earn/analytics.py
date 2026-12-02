@@ -18,6 +18,7 @@ from typing import Dict
 from .auth import AuthService
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
+from .storage.backend import schema_version as _schema_version
 
 # Revenue analytics delegate (real persisted data only)
 try:
@@ -49,7 +50,7 @@ def _range(from_ts: int, to_ts: int) -> tuple[int, int]:
 
 def _version_check(conn: sqlite3.Connection) -> None:
     from .state_storage import SUPPORTED_STATE_VERSIONS
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    version = _schema_version(conn)
     if version not in SUPPORTED_STATE_VERSIONS or version < 18:
         # Analytics needs at least v18 for ledger, but gracefully handles earlier?
         # We require 18+ for full funnel, but to keep backward compat we allow 15+ for opportunites
@@ -103,7 +104,7 @@ class Analytics:
         f, t = _range(from_ts, to_ts)
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             _version_check(conn)
-            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            version = _schema_version(conn)
             result: dict = {"from_ts": f, "to_ts": t, "generated_at": now, "read_only": True, "verification": "unverified", "note": "Funnel counts are persisted owned rows in time window (inclusive)."}
             if version >= 15:
                 opp = _group_status(conn, "opportunities", owner, f, t, "status")
@@ -157,7 +158,7 @@ class Analytics:
         f, t = _range(from_ts, to_ts)
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             _version_check(conn)
-            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            version = _schema_version(conn)
             result = {"from_ts": f, "to_ts": t, "generated_at": now, "read_only": True, "verification": "unverified", "note": "Conversion = later_stage / earlier_stage count in window; 0 if denominator 0."}
             # Opportunity: discovered -> vetted -> pursuing -> archived/dismissed? Use vetted/discovered etc.
             if version >= 15:
@@ -234,7 +235,7 @@ class Analytics:
         f, t = _range(from_ts, to_ts)
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             _version_check(conn)
-            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            version = _schema_version(conn)
             result = {"from_ts": f, "to_ts": t, "generated_at": now, "read_only": True, "verification": "unverified", "note": "Workload counts are queued/leased tasks, workflows, pending followups etc. in window."}
             if version >= 7:
                 queued = conn.execute(
@@ -285,7 +286,7 @@ class Analytics:
         f, t = _range(from_ts, to_ts)
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             _version_check(conn)
-            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            version = _schema_version(conn)
             output = io.StringIO()
             writer = csv.writer(output, lineterminator="\n")
             writer.writerow(["metric", "period_from", "period_to", "value_paise_or_count", "verification", "note"])

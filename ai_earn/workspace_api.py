@@ -40,6 +40,7 @@ from .services import Services
 from .settlement_reconciliation import SettlementReconciliation
 from .state_audit import StateAudit
 from .state_storage import LATEST_SCHEMA_VERSION
+from .storage.backend import schema_version as _schema_version
 
 
 class WorkspaceAPIError(Exception):
@@ -276,7 +277,7 @@ class WorkspaceAPI:
                     raise WorkspaceAPIError("Diagnostics unavailable.")
                 auth.profile(token)
                 with state.transaction() as conn:
-                    schema_version = conn.execute("PRAGMA user_version").fetchone()[0]
+                    schema_version = _schema_version(conn)
                 return 200, self._ok({
                     "schema_version": schema_version,
                     "latest_schema_version": LATEST_SCHEMA_VERSION,

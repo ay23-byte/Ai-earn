@@ -32,6 +32,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .storage.backend import check_integrity, table_columns
+
 # 11 canonical items — order must match docs/PRODUCTION_READINESS.md
 CHECKLIST: list[tuple[str, str]] = [
     ("security_review", "Complete security review."),
@@ -644,7 +646,7 @@ def check_error_recovery() -> ItemResult:
                 return ItemResult("error_recovery", "Verify error recovery.", False, f"doctor state not ok: {report.status}", evidence)
             conn = sqlite3.connect(state_path)
             conn.row_factory = sqlite3.Row
-            integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
+            integrity = check_integrity(conn)
             conn.close()
             if integrity != "ok":
                 return ItemResult("error_recovery", "Verify error recovery.", False, f"integrity_check not ok: {integrity}", evidence)
@@ -712,7 +714,7 @@ def check_configuration_separation() -> ItemResult:
             import sqlite3
 
             conn = sqlite3.connect(private / "state.sqlite3")
-            cols = [row[1].lower() for row in conn.execute("PRAGMA table_info(payment_provider_orders)").fetchall()]
+            cols = [col.lower() for col in table_columns(conn, "payment_provider_orders")]
             conn.close()
             if any("card" in c for c in cols):
                 return ItemResult("configuration_separation", "Verify configuration separation.", False, f"Card columns found: {cols}", evidence)

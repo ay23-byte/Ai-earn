@@ -36,6 +36,7 @@ from .connectors.sources import (
 from .opportunities import Opportunities, OpportunityError
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
+from .storage.backend import schema_version as _schema_version
 
 _MIN_SCHEDULE_MINUTES = 5
 _MAX_SCHEDULE_MINUTES = 10080
@@ -86,7 +87,7 @@ def _norm_title(title: str) -> str:
 
 
 def _version_check(conn) -> None:
-    ver = conn.execute("PRAGMA user_version").fetchone()[0]
+    ver = _schema_version(conn)
     if ver < 31:
         raise StateStorageError("State schema version 31 is required for Opportunity Intelligence.")
 
@@ -555,7 +556,7 @@ class OpportunityIntelService:
         """Detect canonical-URL and normalized-title duplicates across owner opportunities."""
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
             _version_check(conn)
-            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            ver = _schema_version(conn)
             rows = conn.execute(
                 "SELECT id, title, source_url, source_type, status, created_at FROM opportunities WHERE owner_id=? ORDER BY created_at ASC, id ASC",
                 (owner,),
@@ -627,7 +628,7 @@ class OpportunityIntelService:
             raise OpportunityIntelError("Cannot link an opportunity to itself.")
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             _version_check(conn)
-            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            ver = _schema_version(conn)
             if ver < 32:
                 raise StateStorageError("State schema version 32 is required for duplicate linking.")
             dup = conn.execute("SELECT * FROM opportunities WHERE id=? AND owner_id=?", (opportunity_id, owner)).fetchone()

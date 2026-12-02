@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
 
-from .config import ConfigurationError, load_settings, load_database_paths
+from .config import ConfigurationError, load_settings, load_database_paths, load_storage_config
 
 # Production allowlist — change requires security review
 PRODUCTION_ALLOWED_ENV = "production"
@@ -146,6 +146,25 @@ def validate_production(environ: Mapping[str, str]) -> list[ProductionCheck]:
         )
     else:
         checks.append(ProductionCheck("no_dotenv", True, "No .env auto-load; secrets are env-only."))
+
+    # 4b. Storage backend selection (fail-closed; never silently falls back to SQLite)
+    try:
+        storage_cfg = load_storage_config(environ)
+        checks.append(
+            ProductionCheck(
+                "storage_backend",
+                True,
+                f"Storage backend '{storage_cfg.backend}' validated.",
+            )
+        )
+    except ConfigurationError as exc:
+        checks.append(
+            ProductionCheck(
+                "storage_backend",
+                False,
+                f"Invalid or incomplete {exc.variable}; refusing to fall back silently to SQLite.",
+            )
+        )
 
     # 5. Production readiness — offline foundation ready when automated checks pass; live remains blocked.
     # This gate reflects whether the 11 readiness checks (production_readiness.evaluate) all PASS.

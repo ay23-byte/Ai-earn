@@ -14,6 +14,7 @@ from typing import Mapping
 
 from .config import load_settings
 from .state_storage import APPLICATION_ID, SUPPORTED_STATE_VERSIONS
+from .storage.backend import check_integrity, schema_version as _schema_version, sqlite_application_id
 
 def _current_euid() -> int | None:
     """Effective UID on POSIX; None where the concept does not exist (Windows)."""
@@ -56,7 +57,7 @@ def _open_read_only(path: Path) -> sqlite3.Connection:
 
 
 def _inspect_auth(connection: sqlite3.Connection) -> StoreReport:
-    version = connection.execute("PRAGMA user_version").fetchone()[0]
+    version = _schema_version(connection)
     tables = {
         row[0]
         for row in connection.execute(
@@ -81,8 +82,8 @@ def _inspect_auth(connection: sqlite3.Connection) -> StoreReport:
 
 
 def _inspect_state(connection: sqlite3.Connection) -> StoreReport:
-    version = connection.execute("PRAGMA user_version").fetchone()[0]
-    application_id = connection.execute("PRAGMA application_id").fetchone()[0]
+    version = _schema_version(connection)
+    application_id = sqlite_application_id(connection)
     if application_id != APPLICATION_ID:
         return StoreReport(STATE_VARIABLE, NOT_A_DATABASE,
                            "The file is not an Earn OS state database.",
@@ -193,7 +194,7 @@ def _classify(variable: str, value: str) -> StoreReport:
                            "The database could not be opened read-only.")
     try:
         try:
-            verdict = connection.execute("PRAGMA integrity_check").fetchone()[0]
+            verdict = check_integrity(connection)
         except sqlite3.DatabaseError:
             return StoreReport(variable, NOT_A_DATABASE,
                                "The file is not a readable SQLite database.")

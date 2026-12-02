@@ -17,6 +17,7 @@ from .auth import AuthService
 from .opportunity_drafts import DraftError, _digest, _key
 from .state_authorization import _authorized_transaction
 from .state_storage import LATEST_SCHEMA_VERSION, StateStorage, StateStorageError
+from .storage.backend import schema_version as _schema_version
 
 _RESOURCE = "ai_provider_config"
 _PROVIDERS = frozenset({"stub", "ollama", "openai", "hosted"})
@@ -27,7 +28,7 @@ class AIProviderConfigError(Exception):
 
 
 def _version(conn: sqlite3.Connection) -> None:
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    version = _schema_version(conn)
     if not 29 <= version <= LATEST_SCHEMA_VERSION:
         raise StateStorageError(
             f"State schema version 29 or newer (up to {LATEST_SCHEMA_VERSION}) is required for AI provider configuration."

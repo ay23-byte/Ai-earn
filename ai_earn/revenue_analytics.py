@@ -18,6 +18,7 @@ from .auth import AuthService
 from .financial_math import net_cash_paise
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
+from .storage.backend import schema_version as _schema_version
 
 _MAX_TS = 4102444800
 
@@ -38,7 +39,7 @@ def _range(from_ts: int, to_ts: int) -> tuple[int, int]:
 
 def _version_check(conn: sqlite3.Connection) -> int:
     from .state_storage import SUPPORTED_STATE_VERSIONS
-    ver = conn.execute("PRAGMA user_version").fetchone()[0]
+    ver = _schema_version(conn)
     if ver not in SUPPORTED_STATE_VERSIONS:
         raise StateStorageError("Unsupported schema version.")
     return ver
@@ -441,7 +442,7 @@ def dashboard_for_conn(conn, owner: str, now: int, *, from_ts: int = 0, to_ts: i
     f, t = _range(from_ts, to_ts)
     if version is None:
         try:
-            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            version = _schema_version(conn)
         except Exception:
             version = 28
     return _compute_dashboard_inner(conn, owner, now, version, f, t)

@@ -66,3 +66,24 @@ def load_database_paths(environ):
     if not present:
         raise ConfigurationError("AI_EARN_STATE_DB")
     return DatabasePaths(auth=auth, state=state)
+
+
+@dataclass(frozen=True)
+class StorageConfig:
+    """Validated storage backend selection (fail-closed, never echoes secrets)."""
+
+    backend: str
+    postgres_dsn_configured: bool
+
+
+def load_storage_config(environ: Mapping[str, str]) -> StorageConfig:
+    """Validate AI_EARN_STORAGE_BACKEND and required DSN without echoing raw values."""
+    backend = environ.get("AI_EARN_STORAGE_BACKEND", "sqlite")
+    if backend not in {"sqlite", "postgres"}:
+        raise ConfigurationError("AI_EARN_STORAGE_BACKEND")
+    if backend == "postgres":
+        dsn = environ.get("AI_EARN_POSTGRES_DSN", "").strip()
+        if not dsn:
+            raise ConfigurationError("AI_EARN_POSTGRES_DSN")
+        return StorageConfig(backend="postgres", postgres_dsn_configured=True)
+    return StorageConfig(backend="sqlite", postgres_dsn_configured=False)

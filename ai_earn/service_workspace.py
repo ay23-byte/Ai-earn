@@ -20,6 +20,7 @@ from .opportunity_drafts import DraftError, _digest as _base_digest, _key, _reco
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
 from .services import _scope, _deliverable, _price, _revisions, _description, _version as _svc_version, _owned_service
+from .storage.backend import schema_version as _schema_version
 
 _RESOURCE_PACKAGE = "service_package"
 _RESOURCE_REQUIREMENT = "service_requirement"
@@ -177,7 +178,7 @@ def _submission_notes(value: str) -> str:
     return cleaned
 
 def _version(conn):
-    ver = conn.execute("PRAGMA user_version").fetchone()[0]
+    ver = _schema_version(conn)
     if ver not in (25, 26, 27, 28, 29):
         # allow 25 only; but also allow higher future? For now require >=25
         from .state_storage import SUPPORTED_STATE_VERSIONS
@@ -562,7 +563,7 @@ class Proposals:
     def _attach_workflow(conn, owner: str, row_dict: dict) -> dict:
         d = dict(row_dict)
         d["verification"] = "unverified"
-        ver = conn.execute("PRAGMA user_version").fetchone()[0]
+        ver = _schema_version(conn)
         wf = None
         if ver >= 32:
             wf = conn.execute(
@@ -637,7 +638,7 @@ class Proposals:
             )
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             _version(conn)
-            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            ver = _schema_version(conn)
             if (oid is not None or aid is not None or requires_approval is not None) and ver < 32:
                 raise StateStorageError("State schema version 32 is required for proposal workflow linkage.")
             existing = _retry(conn, owner, key, digest, _RESOURCE_PROPOSAL)
@@ -680,7 +681,7 @@ class Proposals:
         # Fetch service details
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             _version(conn)
-            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            ver = _schema_version(conn)
             _owned_service(conn, owner, sid)
             svc = conn.execute("SELECT title, deliverable, price_paise, revisions FROM services WHERE id=? AND owner_id=?", (sid, owner)).fetchone()
             # Try AI assistant if available
@@ -749,7 +750,7 @@ class Proposals:
         oid = _input(_record_id, opportunity_id) if opportunity_id else None
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
             _version(conn)
-            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            ver = _schema_version(conn)
             query = "SELECT * FROM proposals WHERE owner_id=? AND id>? COLLATE BINARY"
             params: list[Any] = [owner, cursor]
             if status is not None:
@@ -848,7 +849,7 @@ class Proposals:
         digest = _request("proposal_approve", [pid, note_v])
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             _version(conn)
-            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            ver = _schema_version(conn)
             if ver < 32:
                 raise StateStorageError("State schema version 32 is required for proposal approval.")
             row = self._owned(conn, owner, pid)
@@ -886,7 +887,7 @@ class Proposals:
         digest = _request("proposal_request_changes", [pid, note_v])
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             _version(conn)
-            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            ver = _schema_version(conn)
             if ver < 32:
                 raise StateStorageError("State schema version 32 is required for proposal review.")
             row = self._owned(conn, owner, pid)
@@ -939,7 +940,7 @@ class Proposals:
             digest = _request("proposal_transition", [pid, "sent", channel_v, ref_v, url_v, fup_v, notes_v])
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             _version(conn)
-            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            ver = _schema_version(conn)
             row = self._owned(conn, owner, pid)
             existing = _retry(conn, owner, key, digest, _RESOURCE_PROPOSAL)
             if existing is not None:
@@ -1013,7 +1014,7 @@ class Proposals:
         )
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             _version(conn)
-            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            ver = _schema_version(conn)
             if ver < 32:
                 raise StateStorageError("State schema version 32 is required for submission tracking.")
             row = self._owned(conn, owner, pid)
@@ -1110,7 +1111,7 @@ class Proposals:
         )
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             _version(conn)
-            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            ver = _schema_version(conn)
             row = self._owned(conn, owner, pid)
             existing = _retry(conn, owner, key, digest, _RESOURCE_PROPOSAL)
             if existing is not None:

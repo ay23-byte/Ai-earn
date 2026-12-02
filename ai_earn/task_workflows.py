@@ -14,6 +14,7 @@ from .auth import AccessDenied, AuthService
 from .opportunity_drafts import DraftError, _digest, _key, _record_id, _title
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError, _has_paired_completion, _is_managed_pair
+from .storage.backend import schema_version as _schema_version
 
 
 _RESOURCE = "task_workflow"
@@ -48,7 +49,7 @@ def _request(action, values):
 
 def _version(conn):
     from .state_storage import SUPPORTED_STATE_VERSIONS
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    version = _schema_version(conn)
     if version not in SUPPORTED_STATE_VERSIONS or version < 8:
         raise StateStorageError("State schema version 8, 9, 10, 11, 12, 13, 14 or 15 is required for task workflows.")
 
@@ -57,7 +58,7 @@ def _owned(conn, owner, ident):
     row = conn.execute("SELECT * FROM task_workflows WHERE id=? AND owner_id=?", (ident, owner)).fetchone()
     if row is None:
         raise AccessDenied("Access denied.")
-    if conn.execute("PRAGMA user_version").fetchone()[0] >= 11:
+    if _schema_version(conn) >= 11:
         association = conn.execute("SELECT queue_id FROM task_associations WHERE owner_id=? AND workflow_id=?", (owner, ident)).fetchone()
         if association is not None:
             _has_paired_completion(conn, owner, association["queue_id"])

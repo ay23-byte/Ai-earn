@@ -24,6 +24,7 @@ from .connectors.sources import canonicalize_url, validate_public_fetch_url
 from .product_workspace import ProductIdeas
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
+from .storage.backend import schema_version as _schema_version
 
 _HTTP_TIMEOUT_SECONDS = 10
 _MAX_EVIDENCE_BYTES = 128 * 1024
@@ -281,7 +282,7 @@ class ProductResearchEngine:
 
         report_id = secrets.token_hex(16)
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
-            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            ver = _schema_version(conn)
             if ver < 31:
                 raise StateStorageError("State schema version 31 is required.")
             if idea_id:

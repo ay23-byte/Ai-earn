@@ -10,6 +10,7 @@ import os
 from .auth import AccessDenied, AuthService, _token_hash
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError, _check_integrity
+from .storage.backend import schema_version as _schema_version
 
 
 def _ordered_operations(conn, owner):
@@ -189,8 +190,8 @@ class StateRecoveryComparison:
             with second.transaction() as second_conn:
                 current, candidate = ((first_conn, second_conn) if current_first
                                       else (second_conn, first_conn))
-                version = current.execute("PRAGMA user_version").fetchone()[0]
-                if version < 2 or version != candidate.execute("PRAGMA user_version").fetchone()[0]:
+                version = _schema_version(current)
+                if version < 2 or version != _schema_version(candidate):
                     raise StateStorageError("State copies must have the same supported schema version.")
                 # Validate both full copies, not just the requesting owner's rows.
                 _check_integrity(current)

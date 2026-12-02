@@ -43,6 +43,7 @@ from .auth import AccessDenied, AuthService
 from .opportunity_drafts import DraftError, _digest as _base_digest, _key, _record_id
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
+from .storage.backend import schema_version as _schema_version
 
 # Resource types for state_operations / state_audit
 _RESOURCE_NOTE = "customer_note"
@@ -209,7 +210,7 @@ def _tax_amount_paise(value: int | None) -> int | None:
 
 
 def _version_check(conn: sqlite3.Connection, min_version: int = 27) -> None:
-    ver = conn.execute("PRAGMA user_version").fetchone()[0]
+    ver = _schema_version(conn)
     from .state_storage import SUPPORTED_STATE_VERSIONS
 
     if ver not in SUPPORTED_STATE_VERSIONS or ver < min_version:
@@ -486,7 +487,7 @@ class CustomerOrders:
                 return existing
             _owned_customer(conn, owner, cid)
             ident = secrets.token_hex(16)
-            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            version = _schema_version(conn)
             if version >= 28:
                 conn.execute(
                     "INSERT INTO customer_orders(id, owner_id, customer_id, title, description, amount_paise, currency, status, created_at, updated_at, due_at, billing_name, billing_address, tax_rate_bps, tax_amount_paise) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -624,7 +625,7 @@ class CustomerOrders:
         digest = _request("customer_order_due", [oid, due])
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             _version_check(conn)
-            if conn.execute("PRAGMA user_version").fetchone()[0] < 28:
+            if _schema_version(conn) < 28:
                 raise StateStorageError("State schema version 28 is required for finance.")
             row = self._owned(conn, owner, oid)
             existing = _retry(conn, owner, key, digest, _RESOURCE_ORDER, "customer_orders")
@@ -658,7 +659,7 @@ class CustomerOrders:
         digest = _request("customer_order_billing", [oid, bn or "", ba or ""])
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             _version_check(conn)
-            if conn.execute("PRAGMA user_version").fetchone()[0] < 28:
+            if _schema_version(conn) < 28:
                 raise StateStorageError("State schema version 28 is required for finance.")
             row = self._owned(conn, owner, oid)
             existing = _retry(conn, owner, key, digest, _RESOURCE_ORDER, "customer_orders")
@@ -698,7 +699,7 @@ class CustomerOrders:
         digest = _request("customer_order_tax", [oid, str(tr), str(ta)])
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             _version_check(conn)
-            if conn.execute("PRAGMA user_version").fetchone()[0] < 28:
+            if _schema_version(conn) < 28:
                 raise StateStorageError("State schema version 28 is required for finance.")
             row = self._owned(conn, owner, oid)
             existing = _retry(conn, owner, key, digest, _RESOURCE_ORDER, "customer_orders")

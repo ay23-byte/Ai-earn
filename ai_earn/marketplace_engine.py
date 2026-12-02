@@ -33,6 +33,8 @@ from .product_workspace import ProductSales
 from .products import Products
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
+from .storage.artifact_store import ArtifactStore, LocalArtifactStore
+from .storage.backend import schema_version
 
 _HTTP_TIMEOUT_SECONDS = 12
 _MAX_API_RESPONSE_BYTES = 262_144
@@ -828,8 +830,7 @@ class MarketplaceEngineError(Exception):
 
 
 def _exports_root() -> Path:
-    custom = os.environ.get("AI_EARN_ARTIFACTS_DIR", "").strip()
-    root = (Path(custom).expanduser().resolve() / "marketplace_exports") if custom else (Path.home() / ".ai_earn" / "artifacts" / "marketplace_exports").resolve()
+    root = LocalArtifactStore().root_dir() / "marketplace_exports"
     root.mkdir(parents=True, exist_ok=True)
     return root
 
@@ -845,6 +846,7 @@ class MarketplaceEngine:
         publishers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] | None = None,
         sales_fetchers: dict[str, Callable[[int], list[dict[str, Any]]]] | None = None,
         url_opener: Callable[..., Any] | None = None,
+        artifact_store: ArtifactStore | None = None,
     ) -> None:
         self._auth = auth
         self._state = state
@@ -856,6 +858,7 @@ class MarketplaceEngine:
         self._publishers = dict(publishers or {})
         self._sales_fetchers = dict(sales_fetchers or {})
         self._url_opener: Callable[..., Any] = url_opener if url_opener is not None else _default_marketplace_opener
+        self._artifact_store: ArtifactStore = artifact_store if artifact_store is not None else LocalArtifactStore()
 
     def _resolve_publisher(self, provider: str) -> Callable[[dict[str, Any]], dict[str, Any]] | None:
         if provider in self._publishers:
@@ -1025,7 +1028,7 @@ class MarketplaceEngine:
         }
 
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
-            if conn.execute("PRAGMA user_version").fetchone()[0] < 31:
+            if schema_version(conn) < 31:
                 raise StateStorageError("State schema version 31 is required.")
             existing = conn.execute(
                 "SELECT id, status FROM marketplace_listings "
@@ -1272,30 +1275,30 @@ class MarketplaceEngine:
                     self._audit(conn, now, owner, "marketplace_listing_publish_failed", "marketplace_listing", listing_id)
                 raise MarketplaceEngineError(str(exc)) from exc
 
-        # Honest fallback: write local manual export JSON pack (never mark externally published without confirmation)
+        # Honest fallback: write manual export JSON pack via ArtifactStore (never mark externally published without confirmation)
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
-            owner_dir = _exports_root() / owner
-            owner_dir.mkdir(parents=True, exist_ok=True)
-            export_path = (owner_dir / f"{listing_id}.json").resolve()
-            export_path.write_text(
-                json.dumps(
-                    {
-                        "provider": provider,
-                        "title": listing["title"],
-                        "description": listing["description"],
-                        "tags": listing["tags"],
-                        "price_paise": listing["price_paise"],
-                        "checklist": listing["evidence"].get("upload_checklist", []),
-                        "note": "Manual marketplace upload required; do not treat as published until external listing is confirmed.",
-                    },
-                    indent=2,
-                    ensure_ascii=True,
-                ),
-                encoding="utf-8",
+            export_payload = json.dumps(
+                {
+                    "provider": provider,
+                    "title": listing["title"],
+                    "description": listing["description"],
+                    "tags": listing["tags"],
+                    "price_paise": listing["price_paise"],
+                    "checklist": listing["evidence"].get("upload_checklist", []),
+                    "note": "Manual marketplace upload required; do not treat as published until external listing is confirmed.",
+                },
+                indent=2,
+                ensure_ascii=True,
+            ).encode("utf-8")
+            export_ref = self._artifact_store.put_bytes(
+                owner,
+                "marketplace_exports",
+                f"{listing_id}.json",
+                export_payload,
             )
             conn.execute(
                 "UPDATE marketplace_listings SET status='manual_publication_required', verification='manual_export_ready', manual_export_path=?, updated_at=? WHERE id=? AND owner_id=?",
-                (str(export_path), now, listing_id, owner),
+                (export_ref, now, listing_id, owner),
             )
             self._audit(conn, now, owner, "marketplace_manual_export", "marketplace_listing", listing_id)
         return self.get_listing(token, listing_id)
@@ -1726,7 +1729,7 @@ class MarketplaceEngine:
         created: list[dict[str, Any]] = []
         tags_json = json.dumps(tags, ensure_ascii=True)
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
-            if conn.execute("PRAGMA user_version").fetchone()[0] < 31:
+            if schema_version(conn) < 31:
                 raise StateStorageError("State schema version 31 is required.")
             for asset_type, asset_title, content in assets_spec:
                 aid = secrets.token_hex(16)
