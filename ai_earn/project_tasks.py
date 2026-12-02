@@ -19,6 +19,7 @@ from .auth import AccessDenied, AuthService
 from .opportunity_drafts import DraftError, _digest as _base_digest, _key, _record_id, _title
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
+from .storage.backend import schema_version as _schema_version
 
 _RESOURCE = "project_task"
 _MAX_DESC = 2000
@@ -97,7 +98,7 @@ def _log_message(value: str) -> str:
 
 def _version(conn: sqlite3.Connection) -> None:
     from .state_storage import SUPPORTED_STATE_VERSIONS
-    ver = conn.execute("PRAGMA user_version").fetchone()[0]
+    ver = _schema_version(conn)
     if ver not in SUPPORTED_STATE_VERSIONS or ver < 23:
         raise StateStorageError("State schema version 23 is required for project tasks.")
 

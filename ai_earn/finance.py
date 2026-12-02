@@ -13,6 +13,7 @@ from .financial_math import net_cash_paise
 from .opportunity_drafts import DraftError, _digest as _base_digest, _key, _record_id
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
+from .storage.backend import schema_version as _schema_version
 
 # Resource types
 _RES_TAX = "tax_config"
@@ -197,7 +198,7 @@ def _chargeback_outcome(v: str) -> str:
 def _version_check(conn: sqlite3.Connection) -> None:
     from .state_storage import SUPPORTED_STATE_VERSIONS
 
-    ver = conn.execute("PRAGMA user_version").fetchone()[0]
+    ver = _schema_version(conn)
     if ver not in SUPPORTED_STATE_VERSIONS or ver < 28:
         raise StateStorageError("State schema version 28 is required for finance.")
 
@@ -205,7 +206,7 @@ def _version_check(conn: sqlite3.Connection) -> None:
 def _version_check_v33(conn: sqlite3.Connection) -> None:
     from .state_storage import SUPPORTED_STATE_VERSIONS
 
-    ver = conn.execute("PRAGMA user_version").fetchone()[0]
+    ver = _schema_version(conn)
     if ver not in SUPPORTED_STATE_VERSIONS or ver < 33:
         raise StateStorageError(
             "State schema version 33 is required for chargebacks and FX differences."
@@ -1509,7 +1510,7 @@ class FinancialReports:
                 "currency": "INR",
             }
             # 11 Net realized verified = settled_verified - refunds_verified - expenses_verified - fees_verified - chargebacks_lost_verified + fx_differences_verified
-            has_v33 = conn.execute("PRAGMA user_version").fetchone()[0] >= 33
+            has_v33 = _schema_version(conn) >= 33
             if has_v33:
                 cb_open = conn.execute(
                     "SELECT COUNT(*), COALESCE(SUM(amount_paise),0), COALESCE(SUM(fee_paise),0) "
@@ -1742,7 +1743,7 @@ class FinancialReports:
                 "SELECT COUNT(*), COALESCE(SUM(amount_paise),0) FROM fee_records WHERE owner_id=? AND verified=1 AND created_at>=? AND created_at<?",
                 (owner, start, end),
             ).fetchone()
-            has_v33 = conn.execute("PRAGMA user_version").fetchone()[0] >= 33
+            has_v33 = _schema_version(conn) >= 33
             if has_v33:
                 cb_lost = conn.execute(
                     "SELECT COUNT(*), COALESCE(SUM(amount_paise + fee_paise),0) "
@@ -1837,7 +1838,7 @@ class FinancialReports:
                 "SELECT COALESCE(SUM(amount_paise),0) FROM fee_records WHERE owner_id=? AND verified=1 AND created_at>=? AND created_at<?",
                 (owner, from_ts, to_ts),
             ).fetchone()[0]
-            has_v33 = conn.execute("PRAGMA user_version").fetchone()[0] >= 33
+            has_v33 = _schema_version(conn) >= 33
             if has_v33:
                 outflow_cb = conn.execute(
                     "SELECT COALESCE(SUM(amount_paise + fee_paise),0) "

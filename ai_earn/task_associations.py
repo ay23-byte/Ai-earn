@@ -25,6 +25,7 @@ from .task_workflows import (
     _submit_in_transaction as _workflow_submit_in_transaction,
     _review_in_transaction as _workflow_review_in_transaction,
 )
+from .storage.backend import schema_version as _schema_version
 
 
 _RESOURCE = "task_association"
@@ -43,7 +44,7 @@ def _input(validator, value):
 
 def _require_version(conn, min_version: int, message: str) -> None:
     from .state_storage import SUPPORTED_STATE_VERSIONS
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    version = _schema_version(conn)
     if version not in SUPPORTED_STATE_VERSIONS or version < min_version:
         raise StateStorageError(message)
 

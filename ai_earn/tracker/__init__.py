@@ -36,6 +36,7 @@ from .menu import _menu
 # Re-export helpers for external use (tests patch via tracker_cli shim, not here,
 # but keep availability)
 from .helpers import _paise, _key, _csv_preview  # noqa: F401
+from ..storage.backend import schema_version as _schema_version
 
 def run(action, environ, stdin, out, err):
     if action not in {"init", "open"}:
@@ -63,7 +64,7 @@ def run(action, environ, stdin, out, err):
         state = StateStorage(path)
         with state.transaction() as conn:
             from ai_earn.state_storage import SUPPORTED_STATE_VERSIONS
-            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            version = _schema_version(conn)
             if version not in SUPPORTED_STATE_VERSIONS or version < 13:
                 raise StateStorageError("Tracker requires an existing version 13, 14, 15, 16, 17, 18, 19, 20, 21 or 22 state file; no upgrade was performed.")
         auth = AuthService(AuthStorage(Path(auth_path), create=False))

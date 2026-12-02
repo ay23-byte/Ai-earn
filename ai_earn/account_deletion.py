@@ -13,6 +13,7 @@ from .auth_storage import AuthStorage
 from .state_storage import StateStorage, StateStorageError
 from .state_authorization import _authorized_transaction
 from .auth import AuthService
+from .storage.backend import check_integrity, schema_version as _schema_version, sqlite_application_id, table_columns
 
 DELETE_PHRASE_PREFIX = "DELETE"
 DELETION_ACTION = "account_deletion"
@@ -112,7 +113,7 @@ def prepare_deletion_backup(
     bstate = StateStorage(backup_path, create=False)
     with bstate.transaction() as bconn:
         from .state_storage import LATEST_SCHEMA_VERSION
-        bv = bconn.execute("PRAGMA user_version").fetchone()[0]
+        bv = _schema_version(bconn)
         if bv != LATEST_SCHEMA_VERSION:
             raise StateStorageError(f"Backup schema version {bv} != LATEST {LATEST_SCHEMA_VERSION}")
         has_data = False
@@ -232,13 +233,12 @@ def confirm_deletion(
         bstate = StateStorage(backup_path, create=False)
         with bstate.transaction() as bconn:
             from .state_storage import LATEST_SCHEMA_VERSION, APPLICATION_ID
-            bv = bconn.execute("PRAGMA user_version").fetchone()[0]
+            bv = _schema_version(bconn)
             if bv != LATEST_SCHEMA_VERSION:
                 raise StateStorageError(f"Backup schema version {bv} invalid")
-            row = bconn.execute("PRAGMA integrity_check").fetchone()
-            if row is None or row[0] != "ok":
+            if check_integrity(bconn) != "ok":
                 raise StateStorageError("Backup integrity_check failed")
-            app_id = bconn.execute("PRAGMA application_id").fetchone()[0]
+            app_id = sqlite_application_id(bconn)
             if app_id != APPLICATION_ID:
                 raise StateStorageError("Backup is wrong database (application_id mismatch)")
         backup_sha256 = hashlib.sha256(backup_path.read_bytes()).hexdigest()
@@ -278,7 +278,7 @@ def confirm_deletion(
     with state.transaction() as conn:
         for table in DELETION_TABLES:
             try:
-                cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+                cols = table_columns(conn, table)
                 if "owner_id" in cols:
                     cur = conn.execute(f"DELETE FROM {table} WHERE owner_id=?", (owner_id,))
                     deleted_counts[table] = cur.rowcount

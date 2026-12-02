@@ -29,6 +29,7 @@ from .product_research import ProductResearchEngine
 from .reporting_reconciliation import ReportingReconciliation
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
+from .storage.backend import schema_version as _schema_version
 
 _AGENTS = {
     # 10 defined Stage-4 autonomous agent roles
@@ -265,7 +266,7 @@ class AgentOrchestrator:
         if paused:
             self._approvals.emergency_stop(token, confirmed=True, reason="Paused by Earn OS Orchestrator", operation_key=op_key)
             with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
-                if conn.execute("PRAGMA user_version").fetchone()[0] >= 31:
+                if _schema_version(conn) >= 31:
                     conn.execute(
                         "UPDATE opportunity_sources SET paused=1, updated_at=? WHERE owner_id=? AND paused=0",
                         (now, owner),
@@ -299,7 +300,7 @@ class AgentOrchestrator:
         run_id = secrets.token_hex(16)
         if self.is_emergency_stopped(token):
             with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
-                if conn.execute("PRAGMA user_version").fetchone()[0] < 31:
+                if _schema_version(conn) < 31:
                     raise StateStorageError("State schema version 31 is required.")
                 conn.execute(
                     "INSERT INTO agent_runs(id, owner_id, agent_name, permission_scope, status, input_json, output_json, approval_id, error_detail, started_at, finished_at) "
@@ -311,7 +312,7 @@ class AgentOrchestrator:
         if tier == "consequential":
             approval_token = secrets.token_hex(12)
             with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
-                if conn.execute("PRAGMA user_version").fetchone()[0] < 31:
+                if _schema_version(conn) < 31:
                     raise StateStorageError("State schema version 31 is required.")
                 # Duplicate active consequential run prevention
                 existing_pending = conn.execute(
@@ -351,7 +352,7 @@ class AgentOrchestrator:
 
         out_json = json.dumps(output, ensure_ascii=True, separators=(",", ":"))[:15900]
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
-            if conn.execute("PRAGMA user_version").fetchone()[0] < 31:
+            if _schema_version(conn) < 31:
                 raise StateStorageError("State schema version 31 is required.")
             conn.execute(
                 "INSERT INTO agent_runs(id, owner_id, agent_name, permission_scope, status, input_json, output_json, approval_id, error_detail, started_at, finished_at) "
@@ -613,7 +614,7 @@ class AgentOrchestrator:
         recovered_jobs = 0
         expired_approvals = 0
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
-            if conn.execute("PRAGMA user_version").fetchone()[0] < 31:
+            if _schema_version(conn) < 31:
                 raise StateStorageError("State schema version 31 is required.")
             stale_cutoff = now - stale_seconds
             cur_jobs = conn.execute(

@@ -23,6 +23,7 @@ from .opportunity_drafts import DraftError, _digest as _base_digest, _key, _reco
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
 from .products import _description as _prod_description, _price as _prod_price, _version_str
+from .storage.backend import schema_version as _schema_version
 
 _RESOURCE_IDEA = "product_idea"
 _RESOURCE_VALIDATION = "product_validation"
@@ -162,7 +163,7 @@ def _doc_content(value: str) -> str:
 
 
 def _version_check(conn, min_version=26):
-    ver = conn.execute("PRAGMA user_version").fetchone()[0]
+    ver = _schema_version(conn)
     from .state_storage import SUPPORTED_STATE_VERSIONS
 
     if ver not in SUPPORTED_STATE_VERSIONS or ver < min_version:

@@ -17,6 +17,7 @@ from .auth import AccessDenied, AuthService
 from .opportunity_drafts import _digest, _key, _record_id
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
+from .storage.backend import schema_version as _schema_version
 
 _MAX_TIME = 4102444800
 
@@ -26,7 +27,7 @@ class ProjectTaskRunnerError(Exception):
 
 
 def _version(conn):
-    ver = conn.execute("PRAGMA user_version").fetchone()[0]
+    ver = _schema_version(conn)
     if ver < 24:
         raise StateStorageError("State schema version 24 is required for project task runner.")
 

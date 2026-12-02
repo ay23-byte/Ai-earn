@@ -13,6 +13,7 @@ from .auth import AccessDenied, AuthService
 from .opportunity_drafts import DraftError, _digest as _base_digest, _key, _record_id, _title
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
+from .storage.backend import schema_version as _schema_version
 
 _RESOURCE = "product"
 _STATUSES = frozenset({"draft", "published", "archived"})
@@ -69,7 +70,7 @@ def _price(value: int) -> int:
 
 def _version_check(conn: sqlite3.Connection) -> None:
     from .state_storage import SUPPORTED_STATE_VERSIONS
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    version = _schema_version(conn)
     if version not in SUPPORTED_STATE_VERSIONS or version < 17:
         raise StateStorageError("State schema version 17 is required for products.")
 

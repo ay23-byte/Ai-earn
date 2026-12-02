@@ -43,6 +43,7 @@ from .auth import AccessDenied, AuthService
 from .opportunity_drafts import _digest as _base_digest, _key, _record_id
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
+from .storage.backend import schema_version as _schema_version
 
 _RESOURCE_APPROVAL = "ai_approval"
 _RESOURCE_EMERGENCY = "ai_emergency"
@@ -182,7 +183,7 @@ def _object_hook(pairs):
 
 def _version_check(conn: sqlite3.Connection) -> None:
     from .state_storage import SUPPORTED_STATE_VERSIONS
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    version = _schema_version(conn)
     if version not in SUPPORTED_STATE_VERSIONS or version < 22:
         raise StateStorageError("State schema version 22 is required for AI assistant.")
 

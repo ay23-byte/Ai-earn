@@ -13,6 +13,7 @@ from .financial_math import net_cash_paise
 from .opportunity_drafts import DraftError, _digest as _base_digest, _key, _record_id
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
+from .storage.backend import schema_version as _schema_version
 
 _RESOURCE = "ledger_entry"
 _KINDS = frozenset({"income", "expense", "refund", "fee"})
@@ -59,7 +60,7 @@ def _note(value: str) -> str:
 
 def _version_check(conn: sqlite3.Connection) -> None:
     from .state_storage import SUPPORTED_STATE_VERSIONS
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    version = _schema_version(conn)
     if version not in SUPPORTED_STATE_VERSIONS or version < 18:
         raise StateStorageError("State schema version 18 is required for ledger.")
 
@@ -199,7 +200,7 @@ class Ledger:
         """
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
             _version_check(conn)
-            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            version = _schema_version(conn)
             # Helper to sum amount
             def _sum(table, amount_col, where=""):
                 q = f"SELECT COUNT(*), COALESCE(SUM({amount_col}),0) FROM {table} WHERE owner_id=? {where}"

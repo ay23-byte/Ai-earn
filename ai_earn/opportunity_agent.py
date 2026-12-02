@@ -25,6 +25,7 @@ from .service_workspace import Proposals
 from .services import Services
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
+from .storage.backend import schema_version as _schema_version
 
 _INJECTION_PATTERNS = (
     r"ignore\s+previous\s+instructions",
@@ -149,7 +150,7 @@ class OpportunityAgent:
 
         analysis_id = secrets.token_hex(16)
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
-            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            ver = _schema_version(conn)
             if ver < 31:
                 raise StateStorageError("State schema version 31 is required.")
             conn.execute(
@@ -223,7 +224,7 @@ class OpportunityAgent:
         prop_op_key = f"{operation_key}_prop"[:128]
         replayed_prop_id: str | None = None
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
-            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            ver = _schema_version(conn)
             op_row = conn.execute(
                 "SELECT resource_type, resource_id FROM state_operations WHERE owner_id=? AND operation_key=?",
                 (owner, prop_op_key),

@@ -13,6 +13,7 @@ from .invoice_drafts import _owned as _owned_invoice
 from .opportunity_drafts import DraftError, _digest, _key, _record_id
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
+from .storage.backend import schema_version as _schema_version
 
 
 _RESOURCE = "payment_observation"
@@ -31,7 +32,7 @@ def _input(validator, value):
 
 def _version(conn: sqlite3.Connection) -> None:
     from .state_storage import SUPPORTED_STATE_VERSIONS
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    version = _schema_version(conn)
     if version not in SUPPORTED_STATE_VERSIONS or version < 9:
         raise StateStorageError("State schema version 9, 10, 11, 12, 13, 14 or 15 is required for payment observations.")
 

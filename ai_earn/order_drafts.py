@@ -13,6 +13,7 @@ from .auth import AccessDenied, AuthService
 from .opportunity_drafts import DraftError, _digest, _key, _record_id, _title
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
+from .storage.backend import schema_version as _schema_version
 
 
 _RESOURCE = "order_draft"
@@ -39,7 +40,7 @@ def _amount(value: int) -> int:
 
 def _check_version(conn: sqlite3.Connection) -> None:
     from .state_storage import SUPPORTED_STATE_VERSIONS
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    version = _schema_version(conn)
     if version not in SUPPORTED_STATE_VERSIONS or version < 5:
         raise StateStorageError("State schema version 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 or 15 is required for order drafts.")
 
@@ -52,7 +53,7 @@ def _owned(conn: sqlite3.Connection, owner: str, record_id: str) -> dict:
     if row is None:
         raise AccessDenied("Access denied.")
     result = dict(row)
-    if conn.execute("PRAGMA user_version").fetchone()[0] >= 30:
+    if _schema_version(conn) >= 30:
         link = conn.execute(
             "SELECT po.proposal_id, p.customer_id, p.price_paise, p.title "
             "FROM proposal_orders po JOIN proposals p ON p.id=po.proposal_id AND p.owner_id=po.owner_id "
@@ -129,7 +130,7 @@ class OrderDrafts:
         digest = _digest("order_draft_from_proposal", pid)
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             _check_version(conn)
-            if conn.execute("PRAGMA user_version").fetchone()[0] < 30:
+            if _schema_version(conn) < 30:
                 raise StateStorageError("State schema version 30 is required for proposal-linked orders.")
             existing = _retry(conn, owner, key, digest)
             if existing is not None:

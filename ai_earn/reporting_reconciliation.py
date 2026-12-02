@@ -14,6 +14,7 @@ from typing import Any
 from .auth import AuthService
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
+from .storage.backend import schema_version as _schema_version
 
 
 class ReportingReconciliationError(Exception):
@@ -21,7 +22,7 @@ class ReportingReconciliationError(Exception):
 
 
 def _version(conn: sqlite3.Connection) -> None:
-    if conn.execute("PRAGMA user_version").fetchone()[0] < 28:
+    if _schema_version(conn) < 28:
         raise StateStorageError("State schema version 28 or later is required for reporting reconciliation.")
 
 
@@ -155,7 +156,7 @@ class ReportingReconciliation:
             }
 
             # 4b. Chargebacks & FX differences (v33+)
-            has_v33 = conn.execute("PRAGMA user_version").fetchone()[0] >= 33
+            has_v33 = _schema_version(conn) >= 33
             if has_v33:
                 cb_row = conn.execute(
                     "SELECT "

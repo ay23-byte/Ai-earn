@@ -26,6 +26,7 @@ from .state_authorization import _authorized_transaction
 from .auth import AuthService
 from .auth_storage import AuthStorage
 from .state_storage import StateStorage
+from .storage.backend import schema_version as _schema_version, table_columns
 
 # Tables that contain user data (owner-scoped) — excludes auth secrets
 EXPORT_TABLES = [
@@ -81,7 +82,7 @@ def export_user_data(token: str, *, auth_db: Path, state_db: Path, destination: 
     # This will raise AccessDenied if token invalid/expired
     with _authorized_transaction(auth, state, token) as (conn, owner_id, now):
         # Integrity gate already checked by _authorized_transaction
-        schema_version = conn.execute("PRAGMA user_version").fetchone()[0]
+        schema_version = _schema_version(conn)
         result: dict = {
             "export_version": "1",
             "schema_version": int(schema_version),
@@ -118,8 +119,8 @@ def export_user_data(token: str, *, auth_db: Path, state_db: Path, destination: 
                 else:
                     # Generic owner_id tables (if column exists)
                     # Check if table exists and has owner_id column
-                    col_check = conn.execute(f"PRAGMA table_info({table})").fetchall()
-                    has_owner = any(r[1] == "owner_id" for r in col_check)
+                    col_check = table_columns(conn, table)
+                    has_owner = "owner_id" in col_check
                     if not has_owner:
                         continue
                     rows = conn.execute(

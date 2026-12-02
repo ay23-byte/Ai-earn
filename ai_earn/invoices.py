@@ -13,6 +13,7 @@ from .auth import AccessDenied, AuthService
 from .opportunity_drafts import DraftError, _digest as _base_digest, _key, _record_id
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
+from .storage.backend import schema_version as _schema_version
 
 _RESOURCE = "invoice"
 _STATUSES = frozenset({"draft", "issued", "paid", "overdue", "void"})
@@ -119,7 +120,7 @@ def _tax_amount_paise(value: int | None) -> int | None:
 
 def _version_check(conn: sqlite3.Connection) -> None:
     from .state_storage import SUPPORTED_STATE_VERSIONS
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    version = _schema_version(conn)
     if version not in SUPPORTED_STATE_VERSIONS or version < 20:
         raise StateStorageError("State schema version 20 is required for invoices.")
 
@@ -296,7 +297,7 @@ class Invoices:
                 ident = secrets.token_hex(16)
                 invoice_number = f"INV-{ident[:8].upper()}"
             # Validate due_at not in past? Allow future; if not supplied, None
-            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            version = _schema_version(conn)
             if version >= 28:
                 conn.execute(
                     "INSERT INTO invoices(id, owner_id, order_id, invoice_number, amount_paise, currency, status, pdf_hash, created_at, updated_at, due_at, billing_name, billing_contact, billing_address, tax_rate_bps, tax_amount_paise) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -354,7 +355,7 @@ class Invoices:
                 return ident
             if (row["status"], "invoice_issued") not in _TRANSITIONS:
                 raise InvoiceError("Transition is not allowed.")
-            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            version = _schema_version(conn)
             if version >= 28:
                 pdf = _pdf_bytes(row["invoice_number"], row["order_id"], owner, row["amount_paise"], due_at=row["due_at"], billing_name=row["billing_name"], billing_contact=row["billing_contact"], billing_address=row["billing_address"], tax_rate_bps=row["tax_rate_bps"], tax_amount_paise=row["tax_amount_paise"])
             else:
@@ -435,7 +436,7 @@ class Invoices:
             row = _owned(conn, owner, ident)
             if row["status"] not in ("issued", "paid", "overdue"):
                 raise InvoiceError("PDF is available only for issued, paid or overdue invoices.")
-            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            version = _schema_version(conn)
             if version >= 28:
                 stub = _pdf_bytes(row["invoice_number"], row["order_id"], owner, row["amount_paise"], due_at=row["due_at"], billing_name=row["billing_name"], billing_contact=row["billing_contact"], billing_address=row["billing_address"], tax_rate_bps=row["tax_rate_bps"], tax_amount_paise=row["tax_amount_paise"])
             else:
@@ -455,7 +456,7 @@ class Invoices:
         digest = _request("invoice_billing", [ident, bn or "", bc or "", ba or ""])
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             _version_check(conn)
-            if conn.execute("PRAGMA user_version").fetchone()[0] < 28:
+            if _schema_version(conn) < 28:
                 raise StateStorageError("State schema version 28 is required for finance.")
             row = _owned(conn, owner, ident)
             existing = _retry(conn, owner, key, digest)
@@ -486,7 +487,7 @@ class Invoices:
         digest = _request("invoice_due", [ident, due])
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             _version_check(conn)
-            if conn.execute("PRAGMA user_version").fetchone()[0] < 28:
+            if _schema_version(conn) < 28:
                 raise StateStorageError("State schema version 28 is required for finance.")
             row = _owned(conn, owner, ident)
             existing = _retry(conn, owner, key, digest)
@@ -509,7 +510,7 @@ class Invoices:
         digest = _request("invoice_tax", [ident, str(tr), str(ta)])
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             _version_check(conn)
-            if conn.execute("PRAGMA user_version").fetchone()[0] < 28:
+            if _schema_version(conn) < 28:
                 raise StateStorageError("State schema version 28 is required for finance.")
             row = _owned(conn, owner, ident)
             existing = _retry(conn, owner, key, digest)

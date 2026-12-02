@@ -11,6 +11,7 @@ from .auth import AccessDenied, AuthService
 from .opportunity_drafts import DraftError, _digest, _key, _record_id
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
+from .storage.backend import schema_version as _schema_version
 
 
 _RESOURCE = "invoice_draft"
@@ -29,7 +30,7 @@ def _input(validator, value):
 
 def _check_version(conn: sqlite3.Connection) -> None:
     from .state_storage import SUPPORTED_STATE_VERSIONS
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    version = _schema_version(conn)
     if version not in SUPPORTED_STATE_VERSIONS or version < 6:
         raise StateStorageError("State schema version 6, 7, 8, 9, 10, 11, 12, 13, 14 or 15 is required for invoice drafts.")
 

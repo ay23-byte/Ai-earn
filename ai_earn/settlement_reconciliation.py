@@ -22,6 +22,7 @@ from .auth import AccessDenied, AuthService
 from .opportunity_drafts import DraftError, _digest, _key, _record_id
 from .state_authorization import _authorized_transaction
 from .state_storage import LATEST_SCHEMA_VERSION, StateStorage, StateStorageError
+from .storage.backend import schema_version as _schema_version
 
 _RESOURCE = "settlement_evidence"
 _MAX_CSV_BYTES = 1_000_000
@@ -41,7 +42,7 @@ def _input(validator, value):
 
 
 def _version(conn: sqlite3.Connection) -> None:
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    version = _schema_version(conn)
     if not 29 <= version <= LATEST_SCHEMA_VERSION:
         raise StateStorageError(
             f"State schema version 29 or newer (up to {LATEST_SCHEMA_VERSION}) is required for settlement reconciliation."
@@ -183,7 +184,7 @@ class SettlementReconciliation:
                         "match_details": [],
                     }
                 return {"matched": 0, "unmatched": 0, "replayed": True}
-            has_v33 = conn.execute("PRAGMA user_version").fetchone()[0] >= 33
+            has_v33 = _schema_version(conn) >= 33
             matched = unmatched = tolerance_matched = fx_adjusted_count = 0
             seen_csv_refs: set[str] = set()
             duplicates: list[dict] = []
@@ -432,7 +433,7 @@ class SettlementReconciliation:
             if row is None:
                 return None
             out = dict(row)
-            if conn.execute("PRAGMA user_version").fetchone()[0] >= 33:
+            if _schema_version(conn) >= 33:
                 detail = conn.execute(
                     "SELECT recorded_amount_paise, statement_amount_paise, tolerance_paise, variance_paise, match_mode, source_currency "
                     "FROM settlement_reconciliation_details WHERE payment_id=? AND owner_id=?",

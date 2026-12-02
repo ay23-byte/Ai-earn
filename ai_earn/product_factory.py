@@ -21,7 +21,6 @@ import csv
 import hashlib
 import io
 import json
-import os
 import re
 import secrets
 import xml.etree.ElementTree as ET
@@ -34,6 +33,8 @@ from .product_workspace import ProductDeliverables, ProductFiles, ProductVersion
 from .products import Products
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
+from .storage.artifact_store import ArtifactStore, ArtifactStoreError, LocalArtifactStore
+from .storage.backend import schema_version
 
 _PRODUCT_TYPES = frozenset({
     "pdf_ebook",
@@ -73,16 +74,7 @@ class ProductFactoryError(Exception):
 
 
 def _artifacts_root() -> Path:
-    custom = os.environ.get("AI_EARN_ARTIFACTS_DIR", "").strip()
-    root = Path(custom).expanduser().resolve() if custom else (Path.home() / ".ai_earn" / "artifacts").resolve()
-    if not root.exists():
-        if os.name == "nt":
-            from .windows_security import create_private_directory
-            root.parent.mkdir(parents=True, exist_ok=True)
-            create_private_directory(root)
-        else:
-            root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return root
+    return LocalArtifactStore().root_dir()
 
 
 def _safe_slug(title: str) -> str:
@@ -571,9 +563,16 @@ def _validate_spec(product_type: str, spec: dict[str, Any]) -> None:
 class ProductFactory:
     """Durable product creation, quality assurance, and packaging service."""
 
-    def __init__(self, auth: AuthService, state: StateStorage) -> None:
+    def __init__(
+        self,
+        auth: AuthService,
+        state: StateStorage,
+        *,
+        artifact_store: ArtifactStore | None = None,
+    ) -> None:
         self._auth = auth
         self._state = state
+        self._artifact_store: ArtifactStore = artifact_store if artifact_store is not None else LocalArtifactStore()
         self._products = Products(auth, state)
         self._files = ProductFiles(auth, state)
         self._deliverables = ProductDeliverables(auth, state)
@@ -600,7 +599,7 @@ class ProductFactory:
 
         job_id = secrets.token_hex(16)
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
-            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            ver = schema_version(conn)
             if ver < 31:
                 raise StateStorageError("State schema version 31 is required.")
             if idea_id is not None:
@@ -708,14 +707,15 @@ class ProductFactory:
                 )
             raise ProductFactoryError(str(exc)) from exc
 
-        # Persist package privately under owner-scoped directory
-        owner_dir = _artifacts_root() / product_dict["owner_id"] / product_dict["id"]
-        owner_dir.mkdir(parents=True, exist_ok=True)
+        # Persist package privately under owner-scoped ArtifactStore
         slug = _safe_slug(product_dict["title"])
         pkg_name = f"{slug}-v{product_dict['version']}.zip"
-        pkg_path = (owner_dir / pkg_name).resolve()
-        pkg_path.relative_to(_artifacts_root())
-        pkg_path.write_bytes(package_bytes)
+        pkg_ref = self._artifact_store.put_bytes(
+            product_dict["owner_id"],
+            product_dict["id"],
+            pkg_name,
+            package_bytes,
+        )
         pkg_hash = hashlib.sha256(package_bytes).digest()
 
         # Register in ProductDeliverables + ProductFiles cleanly with deterministic per-attempt operation keys
@@ -748,7 +748,7 @@ class ProductFactory:
                     next_stage,
                     "completed" if qa_report.get("passed") else "failed",
                     json.dumps(qa_report, ensure_ascii=True),
-                    str(pkg_path),
+                    pkg_ref,
                     now3,
                     job_id,
                     owner_id,
@@ -788,20 +788,26 @@ class ProductFactory:
             )
         return self.run_job(token, job_id)
 
+    def _get_job_and_owner(self, token: str, job_id: str) -> tuple[dict[str, Any], str]:
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            row = conn.execute(
+                "SELECT * FROM product_jobs WHERE id=? AND owner_id=?",
+                (job_id, owner),
+            ).fetchone()
+            if row is None:
+                raise AccessDenied("Access denied.")
+            return self._row_to_dict(row), owner
+
     def verify_package(self, token: str, job_id: str) -> dict[str, Any]:
-        """Verify on-disk ZIP archive integrity, required files, and MANIFEST.json SHA-256 checksums."""
-        job = self.get_job(token, job_id)
+        """Verify archived ZIP integrity, required files, and MANIFEST.json SHA-256 checksums."""
+        job, owner_id = self._get_job_and_owner(token, job_id)
         pkg_str = job.get("package_path") or ""
         if not pkg_str:
             raise ProductFactoryError("No package generated for this job.")
-        pkg_path = Path(pkg_str).resolve()
         try:
-            pkg_path.relative_to(_artifacts_root())
-        except ValueError as exc:
-            raise ProductFactoryError("Package path escapes artifacts directory.") from exc
-        if not pkg_path.is_file():
-            raise ProductFactoryError("Package file is missing on disk.")
-        pkg_bytes = pkg_path.read_bytes()
+            pkg_bytes = self._artifact_store.get_bytes(owner_id, pkg_str)
+        except ArtifactStoreError as exc:
+            raise ProductFactoryError(str(exc)) from exc
         if not pkg_bytes:
             raise ProductFactoryError("Package file is empty.")
 
@@ -859,7 +865,7 @@ class ProductFactory:
         return {
             "verified": True,
             "job_id": job_id,
-            "package_name": pkg_path.name,
+            "package_name": self._artifact_store.display_name(pkg_str),
             "package_bytes": len(pkg_bytes),
             "package_sha256": actual_pkg_sha,
             "file_count": len(manifest_files) + 1,
@@ -894,15 +900,14 @@ class ProductFactory:
     def read_package_bytes(self, token: str, job_id: str, *, verify: bool = True) -> tuple[bytes, str]:
         if verify:
             self.verify_package(token, job_id)
-        job = self.get_job(token, job_id)
+        job, owner_id = self._get_job_and_owner(token, job_id)
         pkg_str = job.get("package_path") or ""
         if not pkg_str:
             raise ProductFactoryError("No package generated for this job.")
-        pkg_path = Path(pkg_str).resolve()
-        pkg_path.relative_to(_artifacts_root())
-        if not pkg_path.is_file():
-            raise ProductFactoryError("Package file is missing on disk.")
-        return pkg_path.read_bytes(), pkg_path.name
+        try:
+            return self._artifact_store.get_bytes(owner_id, pkg_str), self._artifact_store.display_name(pkg_str)
+        except ArtifactStoreError as exc:
+            raise ProductFactoryError(str(exc)) from exc
 
     def _build_and_qa_package(
         self,

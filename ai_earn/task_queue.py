@@ -11,6 +11,7 @@ from .auth import AccessDenied, AuthService
 from .opportunity_drafts import DraftError, _digest, _key, _record_id, _title
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError, _check_queue_integrity, _has_paired_completion, _is_managed_pair
+from .storage.backend import schema_version as _schema_version
 
 
 _MAX_TIME = 4_102_444_800  # 2100-01-01 UTC; avoid unbounded timestamp arithmetic.
@@ -35,7 +36,7 @@ def _integer(value, minimum, maximum):
 
 def _version(conn):
     from .state_storage import SUPPORTED_STATE_VERSIONS
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    version = _schema_version(conn)
     if version not in SUPPORTED_STATE_VERSIONS or version < 7:
         raise StateStorageError("A supported state schema version is required for the queue.")
 
@@ -181,7 +182,7 @@ class TaskQueue:
             managed_filter = ("AND NOT EXISTS (SELECT 1 FROM task_associations a JOIN managed_task_pairs m "
                               "ON m.id=a.id AND m.owner_id=a.owner_id "
                               "WHERE a.queue_id=task_queue.id AND a.owner_id=task_queue.owner_id) "
-                              if conn.execute("PRAGMA user_version").fetchone()[0] >= 12 else "")
+                              if _schema_version(conn) >= 12 else "")
             rows = conn.execute("SELECT id, title, priority, available_at, deadline_at FROM task_queue "
                                 "WHERE owner_id=? AND status='queued' AND available_at<=? "
                                 "AND (deadline_at=0 OR deadline_at>?) " + managed_filter +
