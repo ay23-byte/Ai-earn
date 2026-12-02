@@ -38,6 +38,7 @@ jobs:
           python -m ruff check ai_earn tests tools
           python -m mypy
           python -m mypy --strict ai_earn/financial_math.py ai_earn/migrations ai_earn/postgres_adapter.py ai_earn/structured_logging.py ai_earn/connectors
+          python -m mypy --strict --follow-imports=silent ai_earn/storage
 
       - name: Diagnose Windows test identity
         if: runner.os == 'Windows'
@@ -152,3 +153,45 @@ jobs:
         run: |
           python -m ai_earn health --json || true
           python -m ai_earn doctor --json || true
+
+  postgres-integration:
+    name: PostgreSQL 16 integration & RLS gate
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: pg_ci_password
+          POSTGRES_DB: ai_earn_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install optional Postgres dependencies
+        run: python -m pip install -r requirements-postgres.txt
+
+      - name: Provision non-owner NOBYPASSRLS role and run Postgres integration suite
+        env:
+          AI_EARN_POSTGRES_DSN: postgresql://postgres:pg_ci_password@127.0.0.1:5432/ai_earn_test
+          AI_EARN_POSTGRES_APP_DSN: postgresql://ai_earn_app:app_ci_password@127.0.0.1:5432/ai_earn_test
+        run: |
+          python -c "
+          import os, psycopg
+          with psycopg.connect(os.environ['AI_EARN_POSTGRES_DSN'], autocommit=True) as conn:
+              conn.execute(\"DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ai_earn_app') THEN CREATE ROLE ai_earn_app LOGIN PASSWORD 'app_ci_password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS; END IF; END \$\$;\")
+              conn.execute('GRANT CONNECT ON DATABASE ai_earn_test TO ai_earn_app')
+          "
+          python -m unittest -v tests.test_postgres_integration tests.test_pr105_postgres_persistence

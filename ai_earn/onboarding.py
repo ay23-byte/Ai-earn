@@ -9,11 +9,12 @@ tables on older schemas report as not-done rather than failing.
 
 from __future__ import annotations
 
-import sqlite3
+from typing import Any
 
 from .auth import AuthService
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage
+from .storage.backend import table_exists
 
 # (key, label, table, extra owner-scoped predicate, guidance when incomplete)
 _ITEMS: tuple[tuple[str, str, str, str, str], ...] = (
@@ -38,11 +39,8 @@ _ITEMS: tuple[tuple[str, str, str, str, str], ...] = (
 )
 
 
-def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
-    row = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
-    ).fetchone()
-    return row is not None
+def _table_exists(conn: Any, table: str) -> bool:
+    return table_exists(conn, table)
 
 
 class OnboardingChecklist:

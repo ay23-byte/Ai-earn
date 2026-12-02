@@ -15,6 +15,7 @@ import time
 from typing import Iterator
 
 from .auth_storage import AuthStorage, StorageError, _windows_auth_verified
+from .storage.backend import schema_version as _schema_version
 
 
 from .migrations import v02 as _migration_v2
@@ -1195,15 +1196,25 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
 
 def _check_managed_pairs(conn: sqlite3.Connection, owner=None, queue_id=None, workflow_id=None, association_id=None) -> None:
     """Check managed-parent state combinations, not history authenticity."""
-    invalid = conn.execute("""
+    filters: list[str] = []
+    params: list[str] = []
+    for col, val in (
+        ("m.owner_id", owner),
+        ("a.queue_id", queue_id),
+        ("a.workflow_id", workflow_id),
+        ("m.id", association_id),
+    ):
+        if val is not None:
+            filters.append(f"{col}=?")
+            params.append(val)
+    where_prefix = (" AND ".join(filters) + " AND ") if filters else ""
+    invalid = conn.execute(f"""
         SELECT 1 FROM managed_task_pairs m
         LEFT JOIN task_associations a ON a.id=m.id AND a.owner_id=m.owner_id
         LEFT JOIN task_queue q ON q.id=a.queue_id AND q.owner_id=m.owner_id
         LEFT JOIN task_workflows w ON w.id=a.workflow_id AND w.owner_id=m.owner_id
         LEFT JOIN paired_completions c ON c.id=m.id AND c.owner_id=m.owner_id
-        WHERE (? IS NULL OR m.owner_id=?) AND (? IS NULL OR a.queue_id=?)
-          AND (? IS NULL OR a.workflow_id=?) AND (? IS NULL OR m.id=?)
-          AND (a.id IS NULL OR q.id IS NULL OR w.id IS NULL OR m.created_at!=a.created_at
+        WHERE {where_prefix}(a.id IS NULL OR q.id IS NULL OR w.id IS NULL OR m.created_at!=a.created_at
                OR NOT (
                     (q.status='queued' AND w.status IN ('planned','in_progress','pending_review') AND c.id IS NULL)
                  OR (q.status='leased' AND w.status IN ('in_progress','pending_review') AND c.id IS NULL)
@@ -1211,36 +1222,41 @@ def _check_managed_pairs(conn: sqlite3.Connection, owner=None, queue_id=None, wo
                  OR (q.status='exhausted' AND w.status IN ('in_progress','pending_review','cancelled') AND c.id IS NULL)
                  OR (q.status='cancelled' AND w.status='cancelled' AND c.id IS NULL)
                )) LIMIT 1
-    """, (owner, owner, queue_id, queue_id, workflow_id, workflow_id, association_id, association_id)).fetchone()
+    """, tuple(params)).fetchone()
     if invalid is not None:
         raise StateStorageError("Managed pair state is inconsistent.")
 
 
 def _is_managed_pair(conn: sqlite3.Connection, owner: str, *, queue_id=None, workflow_id=None, association_id=None) -> bool:
     """Check an owned marker; not a defense against direct SQLite access."""
-    if conn.execute("PRAGMA user_version").fetchone()[0] < 12:
+    if _schema_version(conn) < 12:
         return False
     _check_managed_pairs(conn, owner, queue_id, workflow_id, association_id)
-    orphan = conn.execute("""
+    filters: list[str] = []
+    params: list[str] = [owner]
+    for col, val in (("a.queue_id", queue_id), ("a.workflow_id", workflow_id), ("a.id", association_id)):
+        if val is not None:
+            filters.append(f"{col}=?")
+            params.append(val)
+    extra_where = (" AND " + " AND ".join(filters)) if filters else ""
+    orphan = conn.execute(f"""
         SELECT 1 FROM task_associations a
         LEFT JOIN managed_task_pairs m ON m.id=a.id AND m.owner_id=a.owner_id
-        WHERE a.owner_id=? AND (? IS NULL OR a.queue_id=?)
-          AND (? IS NULL OR a.workflow_id=?) AND (? IS NULL OR a.id=?)
+        WHERE a.owner_id=?{extra_where}
           AND m.id IS NULL AND (
               EXISTS (SELECT 1 FROM state_operations o WHERE o.owner_id=a.owner_id
                       AND o.resource_id=a.id AND o.resource_type='managed_task_pair')
               OR EXISTS (SELECT 1 FROM state_audit e WHERE e.actor_id=a.owner_id
                          AND e.resource_id=a.id AND e.resource_type='managed_task_pair')
           ) LIMIT 1
-    """, (owner, queue_id, queue_id, workflow_id, workflow_id, association_id, association_id)).fetchone()
+    """, tuple(params)).fetchone()
     if orphan is not None:
         raise StateStorageError("Managed pair marker is unavailable.")
-    return conn.execute("""
+    return conn.execute(f"""
         SELECT 1 FROM managed_task_pairs m JOIN task_associations a
           ON a.id=m.id AND a.owner_id=m.owner_id
-        WHERE m.owner_id=? AND (? IS NULL OR a.queue_id=?)
-          AND (? IS NULL OR a.workflow_id=?) AND (? IS NULL OR a.id=?) LIMIT 1
-    """, (owner, queue_id, queue_id, workflow_id, workflow_id, association_id, association_id)).fetchone() is not None
+        WHERE m.owner_id=?{extra_where} LIMIT 1
+    """, tuple(params)).fetchone() is not None
 
 
 def _check_queue_integrity(conn: sqlite3.Connection, *, owner: str | None = None, record_id: str | None = None) -> None:
@@ -1249,9 +1265,18 @@ def _check_queue_integrity(conn: sqlite3.Connection, *, owner: str | None = None
     SQLite's foreign keys do not enforce attempt history or agreement between
     the two lease expiry values. Scoped checks do not inspect unrelated owners.
     """
-    bad = conn.execute("""
+    filters: list[str] = []
+    params: list[str] = []
+    if owner is not None:
+        filters.append("t.owner_id=?")
+        params.append(owner)
+    if record_id is not None:
+        filters.append("t.id=?")
+        params.append(record_id)
+    where_prefix = (" AND ".join(filters) + " AND ") if filters else ""
+    bad = conn.execute(f"""
         SELECT t.id FROM task_queue AS t
-        WHERE (? IS NULL OR t.owner_id=?) AND (? IS NULL OR t.id=?) AND (
+        WHERE {where_prefix}(
             t.attempts != (SELECT COUNT(*) FROM queue_leases l WHERE l.queue_id=t.id)
             OR t.attempts != COALESCE((SELECT MAX(l.attempt) FROM queue_leases l WHERE l.queue_id=t.id), 0)
             OR EXISTS (SELECT 1 FROM queue_leases l WHERE l.queue_id=t.id AND l.owner_id!=t.owner_id)
@@ -1266,7 +1291,7 @@ def _check_queue_integrity(conn: sqlite3.Connection, *, owner: str | None = None
                 AND l.attempt=t.attempts AND l.lease_until=t.lease_until
             ))
         ) LIMIT 1
-    """, (owner, owner, record_id, record_id)).fetchone()
+    """, tuple(params)).fetchone()
     if bad is not None:
         raise StateStorageError("Queue state and lease history are inconsistent.")
 
@@ -1610,26 +1635,34 @@ def _check_proposed_amount_snapshots(conn: sqlite3.Connection, version: int) -> 
 
 def _check_paired_completions(conn: sqlite3.Connection, owner=None, queue_id=None) -> None:
     """Check local completion relationships, not actual work or audit authenticity."""
-    bad = conn.execute("""
+    filters: list[str] = []
+    params: list[str] = []
+    if owner is not None:
+        filters.append("c.owner_id=?")
+        params.append(owner)
+    if queue_id is not None:
+        filters.append("c.queue_id=?")
+        params.append(queue_id)
+    where_prefix = (" AND ".join(filters) + " AND ") if filters else ""
+    bad = conn.execute(f"""
         SELECT 1 FROM paired_completions c
         LEFT JOIN task_associations a ON a.id=c.id AND a.owner_id=c.owner_id
         LEFT JOIN task_queue q ON q.id=c.queue_id AND q.owner_id=c.owner_id
         LEFT JOIN task_workflows w ON w.id=c.workflow_id AND w.owner_id=c.owner_id
         LEFT JOIN queue_leases l ON l.id=c.lease_id AND l.queue_id=c.queue_id AND l.owner_id=c.owner_id
-        WHERE (? IS NULL OR c.owner_id=?) AND (? IS NULL OR c.queue_id=?)
-          AND (a.id IS NULL OR q.id IS NULL OR w.id IS NULL OR l.id IS NULL
+        WHERE {where_prefix}(a.id IS NULL OR q.id IS NULL OR w.id IS NULL OR l.id IS NULL
                OR a.queue_id!=c.queue_id OR a.workflow_id!=c.workflow_id
                OR q.status!='leased' OR q.current_lease_id!=c.lease_id
                OR w.status!='completed' OR w.updated_at!=c.created_at
                OR c.created_at>=l.lease_until) LIMIT 1
-    """, (owner, owner, queue_id, queue_id)).fetchone()
+    """, tuple(params)).fetchone()
     if bad is not None:
         raise StateStorageError("Paired completion state is inconsistent.")
 
 
 def _has_paired_completion(conn: sqlite3.Connection, owner: str, queue_id: str) -> bool:
     """Validate the requested v11 queue completion before treating it as closed."""
-    if conn.execute("PRAGMA user_version").fetchone()[0] < 11:
+    if _schema_version(conn) < 11:
         return False
     _check_paired_completions(conn, owner, queue_id)
     return conn.execute("SELECT 1 FROM paired_completions WHERE owner_id=? AND queue_id=?", (owner, queue_id)).fetchone() is not None
@@ -1667,9 +1700,19 @@ _SANDBOX_TRANSITIONS = {
 
 def _check_sandbox_payment_integrity(conn: sqlite3.Connection, owner=None, ident=None) -> None:
     """Check selected synthetic journal links, not signatures or authenticity."""
-    payments = conn.execute("SELECT id,owner_id,amount_paise,key_fingerprint,stage,sequence FROM sandbox_payments "
-                            "WHERE (? IS NULL OR owner_id=?) AND (? IS NULL OR id=?)",
-                            (owner, owner, ident, ident)).fetchall()
+    filters: list[str] = []
+    params: list[str] = []
+    if owner is not None:
+        filters.append("owner_id=?")
+        params.append(owner)
+    if ident is not None:
+        filters.append("id=?")
+        params.append(ident)
+    where_clause = (" WHERE " + " AND ".join(filters)) if filters else ""
+    payments = conn.execute(
+        f"SELECT id,owner_id,amount_paise,key_fingerprint,stage,sequence FROM sandbox_payments{where_clause}",
+        tuple(params),
+    ).fetchall()
     for payment_id, actor, amount, fingerprint, stage, sequence in payments:
         created = _financial_assertion_request("sandbox_payment_create", [amount, fingerprint.hex()])
         keys = conn.execute("SELECT operation_key FROM state_operations WHERE owner_id=? AND resource_type='sandbox_payment' "

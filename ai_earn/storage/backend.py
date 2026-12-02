@@ -8,6 +8,7 @@ silently falls back from PostgreSQL to SQLite when PostgreSQL is requested.
 from __future__ import annotations
 
 from contextlib import AbstractContextManager
+from pathlib import Path
 import re
 from typing import Any, Mapping, Protocol, runtime_checkable
 
@@ -74,12 +75,30 @@ def validate_sql_identifier(name: str) -> str:
     return name
 
 
+def _adapt_unquoted_postgres(segment: str) -> str:
+    adapted = segment.replace("?", "%s")
+    adapted = re.sub(
+        r"\bLIKE\s+%s\s+COLLATE\s+NOCASE\b",
+        "ILIKE %s",
+        adapted,
+        flags=re.IGNORECASE,
+    )
+    adapted = re.sub(
+        r"\bCOLLATE\s+BINARY\b",
+        'COLLATE "C"',
+        adapted,
+        flags=re.IGNORECASE,
+    )
+    return adapted
+
+
 def adapt_sql(sql: str, *, dialect: str) -> str:
-    """Adapt SQLite-style '?' placeholders for the target dialect.
+    """Adapt SQLite-style SQL to the target dialect.
 
     When dialect == 'sqlite', returns *sql* unchanged.
-    When dialect == 'postgres', converts unquoted '?' parameter placeholders
-    to '%s' while leaving single- and double-quoted SQL literals untouched.
+    When dialect == 'postgres', converts unquoted '?' placeholders to '%s',
+    'COLLATE BINARY' to 'COLLATE "C"', and 'LIKE ? COLLATE NOCASE' to 'ILIKE %s'
+    while leaving single- and double-quoted SQL literals untouched.
     """
     if dialect == "sqlite":
         return sql
@@ -87,6 +106,7 @@ def adapt_sql(sql: str, *, dialect: str) -> str:
         raise StorageBackendError(f"Unsupported SQL dialect: {dialect}")
 
     out: list[str] = []
+    unquoted: list[str] = []
     in_single = False
     in_double = False
     i = 0
@@ -94,6 +114,9 @@ def adapt_sql(sql: str, *, dialect: str) -> str:
     while i < n:
         ch = sql[i]
         if ch == "'" and not in_double:
+            if not in_single and unquoted:
+                out.append(_adapt_unquoted_postgres("".join(unquoted)))
+                unquoted.clear()
             if in_single and i + 1 < n and sql[i + 1] == "'":
                 out.append("''")
                 i += 2
@@ -101,17 +124,22 @@ def adapt_sql(sql: str, *, dialect: str) -> str:
             in_single = not in_single
             out.append(ch)
         elif ch == '"' and not in_single:
+            if not in_double and unquoted:
+                out.append(_adapt_unquoted_postgres("".join(unquoted)))
+                unquoted.clear()
             if in_double and i + 1 < n and sql[i + 1] == '"':
                 out.append('""')
                 i += 2
                 continue
             in_double = not in_double
             out.append(ch)
-        elif ch == "?" and not in_single and not in_double:
-            out.append("%s")
+        elif not in_single and not in_double:
+            unquoted.append(ch)
         else:
             out.append(ch)
         i += 1
+    if unquoted:
+        out.append(_adapt_unquoted_postgres("".join(unquoted)))
     return "".join(out)
 
 
@@ -138,6 +166,19 @@ def table_columns(conn: Any, table: str) -> list[str]:
         return [str(col) for col in provider(safe_table)]
     rows = conn.execute(f"PRAGMA table_info({safe_table})").fetchall()
     return [str(row[1]) for row in rows]
+
+
+def table_exists(conn: Any, table: str) -> bool:
+    """Return True if *table* exists in the active database backend."""
+    safe_table = validate_sql_identifier(table)
+    provider = getattr(conn, "table_exists", None)
+    if callable(provider):
+        return bool(provider(safe_table))
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+        (safe_table,),
+    ).fetchone()
+    return row is not None
 
 
 def check_integrity(conn: Any) -> str:
@@ -181,3 +222,37 @@ def resolve_storage_backend(environ: Mapping[str, str]) -> str:
                 "AI_EARN_STORAGE_BACKEND=postgres requires psycopg; refusing to fall back to SQLite."
             ) from exc
     return backend
+
+
+def create_storage_stores(
+    environ: Mapping[str, str],
+    *,
+    auth_db: str | Path | None = None,
+    state_db: str | Path | None = None,
+    admin_dsn: str | None = None,
+    create: bool = False,
+    confirmed: bool = False,
+    use_pool: bool = True,
+) -> tuple[Any, Any]:
+    """Instantiate (auth_storage, state_storage) for the validated backend.
+
+    Never falls back from Postgres to SQLite when Postgres is requested.
+    """
+    backend = resolve_storage_backend(environ)
+    if backend == "postgres":
+        from .postgres_backend import PostgresAuthStorage, PostgresStateStorage
+
+        dsn = environ["AI_EARN_POSTGRES_DSN"].strip()
+        resolved_admin = admin_dsn or environ.get("AI_EARN_POSTGRES_ADMIN_DSN", "").strip() or None
+        return (
+            PostgresAuthStorage(dsn=dsn, use_pool=use_pool),
+            PostgresStateStorage(dsn=dsn, admin_dsn=resolved_admin, use_pool=use_pool),
+        )
+    if auth_db is None or state_db is None:
+        raise StorageBackendError("SQLite storage backend requires auth_db and state_db paths.")
+    from ..auth_storage import AuthStorage
+    from ..state_storage import StateStorage
+
+    return AuthStorage(Path(auth_db), create=create), StateStorage(
+        Path(state_db), create=create, confirmed=confirmed
+    )
