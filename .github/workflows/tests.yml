@@ -38,7 +38,7 @@ jobs:
           python -m ruff check ai_earn tests tools
           python -m mypy
           python -m mypy --strict ai_earn/financial_math.py ai_earn/migrations ai_earn/postgres_adapter.py ai_earn/structured_logging.py ai_earn/connectors
-          python -m mypy --strict --follow-imports=silent ai_earn/storage
+          python -m mypy --strict --follow-imports=silent ai_earn/storage ai_earn/cloud_api ai_earn/worker
 
       - name: Diagnose Windows test identity
         if: runner.os == 'Windows'
@@ -195,3 +195,21 @@ jobs:
               conn.execute('GRANT CONNECT ON DATABASE ai_earn_test TO ai_earn_app')
           "
           python -m unittest -v tests.test_postgres_integration tests.test_pr105_postgres_persistence
+
+  cloud-api-integration:
+    name: Cloud API, S3 & Worker gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install optional Cloud API & S3 dependencies
+        run: python -m pip install -r requirements-cloud.txt
+
+      - name: Run Cloud API, S3ArtifactStore & CloudWorker suite
+        run: python -m unittest -v tests.test_pr106_cloud_api_s3_worker tests.test_pr104_storage_abstraction tests.test_local_server

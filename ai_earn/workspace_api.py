@@ -40,6 +40,7 @@ from .services import Services
 from .settlement_reconciliation import SettlementReconciliation
 from .state_audit import StateAudit
 from .state_storage import LATEST_SCHEMA_VERSION
+from .storage.artifact_store import ArtifactStore
 from .storage.backend import schema_version as _schema_version
 
 
@@ -48,9 +49,10 @@ class WorkspaceAPIError(Exception):
 
 
 class WorkspaceAPI:
-    def __init__(self, auth, state):
+    def __init__(self, auth, state, *, artifact_store: ArtifactStore | None = None):
         self._auth = auth
         self._state = state
+        self._artifact_store = artifact_store
         self.opportunities = Opportunities(auth, state)
         self.services = Services(auth, state)
         self.service_editor = ServiceEditor(auth, state)
@@ -84,8 +86,8 @@ class WorkspaceAPI:
         self.intel = OpportunityIntelService(auth, state)
         self.opp_agent = OpportunityAgent(auth, state)
         self.product_research = ProductResearchEngine(auth, state)
-        self.product_factory = ProductFactory(auth, state)
-        self.marketplace = MarketplaceEngine(auth, state)
+        self.product_factory = ProductFactory(auth, state, artifact_store=artifact_store)
+        self.marketplace = MarketplaceEngine(auth, state, artifact_store=artifact_store)
         self.orchestrator = AgentOrchestrator(auth, state)
         self.reconciliation = ReportingReconciliation(auth, state)
         self.settlement = SettlementReconciliation(auth, state)
@@ -203,9 +205,43 @@ class WorkspaceAPI:
         except Exception as exc:
             if type(exc).__name__ == "AccessDenied":
                 return 404, self._error("not_found", "Record not found."), ""
-            if type(exc).__name__ == "ProductFactoryError":
+            if type(exc).__name__ in {"ProductFactoryError", "ArtifactStoreError"}:
                 return 400, self._error("domain_validation", str(exc)), ""
             return 503, self._error("workspace_unavailable", "Package download is temporarily unavailable."), ""
+
+    def factory_package_download_url(
+        self, token: str, job_id: str, *, expires_in: int = 300
+    ) -> tuple[int, dict]:
+        """Return a short-lived presigned GET URL when backed by S3ArtifactStore."""
+        try:
+            factory = getattr(self, "product_factory", None)
+            if factory is None:
+                return 503, self._error("workspace_unavailable", "Product factory is unavailable.")
+            job = factory.get_job(token, job_id)
+            package_ref = str(job.get("package_path") or "")
+            if not package_ref:
+                return 400, self._error("domain_validation", "Package artifact is not built yet.")
+            store = getattr(factory, "_artifact_store", None)
+            presigner = getattr(store, "presigned_get_url", None)
+            if store is None or not callable(presigner):
+                return 400, self._error("presign_unsupported", "Active artifact store does not issue presigned URLs.")
+            owner_id = str(self._auth.profile(token)["id"])
+            url = presigner(owner_id, package_ref, expires_in=expires_in)
+            return 200, {
+                "ok": True,
+                "data": {
+                    "download_url": url,
+                    "expires_in": expires_in,
+                    "filename": store.display_name(package_ref),
+                },
+                "error": None,
+            }
+        except Exception as exc:
+            if type(exc).__name__ == "AccessDenied":
+                return 404, self._error("not_found", "Record not found.")
+            if type(exc).__name__ in {"ProductFactoryError", "ArtifactStoreError"}:
+                return 400, self._error("domain_validation", str(exc))
+            return 503, self._error("workspace_unavailable", "Presigned download is temporarily unavailable.")
 
     @staticmethod
     def _sandbox_connector(kind: str):
@@ -623,8 +659,8 @@ class WorkspaceAPI:
                 if len(parts) == 5 and parts[4] == "jobs":
                     if method == "GET":
                         limit = self._int_param(params, "limit", 30)
-                        pid = params["product_id"][0] if "product_id" in params else None
-                        return 200, self._ok({"items": factory.list_jobs(token, product_id=pid, limit=limit)})
+                        product_filter = params["product_id"][0] if "product_id" in params else None
+                        return 200, self._ok({"items": factory.list_jobs(token, product_id=product_filter, limit=limit)})
                     if method == "POST":
                         values = self._only(payload, {"product_id", "product_type", "spec", "idea_id"})
                         if not values.get("product_id") or not values.get("product_type"):
@@ -668,8 +704,8 @@ class WorkspaceAPI:
                     )
                 if len(parts) == 5 and parts[4] == "listings":
                     if method == "GET":
-                        pid = params["product_id"][0] if "product_id" in params else None
-                        return 200, self._ok({"items": mp.list_listings(token, product_id=pid)})
+                        product_filter = params["product_id"][0] if "product_id" in params else None
+                        return 200, self._ok({"items": mp.list_listings(token, product_id=product_filter)})
                     if method == "POST":
                         values = self._only(payload, {"product_id", "provider", "channel", "title", "description", "tags", "price_paise"})
                         prov = values.get("provider") or values.get("channel")
@@ -777,8 +813,8 @@ class WorkspaceAPI:
                 if mp is None:
                     raise WorkspaceAPIError("Marketing studio is unavailable.")
                 if len(parts) == 5 and parts[4] == "assets" and method == "GET":
-                    pid = params["product_id"][0] if "product_id" in params else None
-                    return 200, self._ok({"items": mp.list_marketing_assets(token, product_id=pid)})
+                    product_filter = params["product_id"][0] if "product_id" in params else None
+                    return 200, self._ok({"items": mp.list_marketing_assets(token, product_id=product_filter)})
                 if len(parts) == 5 and parts[4] == "pack" and method == "POST":
                     values = self._only(payload, {"product_id", "audience", "tone"})
                     if not values.get("product_id"):

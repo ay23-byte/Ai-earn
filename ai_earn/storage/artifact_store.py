@@ -178,13 +178,24 @@ class InMemoryArtifactStore:
         return PurePosixPath(ref).name
 
 
-def resolve_artifact_store(environ: Mapping[str, str]) -> ArtifactStore:
+def resolve_artifact_store(environ: Mapping[str, str], *, client: object | None = None) -> ArtifactStore:
     """Resolve ArtifactStore from AI_EARN_ARTIFACT_BACKEND (fail-closed for s3)."""
     backend = environ.get("AI_EARN_ARTIFACT_BACKEND", "local")
     if backend not in SUPPORTED_ARTIFACT_BACKENDS:
         raise ArtifactStoreError("Invalid AI_EARN_ARTIFACT_BACKEND; allowed: local, s3.")
     if backend == "s3":
-        raise ArtifactStoreError(
-            "AI_EARN_ARTIFACT_BACKEND=s3 is not enabled until PR #106; refusing to fall back to local disk."
+        from .s3_store import S3ArtifactStore
+
+        bucket = environ.get("AI_EARN_S3_BUCKET", "").strip()
+        if not bucket:
+            raise ArtifactStoreError(
+                "AI_EARN_ARTIFACT_BACKEND=s3 requires AI_EARN_S3_BUCKET; refusing to fall back to local disk."
+            )
+        return S3ArtifactStore(
+            bucket=bucket,
+            prefix=environ.get("AI_EARN_S3_PREFIX", "").strip(),
+            region=environ.get("AI_EARN_S3_REGION", "").strip() or None,
+            endpoint_url=environ.get("AI_EARN_S3_ENDPOINT_URL", "").strip() or None,
+            client=client,
         )
     return LocalArtifactStore()
