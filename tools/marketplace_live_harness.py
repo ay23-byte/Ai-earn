@@ -73,68 +73,80 @@ def run_harness(
 
     with tempfile.TemporaryDirectory() as tmp:
         priv = Path(tmp) / "private"
-        priv.mkdir(mode=0o700, parents=True, exist_ok=True)
-        auth = AuthService(AuthStorage(priv / "auth.sqlite3"))
-        state_db = priv / "state.sqlite3"
-        StateStorage(state_db, create=True, confirmed=True)
-        for ver in range(2, LATEST_SCHEMA_VERSION + 1):
-            getattr(StateStorage(state_db), f"migrate_to_v{ver}")(
-                priv / f"before-v{ver}.sqlite3",
-                confirmed=True,
+        if os.name == "nt":
+            from ai_earn.windows_security import create_private_directory
+            create_private_directory(priv)
+        else:
+            priv.mkdir(mode=0o700, parents=True, exist_ok=True)
+        old_artifacts = os.environ.get("AI_EARN_ARTIFACTS_DIR")
+        os.environ["AI_EARN_ARTIFACTS_DIR"] = str(priv / "artifacts")
+        try:
+            auth = AuthService(AuthStorage(priv / "auth.sqlite3"))
+            state_db = priv / "state.sqlite3"
+            StateStorage(state_db, create=True, confirmed=True)
+            for ver in range(2, LATEST_SCHEMA_VERSION + 1):
+                getattr(StateStorage(state_db), f"migrate_to_v{ver}")(
+                    priv / f"before-v{ver}.sqlite3",
+                    confirmed=True,
+                )
+            state = StateStorage(state_db)
+            auth.register("harness_owner", "HarnessPass!1234", "Harness Operator")
+            tok = auth.login("harness_owner", "HarnessPass!1234")
+
+            mp = MarketplaceEngine(auth, state, publishers=publishers, sales_fetchers=sales_fetchers)
+            prods = Products(auth, state)
+            factory = ProductFactory(auth, state)
+            pid = prods.create(
+                tok,
+                "Harness Verification Pack",
+                "Controlled read-back verification kit.",
+                "1.0.0",
+                49900,
+                operation_key="harness_prod_1",
             )
-        state = StateStorage(state_db)
-        auth.register("harness_owner", "HarnessPass!1234", "Harness Operator")
-        tok = auth.login("harness_owner", "HarnessPass!1234")
+            job = factory.create_job(tok, product_id=pid, product_type="python_tool", spec={"target_customer": "QA Sandbox"})
+            factory.run_job(tok, job["id"])
+            factory.approve_job(tok, job["id"])
 
-        mp = MarketplaceEngine(auth, state, publishers=publishers, sales_fetchers=sales_fetchers)
-        prods = Products(auth, state)
-        factory = ProductFactory(auth, state)
-        pid = prods.create(
-            tok,
-            "Harness Verification Pack",
-            "Controlled read-back verification kit.",
-            "1.0.0",
-            49900,
-            operation_key="harness_prod_1",
-        )
-        job = factory.create_job(tok, product_id=pid, product_type="python_tool", spec={"target_customer": "QA Sandbox"})
-        factory.run_job(tok, job["id"])
-        factory.approve_job(tok, job["id"])
+            results: list[dict[str, Any]] = []
+            all_ok = True
+            for prov in selected:
+                entry: dict[str, Any] = {"provider": prov, "credential_check": None, "sales_probe": None, "draft_readback": None}
+                try:
+                    entry["credential_check"] = mp.validate_channel_credentials(prov)
+                    fetcher = mp._resolve_sales_fetcher(prov)
+                    if fetcher is not None:
+                        orders = fetcher(5)
+                        entry["sales_probe"] = {"ok": True, "fetched_count": len(orders)}
+                    if allow_live_write and prov in {"shopify", "etsy"}:
+                        lst = mp.create_listing_draft(tok, product_id=pid, provider=prov)
+                        staged = mp.approve_and_publish(tok, lst["id"], confirm_publish=True, publish_active=False)
+                        verified = mp.verify_listing_status(tok, lst["id"])
+                        entry["draft_readback"] = {
+                            "ok": True,
+                            "status": verified["status"],
+                            "external_listing_id": verified["external_listing_id"],
+                            "readback_matched": bool((staged.get("evidence") or {}).get("readback_matched", True)),
+                        }
+                    entry["ok"] = True
+                except (MarketplaceEngineError, Exception) as exc:
+                    all_ok = False
+                    entry["ok"] = False
+                    entry["error"] = str(exc)[:300]
+                results.append(entry)
 
-        results: list[dict[str, Any]] = []
-        all_ok = True
-        for prov in selected:
-            entry: dict[str, Any] = {"provider": prov, "credential_check": None, "sales_probe": None, "draft_readback": None}
-            try:
-                entry["credential_check"] = mp.validate_channel_credentials(prov)
-                fetcher = mp._resolve_sales_fetcher(prov)
-                if fetcher is not None:
-                    orders = fetcher(5)
-                    entry["sales_probe"] = {"ok": True, "fetched_count": len(orders)}
-                if allow_live_write and prov in {"shopify", "etsy"}:
-                    lst = mp.create_listing_draft(tok, product_id=pid, provider=prov)
-                    staged = mp.approve_and_publish(tok, lst["id"], confirm_publish=True, publish_active=False)
-                    verified = mp.verify_listing_status(tok, lst["id"])
-                    entry["draft_readback"] = {
-                        "ok": True,
-                        "status": verified["status"],
-                        "external_listing_id": verified["external_listing_id"],
-                        "readback_matched": bool((staged.get("evidence") or {}).get("readback_matched", True)),
-                    }
-                entry["ok"] = True
-            except (MarketplaceEngineError, Exception) as exc:
-                all_ok = False
-                entry["ok"] = False
-                entry["error"] = str(exc)[:300]
-            results.append(entry)
-
-        return {
-            "ok": all_ok,
-            "skipped": False,
-            "configured_providers": selected,
-            "allow_live_write": allow_live_write,
-            "results": results,
-        }
+            return {
+                "ok": all_ok,
+                "skipped": False,
+                "configured_providers": selected,
+                "allow_live_write": allow_live_write,
+                "results": results,
+            }
+        finally:
+            if old_artifacts is None:
+                os.environ.pop("AI_EARN_ARTIFACTS_DIR", None)
+            else:
+                os.environ["AI_EARN_ARTIFACTS_DIR"] = old_artifacts
 
 
 def main(argv: list[str] | None = None) -> int:
