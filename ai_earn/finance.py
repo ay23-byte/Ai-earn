@@ -21,6 +21,8 @@ _RES_PAYMENT = "payment_record"
 _RES_EXPENSE = "expense_record"
 _RES_REFUND = "refund_record"
 _RES_FEE = "fee_record"
+_RES_CHARGEBACK = "chargeback_record"
+_RES_FX_DIFF = "fx_difference"
 
 
 class FinanceError(Exception):
@@ -168,12 +170,46 @@ def _currency(v: str) -> str:
     return v
 
 
+def _source_currency(v: str) -> str:
+    if not isinstance(v, str) or not 3 <= len(v) <= 10 or not v.isalpha() or not v.isupper():
+        raise FinanceError("Invalid source_currency (expected 3-10 uppercase ASCII letters).")
+    return v
+
+
+def _chargeback_amount(v: int) -> int:
+    if type(v) is not int or not 1 <= v <= 1_000_000_000_000:
+        raise FinanceError("Invalid chargeback amount.")
+    return v
+
+
+def _chargeback_status(v: str) -> str:
+    if v not in ("open", "won", "lost"):
+        raise FinanceError("Invalid chargeback status.")
+    return v
+
+
+def _chargeback_outcome(v: str) -> str:
+    if v not in ("won", "lost"):
+        raise FinanceError("Invalid chargeback outcome.")
+    return v
+
+
 def _version_check(conn: sqlite3.Connection) -> None:
     from .state_storage import SUPPORTED_STATE_VERSIONS
 
     ver = conn.execute("PRAGMA user_version").fetchone()[0]
     if ver not in SUPPORTED_STATE_VERSIONS or ver < 28:
         raise StateStorageError("State schema version 28 is required for finance.")
+
+
+def _version_check_v33(conn: sqlite3.Connection) -> None:
+    from .state_storage import SUPPORTED_STATE_VERSIONS
+
+    ver = conn.execute("PRAGMA user_version").fetchone()[0]
+    if ver not in SUPPORTED_STATE_VERSIONS or ver < 33:
+        raise StateStorageError(
+            "State schema version 33 is required for chargebacks and FX differences."
+        )
 
 
 def _retry(conn, owner, key, digest, resource, table, id_col="id"):
@@ -764,6 +800,8 @@ class RefundRecords:
         ).fetchall()
         if not events or events[0][0] != "refund_created":
             raise StateStorageError("Refund history inconsistent.")
+        if any(e[0] not in ("refund_created", "refund_verified") for e in events):
+            raise StateStorageError("Refund history inconsistent.")
         cnt = conn.execute(
             "SELECT count(*) FROM state_operations WHERE owner_id=? AND resource_type=? AND resource_id=?",
             (owner, _RES_REFUND, rid),
@@ -794,9 +832,12 @@ class RefundRecords:
             if existing:
                 return existing
             pay = _owned_payment(conn, owner, pid)
-            # Only allow refund if payment is settled/received/refunded? Allow but check amount does not exceed payment
-            if amt > pay["amount_paise"]:
-                raise FinanceError("Refund amount exceeds payment amount.")
+            existing_refunded = conn.execute(
+                "SELECT COALESCE(SUM(amount_paise),0) FROM refund_records WHERE payment_id=? AND owner_id=?",
+                (pid, owner),
+            ).fetchone()[0]
+            if existing_refunded + amt > pay["amount_paise"]:
+                raise FinanceError("Cumulative refund amount exceeds payment amount.")
             ident = secrets.token_hex(16)
             conn.execute(
                 "INSERT INTO refund_records(id, owner_id, payment_id, amount_paise, currency, reason, verified, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -835,6 +876,51 @@ class RefundRecords:
             params.append(limit)
             rows = conn.execute(query, tuple(params)).fetchall()
             return [dict(self._owned(conn, owner, r["id"])) for r in rows]
+
+    def set_verified(
+        self, token: str, refund_id: str, verified: int, *, operation_key: str
+    ) -> str:
+        rid = _input(_record_id, refund_id)
+        key = _input(_key, operation_key)
+        ver = _input(_verified, verified)
+        digest = _request("refund_verify", [rid, ver])
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            _version_check(conn)
+            existing = _retry(conn, owner, key, digest, _RES_REFUND, "refund_records")
+            if existing:
+                return rid
+            self._owned(conn, owner, rid)
+            conn.execute(
+                "UPDATE refund_records SET verified=?, updated_at=? WHERE id=? AND owner_id=?",
+                (ver, now, rid, owner),
+            )
+            _audit(conn, now, owner, "refund_verified", _RES_REFUND, rid)
+            _remember(conn, owner, key, digest, _RES_REFUND, rid)
+            return rid
+
+    def summary_for_payment(self, token: str, payment_id: str) -> dict[str, Any]:
+        pid = _input(_record_id, payment_id)
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            _version_check(conn)
+            pay = _owned_payment(conn, owner, pid)
+            row = conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(amount_paise),0), COALESCE(SUM(CASE WHEN verified=1 THEN amount_paise ELSE 0 END),0) "
+                "FROM refund_records WHERE payment_id=? AND owner_id=?",
+                (pid, owner),
+            ).fetchone()
+            total = int(row[1])
+            pay_amt = int(pay["amount_paise"])
+            kind = "none" if total == 0 else ("full" if total == pay_amt else "partial")
+            return {
+                "payment_id": pid,
+                "payment_amount_paise": pay_amt,
+                "refunded_paise": total,
+                "refunded_verified_paise": int(row[2]),
+                "remaining_paise": max(0, pay_amt - total),
+                "refund_count": int(row[0]),
+                "refund_kind": kind,
+                "currency": "INR",
+            }
 
 
 class FeeRecords:
@@ -949,6 +1035,296 @@ class FeeRecords:
             _audit(conn, now, owner, "fee_verified", _RES_FEE, fid)
             _remember(conn, owner, key, digest, _RES_FEE, fid)
             return fid
+
+
+class ChargebackRecords:
+    """Owner-scoped chargeback disputes + dispute fees linked to payment_records."""
+
+    def __init__(self, auth: AuthService, state: StateStorage):
+        self._auth = auth
+        self._state = state
+
+    def _owned(self, conn, owner, cid):
+        row = conn.execute(
+            "SELECT * FROM chargeback_records WHERE id=? AND owner_id=?", (cid, owner)
+        ).fetchone()
+        if row is None:
+            raise AccessDenied("Access denied.")
+        events = conn.execute(
+            "SELECT event FROM state_audit WHERE actor_id=? AND resource_type=? AND resource_id=? ORDER BY id",
+            (owner, _RES_CHARGEBACK, cid),
+        ).fetchall()
+        if not events or events[0][0] != "chargeback_created":
+            raise StateStorageError("Chargeback history inconsistent.")
+        if any(
+            e[0] not in ("chargeback_created", "chargeback_won", "chargeback_lost", "chargeback_verified")
+            for e in events
+        ):
+            raise StateStorageError("Chargeback history inconsistent.")
+        cnt = conn.execute(
+            "SELECT count(*) FROM state_operations WHERE owner_id=? AND resource_type=? AND resource_id=?",
+            (owner, _RES_CHARGEBACK, cid),
+        ).fetchone()[0]
+        if cnt != len(events):
+            raise StateStorageError("Chargeback history inconsistent.")
+        return row
+
+    def create(
+        self,
+        token: str,
+        payment_id: str,
+        amount_paise: int,
+        *,
+        fee_paise: int = 0,
+        reason: str = "",
+        provider_ref: str = "",
+        verified: int = 0,
+        operation_key: str,
+    ) -> str:
+        pid = _input(_record_id, payment_id)
+        amt = _input(_chargeback_amount, amount_paise)
+        fee = _input(_amount, fee_paise)
+        rs = _input(_reason, reason)
+        pref = _input(_provider_ref, provider_ref)
+        ver = _input(_verified, verified)
+        key = _input(_key, operation_key)
+        digest = _request("chargeback_create", [pid, amt, fee, rs, pref, ver])
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            _version_check_v33(conn)
+            existing = _retry(conn, owner, key, digest, _RES_CHARGEBACK, "chargeback_records")
+            if existing:
+                return existing
+            pay = _owned_payment(conn, owner, pid)
+            if pay["status"] not in ("received", "settled", "refunded"):
+                raise FinanceError(
+                    "Chargeback requires a payment in received, settled, or refunded status."
+                )
+            active_cb = conn.execute(
+                "SELECT COALESCE(SUM(amount_paise),0) FROM chargeback_records "
+                "WHERE payment_id=? AND owner_id=? AND status != 'won'",
+                (pid, owner),
+            ).fetchone()[0]
+            if active_cb + amt > pay["amount_paise"]:
+                raise FinanceError("Cumulative chargeback amount exceeds payment amount.")
+            ident = secrets.token_hex(16)
+            conn.execute(
+                "INSERT INTO chargeback_records("
+                "id, owner_id, payment_id, amount_paise, fee_paise, currency, reason, provider_ref, status, verified, created_at, updated_at"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (ident, owner, pid, amt, fee, "INR", rs, pref, "open", ver, now, now),
+            )
+            _audit(conn, now, owner, "chargeback_created", _RES_CHARGEBACK, ident)
+            _remember(conn, owner, key, digest, _RES_CHARGEBACK, ident)
+            return ident
+
+    def resolve(
+        self,
+        token: str,
+        chargeback_id: str,
+        outcome: str,
+        *,
+        verified: int | None = None,
+        operation_key: str,
+    ) -> str:
+        cid = _input(_record_id, chargeback_id)
+        out = _input(_chargeback_outcome, outcome)
+        ver_upd = _input(_verified, verified) if verified is not None else None
+        key = _input(_key, operation_key)
+        digest = _request("chargeback_resolve", [cid, out, ver_upd])
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            _version_check_v33(conn)
+            existing = _retry(conn, owner, key, digest, _RES_CHARGEBACK, "chargeback_records")
+            if existing:
+                return cid
+            row = self._owned(conn, owner, cid)
+            if row["status"] != "open":
+                raise FinanceError(f"Cannot resolve chargeback from status {row['status']}.")
+            ver = row["verified"] if ver_upd is None else ver_upd
+            conn.execute(
+                "UPDATE chargeback_records SET status=?, verified=?, updated_at=? WHERE id=? AND owner_id=?",
+                (out, ver, now, cid, owner),
+            )
+            _audit(conn, now, owner, f"chargeback_{out}", _RES_CHARGEBACK, cid)
+            _remember(conn, owner, key, digest, _RES_CHARGEBACK, cid)
+            return cid
+
+    def set_verified(
+        self, token: str, chargeback_id: str, verified: int, *, operation_key: str
+    ) -> str:
+        cid = _input(_record_id, chargeback_id)
+        ver = _input(_verified, verified)
+        key = _input(_key, operation_key)
+        digest = _request("chargeback_verify", [cid, ver])
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            _version_check_v33(conn)
+            existing = _retry(conn, owner, key, digest, _RES_CHARGEBACK, "chargeback_records")
+            if existing:
+                return cid
+            self._owned(conn, owner, cid)
+            conn.execute(
+                "UPDATE chargeback_records SET verified=?, updated_at=? WHERE id=? AND owner_id=?",
+                (ver, now, cid, owner),
+            )
+            _audit(conn, now, owner, "chargeback_verified", _RES_CHARGEBACK, cid)
+            _remember(conn, owner, key, digest, _RES_CHARGEBACK, cid)
+            return cid
+
+    def get(self, token: str, chargeback_id: str) -> dict:
+        cid = _input(_record_id, chargeback_id)
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            _version_check_v33(conn)
+            return dict(self._owned(conn, owner, cid))
+
+    def list(
+        self,
+        token: str,
+        *,
+        payment_id: str | None = None,
+        status: str | None = None,
+        after_id: str | None = None,
+        limit: int = 20,
+    ) -> list[dict]:
+        cursor = "" if after_id is None else _input(_record_id, after_id)
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise FinanceError("Invalid limit.")
+        pid = _input(_record_id, payment_id) if payment_id is not None else None
+        st = _input(_chargeback_status, status) if status is not None else None
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            _version_check_v33(conn)
+            query = "SELECT id FROM chargeback_records WHERE owner_id=? AND id>? COLLATE BINARY"
+            params: list[Any] = [owner, cursor]
+            if pid is not None:
+                query += " AND payment_id=?"
+                params.append(pid)
+            if st is not None:
+                query += " AND status=?"
+                params.append(st)
+            query += " ORDER BY id COLLATE BINARY LIMIT ?"
+            params.append(limit)
+            rows = conn.execute(query, tuple(params)).fetchall()
+            return [dict(self._owned(conn, owner, r["id"])) for r in rows]
+
+
+class FxDifferences:
+    """Owner-scoped foreign-exchange settlement gain/loss records linked to payment_records."""
+
+    def __init__(self, auth: AuthService, state: StateStorage):
+        self._auth = auth
+        self._state = state
+
+    def _owned(self, conn, owner, fid):
+        row = conn.execute(
+            "SELECT * FROM fx_differences WHERE id=? AND owner_id=?", (fid, owner)
+        ).fetchone()
+        if row is None:
+            raise AccessDenied("Access denied.")
+        events = conn.execute(
+            "SELECT event FROM state_audit WHERE actor_id=? AND resource_type=? AND resource_id=? ORDER BY id",
+            (owner, _RES_FX_DIFF, fid),
+        ).fetchall()
+        if not events or events[0][0] != "fx_diff_recorded":
+            raise StateStorageError("FX difference history inconsistent.")
+        if any(e[0] not in ("fx_diff_recorded", "fx_diff_verified") for e in events):
+            raise StateStorageError("FX difference history inconsistent.")
+        cnt = conn.execute(
+            "SELECT count(*) FROM state_operations WHERE owner_id=? AND resource_type=? AND resource_id=?",
+            (owner, _RES_FX_DIFF, fid),
+        ).fetchone()[0]
+        if cnt != len(events):
+            raise StateStorageError("FX difference history inconsistent.")
+        return row
+
+    def record(
+        self,
+        token: str,
+        payment_id: str,
+        source_currency: str,
+        source_amount_minor: int,
+        expected_inr_paise: int,
+        settled_inr_paise: int,
+        *,
+        note: str = "",
+        verified: int = 0,
+        operation_key: str,
+    ) -> str:
+        pid = _input(_record_id, payment_id)
+        sc = _input(_source_currency, source_currency)
+        src_amt = _input(_amount, source_amount_minor)
+        exp_amt = _input(_amount, expected_inr_paise)
+        set_amt = _input(_amount, settled_inr_paise)
+        n = _input(_note, note)
+        ver = _input(_verified, verified)
+        key = _input(_key, operation_key)
+        diff = set_amt - exp_amt
+        digest = _request("fx_diff_record", [pid, sc, src_amt, exp_amt, set_amt, n, ver])
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            _version_check_v33(conn)
+            existing = _retry(conn, owner, key, digest, _RES_FX_DIFF, "fx_differences")
+            if existing:
+                return existing
+            _owned_payment(conn, owner, pid)
+            ident = secrets.token_hex(16)
+            conn.execute(
+                "INSERT INTO fx_differences("
+                "id, owner_id, payment_id, source_currency, source_amount_minor, expected_inr_paise, "
+                "settled_inr_paise, fx_diff_paise, note, verified, created_at, updated_at"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (ident, owner, pid, sc, src_amt, exp_amt, set_amt, diff, n, ver, now, now),
+            )
+            _audit(conn, now, owner, "fx_diff_recorded", _RES_FX_DIFF, ident)
+            _remember(conn, owner, key, digest, _RES_FX_DIFF, ident)
+            return ident
+
+    def set_verified(
+        self, token: str, fx_diff_id: str, verified: int, *, operation_key: str
+    ) -> str:
+        fid = _input(_record_id, fx_diff_id)
+        ver = _input(_verified, verified)
+        key = _input(_key, operation_key)
+        digest = _request("fx_diff_verify", [fid, ver])
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            _version_check_v33(conn)
+            existing = _retry(conn, owner, key, digest, _RES_FX_DIFF, "fx_differences")
+            if existing:
+                return fid
+            self._owned(conn, owner, fid)
+            conn.execute(
+                "UPDATE fx_differences SET verified=?, updated_at=? WHERE id=? AND owner_id=?",
+                (ver, now, fid, owner),
+            )
+            _audit(conn, now, owner, "fx_diff_verified", _RES_FX_DIFF, fid)
+            _remember(conn, owner, key, digest, _RES_FX_DIFF, fid)
+            return fid
+
+    def get(self, token: str, fx_diff_id: str) -> dict:
+        fid = _input(_record_id, fx_diff_id)
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            _version_check_v33(conn)
+            return dict(self._owned(conn, owner, fid))
+
+    def list(
+        self,
+        token: str,
+        *,
+        payment_id: str | None = None,
+        after_id: str | None = None,
+        limit: int = 20,
+    ) -> list[dict]:
+        cursor = "" if after_id is None else _input(_record_id, after_id)
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise FinanceError("Invalid limit.")
+        pid = _input(_record_id, payment_id) if payment_id is not None else None
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            _version_check_v33(conn)
+            query = "SELECT id FROM fx_differences WHERE owner_id=? AND id>? COLLATE BINARY"
+            params: list[Any] = [owner, cursor]
+            if pid is not None:
+                query += " AND payment_id=?"
+                params.append(pid)
+            query += " ORDER BY id COLLATE BINARY LIMIT ?"
+            params.append(limit)
+            rows = conn.execute(query, tuple(params)).fetchall()
+            return [dict(self._owned(conn, owner, r["id"])) for r in rows]
 
 
 class FinancialReports:
@@ -1132,18 +1508,58 @@ class FinancialReports:
                 "verification": "unverified",
                 "currency": "INR",
             }
-            # 11 Net realized verified = settled_verified - refunds_verified - expenses_verified - fees_verified
-            net_verified = net_cash_paise(
-                income_paise=settled_verified["amount_paise"],
-                refunds_paise=refunds_verified["amount_paise"],
-                fees_paise=fees_verified["amount_paise"],
-                expenses_paise=expenses_verified["amount_paise"],
+            # 11 Net realized verified = settled_verified - refunds_verified - expenses_verified - fees_verified - chargebacks_lost_verified + fx_differences_verified
+            has_v33 = conn.execute("PRAGMA user_version").fetchone()[0] >= 33
+            if has_v33:
+                cb_open = conn.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(amount_paise),0), COALESCE(SUM(fee_paise),0) "
+                    "FROM chargeback_records WHERE owner_id=? AND status='open'",
+                    (owner,),
+                ).fetchone()
+                cb_lost_all = conn.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(amount_paise),0), COALESCE(SUM(fee_paise),0) "
+                    "FROM chargeback_records WHERE owner_id=? AND status='lost'",
+                    (owner,),
+                ).fetchone()
+                cb_lost_ver = conn.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(amount_paise),0), COALESCE(SUM(fee_paise),0) "
+                    "FROM chargeback_records WHERE owner_id=? AND status='lost' AND verified=1",
+                    (owner,),
+                ).fetchone()
+                fx_all = conn.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(fx_diff_paise),0) FROM fx_differences WHERE owner_id=?",
+                    (owner,),
+                ).fetchone()
+                fx_ver = conn.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(fx_diff_paise),0) FROM fx_differences WHERE owner_id=? AND verified=1",
+                    (owner,),
+                ).fetchone()
+            else:
+                cb_open = (0, 0, 0)
+                cb_lost_all = (0, 0, 0)
+                cb_lost_ver = (0, 0, 0)
+                fx_all = (0, 0)
+                fx_ver = (0, 0)
+
+            net_verified = (
+                net_cash_paise(
+                    income_paise=settled_verified["amount_paise"],
+                    refunds_paise=refunds_verified["amount_paise"],
+                    fees_paise=fees_verified["amount_paise"],
+                    expenses_paise=expenses_verified["amount_paise"],
+                )
+                - (int(cb_lost_ver[1]) + int(cb_lost_ver[2]))
+                + int(fx_ver[1])
             )
-            net_all = net_cash_paise(
-                income_paise=settled_all_d["amount_paise"],
-                refunds_paise=refunds_all_d["amount_paise"],
-                fees_paise=fees_all_d["amount_paise"],
-                expenses_paise=expenses_all_d["amount_paise"],
+            net_all = (
+                net_cash_paise(
+                    income_paise=settled_all_d["amount_paise"],
+                    refunds_paise=refunds_all_d["amount_paise"],
+                    fees_paise=fees_all_d["amount_paise"],
+                    expenses_paise=expenses_all_d["amount_paise"],
+                )
+                - (int(cb_lost_all[1]) + int(cb_lost_all[2]))
+                + int(fx_all[1])
             )
             # Legacy ledger net for comparison
             ledger_rows = conn.execute(
@@ -1214,11 +1630,46 @@ class FinancialReports:
                 "expenses_verified": expenses_verified,
                 "fees": fees_all_d,
                 "fees_verified": fees_verified,
+                "chargebacks_open": {
+                    "count": int(cb_open[0]),
+                    "amount_paise": int(cb_open[1]),
+                    "fee_paise": int(cb_open[2]),
+                    "verification": "unverified",
+                    "currency": "INR",
+                },
+                "chargebacks_lost": {
+                    "count": int(cb_lost_all[0]),
+                    "amount_paise": int(cb_lost_all[1]),
+                    "fee_paise": int(cb_lost_all[2]),
+                    "total_paise": int(cb_lost_all[1]) + int(cb_lost_all[2]),
+                    "verification": "unverified",
+                    "currency": "INR",
+                },
+                "chargebacks_lost_verified": {
+                    "count": int(cb_lost_ver[0]),
+                    "amount_paise": int(cb_lost_ver[1]),
+                    "fee_paise": int(cb_lost_ver[2]),
+                    "total_paise": int(cb_lost_ver[1]) + int(cb_lost_ver[2]),
+                    "verification": "verified",
+                    "currency": "INR",
+                },
+                "fx_differences": {
+                    "count": int(fx_all[0]),
+                    "net_fx_diff_paise": int(fx_all[1]),
+                    "verification": "unverified",
+                    "currency": "INR",
+                },
+                "fx_differences_verified": {
+                    "count": int(fx_ver[0]),
+                    "net_fx_diff_paise": int(fx_ver[1]),
+                    "verification": "verified",
+                    "currency": "INR",
+                },
                 "net_realized_verified": {
                     "amount_paise": net_verified,
                     "verification": "verified",
                     "currency": "INR",
-                    "note": "settled_verified - refunds_verified - expenses_verified - fees_verified",
+                    "note": "settled_verified - refunds_verified - expenses_verified - fees_verified - chargebacks_lost_verified + fx_differences_verified",
                 },
                 "net_realized_unverified": {
                     "amount_paise": net_all,
@@ -1291,7 +1742,22 @@ class FinancialReports:
                 "SELECT COUNT(*), COALESCE(SUM(amount_paise),0) FROM fee_records WHERE owner_id=? AND verified=1 AND created_at>=? AND created_at<?",
                 (owner, start, end),
             ).fetchone()
-            net = settled[1] - expenses[1] - refunds[1] - fees[1]
+            has_v33 = conn.execute("PRAGMA user_version").fetchone()[0] >= 33
+            if has_v33:
+                cb_lost = conn.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(amount_paise + fee_paise),0) "
+                    "FROM chargeback_records WHERE owner_id=? AND status='lost' AND verified=1 AND updated_at>=? AND updated_at<?",
+                    (owner, start, end),
+                ).fetchone()
+                fx_net = conn.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(fx_diff_paise),0) "
+                    "FROM fx_differences WHERE owner_id=? AND verified=1 AND created_at>=? AND created_at<?",
+                    (owner, start, end),
+                ).fetchone()
+            else:
+                cb_lost = (0, 0)
+                fx_net = (0, 0)
+            net = settled[1] - expenses[1] - refunds[1] - fees[1] - cb_lost[1] + fx_net[1]
             return {
                 "year": year,
                 "month": month,
@@ -1304,6 +1770,8 @@ class FinancialReports:
                 "expenses_verified": {"count": expenses[0], "amount_paise": expenses[1]},
                 "refunds_verified": {"count": refunds[0], "amount_paise": refunds[1]},
                 "fees_verified": {"count": fees[0], "amount_paise": fees[1]},
+                "chargebacks_lost_verified": {"count": cb_lost[0], "amount_paise": cb_lost[1]},
+                "fx_differences_verified": {"count": fx_net[0], "net_fx_diff_paise": fx_net[1]},
                 "net_realized_verified": {"amount_paise": net},
                 "currency": "INR",
                 "period_start": start,
@@ -1369,8 +1837,23 @@ class FinancialReports:
                 "SELECT COALESCE(SUM(amount_paise),0) FROM fee_records WHERE owner_id=? AND verified=1 AND created_at>=? AND created_at<?",
                 (owner, from_ts, to_ts),
             ).fetchone()[0]
-            outflow = outflow_exp + outflow_ref + outflow_fee
-            net = inflow - outflow
+            has_v33 = conn.execute("PRAGMA user_version").fetchone()[0] >= 33
+            if has_v33:
+                outflow_cb = conn.execute(
+                    "SELECT COALESCE(SUM(amount_paise + fee_paise),0) "
+                    "FROM chargeback_records WHERE owner_id=? AND status='lost' AND verified=1 AND updated_at>=? AND updated_at<?",
+                    (owner, from_ts, to_ts),
+                ).fetchone()[0]
+                fx_net = conn.execute(
+                    "SELECT COALESCE(SUM(fx_diff_paise),0) "
+                    "FROM fx_differences WHERE owner_id=? AND verified=1 AND created_at>=? AND created_at<?",
+                    (owner, from_ts, to_ts),
+                ).fetchone()[0]
+            else:
+                outflow_cb = 0
+                fx_net = 0
+            outflow = outflow_exp + outflow_ref + outflow_fee + outflow_cb
+            net = inflow - outflow + fx_net
             # Also include invoice amounts for context but not counted as cash until settled
             invoiced = conn.execute(
                 "SELECT COALESCE(SUM(amount_paise),0) FROM invoices WHERE owner_id=? AND created_at>=? AND created_at<?",
@@ -1383,7 +1866,9 @@ class FinancialReports:
                 "outflow_expenses_verified": outflow_exp,
                 "outflow_refunds_verified": outflow_ref,
                 "outflow_fees_verified": outflow_fee,
+                "outflow_chargebacks_lost_verified": outflow_cb,
                 "outflow_total_verified": outflow,
+                "fx_differences_verified": fx_net,
                 "net_cash_flow_verified": net,
                 "invoiced_amount": invoiced,
                 "currency": "INR",
