@@ -65,9 +65,6 @@ class UnitOfWork:
         # Keep this order everywhere: auth before state, to avoid lock inversion.
         with self._auth.storage.transaction() as auth_conn:
             with self._state.transaction() as state_conn:
-                version = schema_version(state_conn)
-                if version not in SUPPORTED_STATE_VERSIONS or version < 2:
-                    raise StateStorageError("A supported state schema version is required.")
                 now = int(self._auth.clock())
                 session = auth_conn.execute(
                     "SELECT accounts.id, sessions.expires_at FROM sessions JOIN accounts ON accounts.id=sessions.account_id "
@@ -78,6 +75,12 @@ class UnitOfWork:
                     raise AccessDenied("Access denied.")
                 actor_id = session["id"] if hasattr(session, "keys") or isinstance(session, dict) else session[0]
                 expires_at = session["expires_at"] if hasattr(session, "keys") or isinstance(session, dict) else session[1]
+                bind_owner = getattr(state_conn, "bind_owner", None)
+                if callable(bind_owner):
+                    bind_owner(str(actor_id))
+                version = schema_version(state_conn)
+                if version not in SUPPORTED_STATE_VERSIONS or version < 2:
+                    raise StateStorageError("A supported state schema version is required.")
                 yield state_conn, str(actor_id), now
                 # Long-running operations cannot commit after the session expires.
                 if int(expires_at) <= int(self._auth.clock()):
