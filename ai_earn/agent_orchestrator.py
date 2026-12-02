@@ -52,6 +52,58 @@ _AGENTS = {
 }
 _APPROVAL_TTL_SECONDS = 3600
 _MAX_RUN_RETRIES = 3
+_TRANSIENT_FAILURE_MARKERS = (
+    "timeout",
+    "timed out",
+    "temporarily",
+    "database is locked",
+    "locked",
+    "429",
+    "500",
+    "502",
+    "503",
+    "504",
+    "rate limit",
+    "connection",
+    "unavailable",
+    "try again",
+    "emergency stop active",
+    "approval ttl expired",
+    "cancelled by operator",
+)
+_PERMANENT_FAILURE_MARKERS = (
+    "unknown agent",
+    "payload must be",
+    "payload exceeds",
+    "access denied",
+    "invalid approval token",
+    "invalid ",
+    "ssrf",
+    "requires opportunity_id",
+    "requires customer_problem",
+    "requires job_id",
+    "schema version",
+    "permanent:",
+    "not found",
+    "unauthorized",
+    "forbidden",
+)
+
+
+def classify_failure(error_detail: str, status: str = "failed") -> dict[str, Any]:
+    """Classify an agent run outcome as none, transient (retryable), or permanent (non-retryable)."""
+    if status in {"completed", "approval_required"} and not error_detail:
+        return {"failure_class": "none", "retryable": False, "reason": "none"}
+    if status == "blocked_emergency":
+        return {"failure_class": "transient", "retryable": True, "reason": "emergency_stop_cleared"}
+    low = (error_detail or "").strip().lower()
+    for marker in _TRANSIENT_FAILURE_MARKERS:
+        if marker in low:
+            return {"failure_class": "transient", "retryable": True, "reason": marker.replace(" ", "_")}
+    for marker in _PERMANENT_FAILURE_MARKERS:
+        if marker in low:
+            return {"failure_class": "permanent", "retryable": False, "reason": marker.replace(" ", "_").rstrip(":")}
+    return {"failure_class": "transient", "retryable": True, "reason": "runtime_error"}
 
 
 class OrchestratorError(Exception):
@@ -75,6 +127,9 @@ class AgentOrchestrator:
         self._research = ProductResearchEngine(auth, state)
         self._approvals = ApprovalQueue(auth, state)
         self._reconciliation = ReportingReconciliation(auth, state)
+        self._sched_lock = threading.Lock()
+        self._owner_sched_stats: dict[str, dict[str, Any]] = {}
+        self._owner_schedulers: dict[str, AgentScheduler] = {}
 
     @staticmethod
     def list_agents() -> list[dict[str, Any]]:
@@ -360,25 +415,59 @@ class AgentOrchestrator:
             )
         return self.get_run(token, run_id)
 
-    def retry_run(self, token: str, run_id: str, *, max_retries: int = _MAX_RUN_RETRIES) -> dict[str, Any]:
+    def retry_run(
+        self,
+        token: str,
+        run_id: str,
+        *,
+        max_retries: int = _MAX_RUN_RETRIES,
+        allow_permanent: bool = False,
+    ) -> dict[str, Any]:
         """Retry a failed or blocked_emergency run up to a strict bounded retry limit."""
         if type(max_retries) is not int or not 1 <= max_retries <= 5:
             raise OrchestratorError("max_retries must be 1..5.")
-        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+        if not isinstance(allow_permanent, bool):
+            raise OrchestratorError("allow_permanent must be a boolean.")
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             row = conn.execute("SELECT * FROM agent_runs WHERE id=? AND owner_id=?", (run_id, owner)).fetchone()
             if row is None:
                 raise AccessDenied("Access denied.")
             if row["status"] not in {"failed", "blocked_emergency"}:
                 raise OrchestratorError("Only failed or blocked_emergency runs can be retried.")
+            classification = classify_failure(str(row["error_detail"] or ""), str(row["status"]))
+            if classification["failure_class"] == "permanent" and not allow_permanent:
+                raise OrchestratorError(
+                    f"Permanent failure is not retryable ({classification['reason']}); fix inputs before retrying."
+                )
             agent_name = str(row["agent_name"])
             payload = json.loads(row["input_json"])
-        retry_count = int(payload.get("_retry_count", 0))
-        if retry_count >= max_retries:
-            raise OrchestratorError(f"Retry limit ({max_retries}) reached for this run.")
+            retry_count = int(payload.get("_retry_count", 0))
+            if retry_count >= max_retries:
+                raise OrchestratorError(f"Retry limit ({max_retries}) reached for this run.")
+            backoff = min(300, 5 * (2 ** retry_count))
+            conn.execute(
+                "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                (now, owner, f"agent_run_retried:{agent_name}", "agent_run", run_id),
+            )
         new_payload = dict(payload)
         new_payload["_retry_count"] = retry_count + 1
         new_payload["_retried_from"] = run_id
+        new_payload["_failure_class"] = classification["failure_class"]
+        new_payload["_retry_backoff_seconds"] = backoff
         return self.dispatch_agent(token, agent_name=agent_name, payload=new_payload)
+
+    def classify_run_failure(self, token: str, run_id: str) -> dict[str, Any]:
+        """Inspect failure classification and backoff guidance for an owner's run."""
+        run = self.get_run(token, run_id)
+        return {
+            "run_id": run["id"],
+            "status": run["status"],
+            "failure_class": run["failure_class"],
+            "retryable": run["retryable"],
+            "retry_count": run["retry_count"],
+            "retry_backoff_seconds": run["retry_backoff_seconds"],
+            "error_detail": run["error_detail"],
+        }
 
     def get_run(self, token: str, run_id: str) -> dict[str, Any]:
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
@@ -494,16 +583,25 @@ class AgentOrchestrator:
 
     @staticmethod
     def _row_to_dict(row) -> dict[str, Any]:
+        payload = json.loads(row["input_json"])
+        retry_count = int(payload.get("_retry_count", 0)) if isinstance(payload, dict) else 0
+        classification = classify_failure(str(row["error_detail"] or ""), str(row["status"]))
+        backoff = min(300, 5 * (2 ** retry_count)) if classification["retryable"] else 0
         return {
             "id": row["id"],
             "agent_name": row["agent_name"],
             "permission_tier": row["permission_scope"],
             "permission_scope": row["permission_scope"],
             "status": row["status"],
-            "input": json.loads(row["input_json"]),
+            "input": payload,
             "output": json.loads(row["output_json"]),
             "approval_token": row["approval_id"] if row["status"] == "approval_required" else "",
             "error_detail": row["error_detail"],
+            "failure_class": classification["failure_class"],
+            "retryable": classification["retryable"],
+            "failure_reason": classification["reason"],
+            "retry_count": retry_count,
+            "retry_backoff_seconds": backoff,
             "started_at": row["started_at"],
             "finished_at": row["finished_at"],
         }
@@ -548,6 +646,140 @@ class AgentOrchestrator:
             "checked_at": int(self._auth.clock()),
         }
 
+    @staticmethod
+    def _scheduler_paused_in_conn(conn, owner: str) -> bool:
+        row = conn.execute(
+            "SELECT event FROM state_audit WHERE actor_id=? AND resource_type='agent_scheduler' AND resource_id=? "
+            "AND event IN ('scheduler_paused', 'scheduler_resumed') ORDER BY id DESC LIMIT 1",
+            (owner, owner),
+        ).fetchone()
+        return row is not None and row["event"] == "scheduler_paused"
+
+    def is_scheduler_paused(self, token: str) -> bool:
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            return self._scheduler_paused_in_conn(conn, owner)
+
+    def pause_scheduler(self, token: str, *, reason: str = "") -> dict[str, Any]:
+        if not isinstance(reason, str) or len(reason) > 200 or any(ord(c) < 32 or ord(c) == 127 for c in reason):
+            raise OrchestratorError("Invalid pause reason.")
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            conn.execute(
+                "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                (now, owner, "scheduler_paused", "agent_scheduler", owner),
+            )
+        with self._sched_lock:
+            stats = self._owner_sched_stats.setdefault(
+                owner,
+                {"cycles_completed": 0, "last_run_at": None, "last_error": "", "last_summary": None, "interval_seconds": 300.0},
+            )
+            stats["pause_reason"] = reason.strip()
+            sched = self._owner_schedulers.get(owner)
+        if sched is not None:
+            sched._set_local_paused(True)
+        return self.scheduler_status(token)
+
+    def resume_scheduler(self, token: str) -> dict[str, Any]:
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            conn.execute(
+                "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                (now, owner, "scheduler_resumed", "agent_scheduler", owner),
+            )
+        with self._sched_lock:
+            stats = self._owner_sched_stats.setdefault(
+                owner,
+                {"cycles_completed": 0, "last_run_at": None, "last_error": "", "last_summary": None, "interval_seconds": 300.0},
+            )
+            stats["pause_reason"] = ""
+            sched = self._owner_schedulers.get(owner)
+        if sched is not None:
+            sched._set_local_paused(False)
+        return self.scheduler_status(token)
+
+    def start_scheduler(self, token: str, *, interval_seconds: float = 300.0) -> dict[str, Any]:
+        if not isinstance(interval_seconds, (int, float)) or float(interval_seconds) <= 0 or float(interval_seconds) > 86400:
+            raise OrchestratorError("interval_seconds must be > 0 and <= 86400.")
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            paused = self._scheduler_paused_in_conn(conn, owner)
+            conn.execute(
+                "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                (now, owner, "scheduler_started", "agent_scheduler", owner),
+            )
+        with self._sched_lock:
+            existing = self._owner_schedulers.get(owner)
+            if existing is not None and existing.status()["running"]:
+                return self.scheduler_status(token)
+            sched = AgentScheduler(self, token, interval_seconds=float(interval_seconds))
+            sched._set_local_paused(paused)
+            self._owner_schedulers[owner] = sched
+            stats = self._owner_sched_stats.setdefault(
+                owner,
+                {"cycles_completed": 0, "last_run_at": None, "last_error": "", "last_summary": None, "interval_seconds": float(interval_seconds)},
+            )
+            stats["interval_seconds"] = float(interval_seconds)
+        sched.start()
+        return self.scheduler_status(token)
+
+    def stop_scheduler(self, token: str) -> dict[str, Any]:
+        with _authorized_transaction(self._auth, self._state, token) as (_conn, owner, now):
+            _conn.execute(
+                "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                (now, owner, "scheduler_stopped", "agent_scheduler", owner),
+            )
+        with self._sched_lock:
+            sched = self._owner_schedulers.get(owner)
+        if sched is not None:
+            sched.stop(timeout=2.0)
+        return self.scheduler_status(token)
+
+    def scheduler_status(self, token: str) -> dict[str, Any]:
+        emergency = self.is_emergency_stopped(token)
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            paused = self._scheduler_paused_in_conn(conn, owner)
+            events = conn.execute(
+                "SELECT occurred_at, event FROM state_audit WHERE actor_id=? AND resource_type='agent_scheduler' AND resource_id=? "
+                "ORDER BY id DESC LIMIT 10",
+                (owner, owner),
+            ).fetchall()
+        with self._sched_lock:
+            stats = dict(
+                self._owner_sched_stats.get(
+                    owner,
+                    {
+                        "cycles_completed": 0,
+                        "last_run_at": None,
+                        "last_error": "",
+                        "last_summary": None,
+                        "interval_seconds": 300.0,
+                        "pause_reason": "",
+                    },
+                )
+            )
+            sched = self._owner_schedulers.get(owner)
+        sched_running = False
+        if sched is not None:
+            s_st = sched.status()
+            sched_running = bool(s_st["running"])
+            stats["cycles_completed"] = max(int(stats["cycles_completed"]), int(s_st["cycles_completed"]))
+            if s_st["last_run_at"] is not None:
+                stats["last_run_at"] = s_st["last_run_at"]
+            if s_st["last_error"]:
+                stats["last_error"] = s_st["last_error"]
+            if s_st["last_summary"] is not None:
+                stats["last_summary"] = s_st["last_summary"]
+            stats["interval_seconds"] = s_st["interval_seconds"]
+        return {
+            "paused": paused,
+            "emergency_stop": emergency,
+            "running": sched_running,
+            "interval_seconds": float(stats.get("interval_seconds", 300.0)),
+            "cycles_completed": int(stats.get("cycles_completed", 0)),
+            "last_run_at": stats.get("last_run_at"),
+            "last_error": str(stats.get("last_error") or ""),
+            "last_summary": stats.get("last_summary"),
+            "pause_reason": str(stats.get("pause_reason") or ""),
+            "recent_events": [dict(r) for r in events],
+        }
+
     def run_scheduled_cycle(
         self,
         token: str,
@@ -555,22 +787,33 @@ class AgentOrchestrator:
         sync_sources: bool = True,
         force_sync: bool = False,
         max_scout_items: int = 10,
+        cycle_timeout_seconds: float = 30.0,
     ) -> dict[str, Any]:
         """Execute a safe autonomous background cycle: recover stale runs, sync due sources, and run read-only agents.
 
-        Consequential human approval gates and emergency stop are strictly enforced.
+        Consequential human approval gates, scheduler pause, cycle timeout budget, and emergency stop are strictly enforced.
         """
+        if type(cycle_timeout_seconds) not in (int, float) or float(cycle_timeout_seconds) <= 0 or float(cycle_timeout_seconds) > 300:
+            raise OrchestratorError("cycle_timeout_seconds must be > 0 and <= 300.")
         if self.is_emergency_stopped(token):
             raise OrchestratorError("Emergency stop is active. Scheduled cycle halted.")
+        if self.is_scheduler_paused(token):
+            raise OrchestratorError("Scheduler is paused. Resume scheduler before running a cycle.")
 
+        deadline = time.monotonic() + float(cycle_timeout_seconds)
         recovery = self.recover_stale_runs(token)
         synced_sources: list[dict[str, Any]] = []
         source_errors: list[dict[str, str]] = []
+        timed_out = False
         now = int(self._auth.clock())
 
         if sync_sources:
             sources = self._intel.list_sources(token)
             for src in sources:
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    source_errors.append({"source_id": src["id"], "error": "Cycle timeout exceeded before sync"})
+                    break
                 if src.get("paused"):
                     continue
                 last_sync = int(src.get("last_synced_at") or 0)
@@ -593,14 +836,30 @@ class AgentOrchestrator:
             payload={"limit": max(1, min(50, int(max_scout_items)))},
         )
         finance_run = self.dispatch_agent(token, agent_name="finance_auditor", payload={})
-        return {
+        summary = {
             "recovery": recovery,
             "synced_sources": synced_sources,
             "source_errors": source_errors,
+            "timed_out": timed_out,
             "scout_run_id": scout_run["id"],
             "finance_run_id": finance_run["id"],
             "ran_at": now,
         }
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, audit_now):
+            conn.execute(
+                "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                (audit_now, owner, "scheduler_cycle_completed", "agent_scheduler", owner),
+            )
+        with self._sched_lock:
+            stats = self._owner_sched_stats.setdefault(
+                owner,
+                {"cycles_completed": 0, "last_run_at": None, "last_error": "", "last_summary": None, "interval_seconds": 300.0},
+            )
+            stats["cycles_completed"] = int(stats["cycles_completed"]) + 1
+            stats["last_run_at"] = time.time()
+            stats["last_error"] = "Cycle timeout exceeded" if timed_out else ""
+            stats["last_summary"] = summary
+        return summary
 
 
 class AgentScheduler:
@@ -627,13 +886,23 @@ class AgentScheduler:
         self._last_error: str = ""
         self._last_summary: dict[str, Any] | None = None
 
-    def pause(self) -> None:
+    def _set_local_paused(self, paused: bool) -> None:
         with self._lock:
-            self._paused = True
+            self._paused = paused
+
+    def pause(self) -> None:
+        self._set_local_paused(True)
+        try:
+            self._orch.pause_scheduler(self._token)
+        except Exception:
+            pass
 
     def resume(self) -> None:
-        with self._lock:
-            self._paused = False
+        self._set_local_paused(False)
+        try:
+            self._orch.resume_scheduler(self._token)
+        except Exception:
+            pass
 
     def start(self) -> None:
         with self._lock:

@@ -803,20 +803,39 @@ class WorkspaceAPI:
                         "agents": orch.list_agents(),
                         "runs": orch.list_runs(token),
                         "emergency_stop": orch.is_emergency_stopped(token),
+                        "scheduler": orch.scheduler_status(token),
                     })
+                if len(parts) == 5 and parts[4] == "scheduler" and method == "GET":
+                    return 200, self._ok({"scheduler": orch.scheduler_status(token)})
+                if len(parts) == 6 and parts[4] == "scheduler" and parts[5] == "pause" and method == "POST":
+                    values = self._only(payload, {"reason"})
+                    return 200, self._ok({"scheduler": orch.pause_scheduler(token, reason=str(values.get("reason") or ""))})
+                if len(parts) == 6 and parts[4] == "scheduler" and parts[5] == "resume" and method == "POST":
+                    if payload and set(payload) - {"operation_key"}:
+                        raise WorkspaceAPIError("This route does not accept extra fields.")
+                    return 200, self._ok({"scheduler": orch.resume_scheduler(token)})
+                if len(parts) == 6 and parts[4] == "scheduler" and parts[5] == "start" and method == "POST":
+                    values = self._only(payload, {"interval_seconds"})
+                    interval = float(values.get("interval_seconds", 300.0))
+                    return 200, self._ok({"scheduler": orch.start_scheduler(token, interval_seconds=interval)})
+                if len(parts) == 6 and parts[4] == "scheduler" and parts[5] == "stop" and method == "POST":
+                    if payload and set(payload) - {"operation_key"}:
+                        raise WorkspaceAPIError("This route does not accept extra fields.")
+                    return 200, self._ok({"scheduler": orch.stop_scheduler(token)})
                 if len(parts) == 5 and parts[4] == "run" and method == "POST":
                     values = self._only(payload, {"agent_name", "payload"})
                     if not values.get("agent_name"):
                         raise WorkspaceAPIError("agent_name is required.")
                     return 201, self._ok({"run": orch.dispatch_agent(token, agent_name=values["agent_name"], payload=values.get("payload"))})
                 if len(parts) == 5 and parts[4] == "cycle" and method == "POST":
-                    values = self._only(payload, {"sync_sources", "force_sync", "max_scout_items"})
+                    values = self._only(payload, {"sync_sources", "force_sync", "max_scout_items", "cycle_timeout_seconds"})
                     return 200, self._ok(
                         orch.run_scheduled_cycle(
                             token,
                             sync_sources=bool(values.get("sync_sources", True)),
                             force_sync=bool(values.get("force_sync", False)),
                             max_scout_items=int(values.get("max_scout_items", 10)),
+                            cycle_timeout_seconds=float(values.get("cycle_timeout_seconds", 30.0)),
                         )
                     )
                 if len(parts) == 5 and parts[4] == "recover" and method == "POST":
@@ -831,7 +850,15 @@ class WorkspaceAPI:
                 if len(parts) == 7 and parts[4] == "runs" and parts[6] == "cancel" and method == "POST":
                     return 200, self._ok({"run": orch.cancel_run(token, parts[5])})
                 if len(parts) == 7 and parts[4] == "runs" and parts[6] == "retry" and method == "POST":
-                    return 200, self._ok({"run": orch.retry_run(token, parts[5])})
+                    values = self._only(payload, {"max_retries", "allow_permanent"})
+                    kwargs: dict[str, Any] = {}
+                    if "max_retries" in values:
+                        kwargs["max_retries"] = values["max_retries"]
+                    if "allow_permanent" in values:
+                        kwargs["allow_permanent"] = values["allow_permanent"]
+                    return 200, self._ok({"run": orch.retry_run(token, parts[5], **kwargs)})
+                if len(parts) == 7 and parts[4] == "runs" and parts[6] == "classification" and method == "GET":
+                    return 200, self._ok({"classification": orch.classify_run_failure(token, parts[5])})
                 return 404, self._error("not_found", "Agents route not found.")
 
             if method == "GET":
