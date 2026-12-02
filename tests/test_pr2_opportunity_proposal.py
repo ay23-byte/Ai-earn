@@ -128,14 +128,14 @@ class PR2OpportunityProposalTests(unittest.TestCase):
         st, c = self._http("GET", "/api/v1/csrf")
         self.assertEqual(st, 200)
         csrf = c["_cookies"]["csrf"]
-        st, l = self._http(
+        st, login_res = self._http(
             "POST",
             "/api/v1/auth/login",
             {"username": username, "password": password},
             csrf=csrf,
         )
         self.assertEqual(st, 200)
-        return l["_cookies"]["session"], csrf
+        return login_res["_cookies"]["session"], csrf
 
     def test_full_opportunity_to_proposal_approval_and_submission_lifecycle(self) -> None:
         self.assertEqual(LATEST_SCHEMA_VERSION, 32)
@@ -286,7 +286,7 @@ class PR2OpportunityProposalTests(unittest.TestCase):
                 "UPDATE opportunities SET deadline_at=? WHERE id=?",
                 (int(time.time()) - 10, exp_opp["data"]["id"]),
             )
-        st, exp_sel = self._http(
+        st, _ = self._http(
             "POST",
             f"/api/v1/workspace/opportunities/{exp_opp['data']['id']}/actions/select",
             {},
@@ -344,7 +344,7 @@ class PR2OpportunityProposalTests(unittest.TestCase):
         self.assertEqual(filtered["data"]["items"][0]["id"], prop_id)
 
         # 5. Human Approval Gate + Change Request + Edit Invalidation + Send
-        st, blocked_send = self._http(
+        st, _ = self._http(
             "POST",
             f"/api/v1/workspace/proposals/{prop_id}/actions/send",
             {},
@@ -353,7 +353,7 @@ class PR2OpportunityProposalTests(unittest.TestCase):
         )
         self.assertEqual(st, 400)
 
-        st, req_chg = self._http(
+        st, _ = self._http(
             "POST",
             f"/api/v1/workspace/proposals/{prop_id}/actions/request_changes",
             {"note": "Add milestone breakdown"},
@@ -362,7 +362,7 @@ class PR2OpportunityProposalTests(unittest.TestCase):
         )
         self.assertEqual(st, 200)
 
-        st, still_blocked = self._http(
+        st, _ = self._http(
             "POST",
             f"/api/v1/workspace/proposals/{prop_id}/actions/send",
             {},
@@ -372,7 +372,7 @@ class PR2OpportunityProposalTests(unittest.TestCase):
         self.assertEqual(st, 400)
 
         # Cross-owner approve denied
-        st, cross_app = self._http(
+        st, _ = self._http(
             "POST",
             f"/api/v1/workspace/proposals/{prop_id}/actions/approve",
             {},
@@ -381,7 +381,7 @@ class PR2OpportunityProposalTests(unittest.TestCase):
         )
         self.assertEqual(st, 404)
 
-        st, approved1 = self._http(
+        st, _ = self._http(
             "POST",
             f"/api/v1/workspace/proposals/{prop_id}/actions/approve",
             {"note": "Initial review"},
@@ -391,7 +391,7 @@ class PR2OpportunityProposalTests(unittest.TestCase):
         self.assertEqual(st, 200)
 
         # Editing after approval invalidates approval back to pending_review
-        st, patched = self._http(
+        st, _ = self._http(
             "PATCH",
             f"/api/v1/workspace/proposals/{prop_id}",
             {"description": "Updated milestone-backed proposal scope.", "price_paise": 125000},
@@ -404,7 +404,7 @@ class PR2OpportunityProposalTests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertEqual(get_after_patch["data"]["item"]["approval_status"], "pending_review")
 
-        st, blocked_again = self._http(
+        st, _ = self._http(
             "POST",
             f"/api/v1/workspace/proposals/{prop_id}/actions/send",
             {},
@@ -413,7 +413,7 @@ class PR2OpportunityProposalTests(unittest.TestCase):
         )
         self.assertEqual(st, 400)
 
-        st, approved2 = self._http(
+        st, _ = self._http(
             "POST",
             f"/api/v1/workspace/proposals/{prop_id}/actions/approve",
             {"note": "Final approval"},
@@ -422,7 +422,7 @@ class PR2OpportunityProposalTests(unittest.TestCase):
         )
         self.assertEqual(st, 200)
 
-        st, sent = self._http(
+        st, _ = self._http(
             "POST",
             f"/api/v1/workspace/proposals/{prop_id}/actions/send",
             {
@@ -437,7 +437,7 @@ class PR2OpportunityProposalTests(unittest.TestCase):
         self.assertEqual(st, 200)
 
         # 6. Submission tracking updates
-        st, tracked = self._http(
+        st, _ = self._http(
             "POST",
             f"/api/v1/workspace/proposals/{prop_id}/actions/track_submission",
             {
@@ -449,7 +449,7 @@ class PR2OpportunityProposalTests(unittest.TestCase):
         )
         self.assertEqual(st, 200)
 
-        st, tracked_won = self._http(
+        st, _ = self._http(
             "POST",
             f"/api/v1/workspace/proposals/{prop_id}/actions/track_submission",
             {"submission_status": "won"},
@@ -459,7 +459,7 @@ class PR2OpportunityProposalTests(unittest.TestCase):
         self.assertEqual(st, 200)
 
         # Cross-owner track_submission rejected
-        st, cross_track = self._http(
+        st, _ = self._http(
             "POST",
             f"/api/v1/workspace/proposals/{prop_id}/actions/track_submission",
             {"submission_status": "lost"},
