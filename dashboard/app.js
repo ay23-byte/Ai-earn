@@ -798,7 +798,8 @@ const LIVE_SELECTS = {
   service_id: { resource:"services", empty:"Select a service" },
   proposal_id: { resource:"proposals", empty:"Select an accepted proposal" },
   order_id: { resource:"orders", empty:"Select an order" },
-  invoice_id: { resource:"invoices", empty:"Select an issued invoice" }
+  invoice_id: { resource:"invoices", empty:"Select an issued invoice" },
+  payment_id: { resource:"payments", empty:"Select a payment" }
 };
 
 async function apiJson(path, options) {
@@ -827,7 +828,11 @@ const LIVE_RESOURCES = {
   "product-ideas":{title:"Product ideas",fields:[["title","Idea title","text",true],["description","Problem & product concept","textarea",true]],actions:{idea:["validate","reject","archive"],validated:["archive"],rejected:["archive"]}},
   invoices:{title:"Invoices",fields:[["order_id","Order","select",true],["due_at","Due date (Unix seconds; optional)","number",false],["billing_name","Billing name","text",false],["billing_contact","Billing contact","text",false],["billing_address","Billing address","textarea",false]],actions:{draft:["issue"]}},
   payments:{title:"Payment records",fields:[["amount_paise","Amount (paise)","number",true],["provider","Provider (manual / sandbox)","text",false],["provider_ref","Provider reference","text",false],["invoice_id","Invoice (optional)","select",false],["order_id","Order (optional)","select",false]],actions:{initiated:["received","failed"],received:["settled","failed"],settled:["refunded"]}},
+  refunds:{title:"Refund records",fields:[["payment_id","Payment","select",true],["amount_paise","Refund amount (paise)","number",true],["reason","Reason","textarea",false]],actions:{}},
+  chargebacks:{title:"Chargeback disputes",fields:[["payment_id","Payment","select",true],["amount_paise","Dispute amount (paise)","number",true],["fee_paise","Dispute fee (paise)","number",false],["reason","Reason","text",false],["provider_ref","Provider reference","text",false]],actions:{}},
+  "fx-differences":{title:"FX settlement differences",fields:[["payment_id","Payment","select",true],["source_currency","Source currency (e.g. USD)","text",true],["source_amount_minor","Source amount (minor units)","number",true],["expected_inr_paise","Expected INR (paise)","number",true],["settled_inr_paise","Settled INR (paise)","number",true],["note","Note","textarea",false]],actions:{}},
   expenses:{title:"Expenses",fields:[["amount_paise","Amount (paise)","number",true],["category","Category","text",true],["note","Note","textarea",false]]},
+  fees:{title:"Platform & gateway fees",fields:[["amount_paise","Fee amount (paise)","number",true],["fee_type","Fee type (platform / gateway / other)","text",true],["payment_id","Payment (optional)","select",false],["note","Note","textarea",false]],actions:{}},
   ledger:{title:"Ledger entries (unverified)",fields:[["kind","Kind: income / expense / refund / fee","text",true],["amount_paise","Amount (paise)","number",true],["note","Note","text",false]]}
 };
 Object.assign(LIVE_RESOURCES.invoices.actions, { issued: ["paid", "overdue", "void"], overdue: ["paid", "void"] });
@@ -852,9 +857,9 @@ function liveFieldHtml(field) {
 }
 
 function liveSelectLabel(resource, item) {
-  const name = item.title || item.name || item.invoice_number || item.id || "Record";
+  const name = item.title || item.name || item.invoice_number || item.provider_ref || item.provider || item.id || "Record";
   const status = item.status || "";
-  const amount = Number.isSafeInteger(item.price_paise) ? rupees(item.price_paise) : Number.isSafeInteger(item.proposed_amount_paise) ? rupees(item.proposed_amount_paise) : "";
+  const amount = Number.isSafeInteger(item.price_paise) ? rupees(item.price_paise) : Number.isSafeInteger(item.proposed_amount_paise) ? rupees(item.proposed_amount_paise) : Number.isSafeInteger(item.amount_paise) ? rupees(item.amount_paise) : "";
   return [name, status, amount].filter(Boolean).join(" · ");
 }
 
@@ -882,10 +887,10 @@ function populateLiveSelects() {
 }
 
 function liveItemSummary(item) {
-  const preferred = ["title", "name", "status", "approval_status", "submission_status", "submission_channel", "submission_ref", "opportunity_id", "provider", "verified", "contact", "channel", "source_url", "problem", "target_buyer", "description", "body", "note", "amount_paise", "budget_paise", "price_paise", "proposed_price_paise", "category", "kind", "due_at"];
+  const preferred = ["title", "name", "status", "approval_status", "submission_status", "submission_channel", "submission_ref", "opportunity_id", "provider", "provider_ref", "verified", "contact", "channel", "source_url", "problem", "target_buyer", "description", "body", "note", "reason", "fee_type", "source_currency", "amount_paise", "fee_paise", "expected_inr_paise", "settled_inr_paise", "fx_diff_paise", "budget_paise", "price_paise", "proposed_price_paise", "category", "kind", "payment_id", "due_at"];
   return preferred.filter((k) => item[k] !== undefined && item[k] !== null && item[k] !== "").slice(0, 8).map((k) => {
     const v = k==="verified"?(item[k]===1?"VERIFIED":"UNVERIFIED"):(k.endsWith("_paise")&&Number.isSafeInteger(item[k])?rupees(item[k]):(k==="due_at"&&Number.isSafeInteger(item[k])?new Date(item[k]*1000).toLocaleDateString():String(item[k])));
-    const label = k === "verified" ? "payment verification" : k.replaceAll("_", " ");
+    const label = k === "verified" ? "verification" : k.replaceAll("_", " ");
     return "<span><b>" + escapeHtml(label) + "</b> " + escapeHtml(v.slice(0, 180)) + "</span>";
   }).join("");
 }
@@ -894,6 +899,16 @@ function liveActionButtons(resource, item) {
   const actions = LIVE_RESOURCES[resource].actions || {};
   const names = actions[item.status] || [];
   let html = names.map((action) => '<button type="button" class="button ghost" data-live-action="' + escapeHtml(action) + '" data-live-id="' + escapeHtml(item.task_id || item.id) + '" data-live-resource="' + resource + '">' + escapeHtml(action.replaceAll("_", " ")) + "</button>").join("");
+  if (resource === "payments" && item.status === "settled" && item.verified === 0) {
+    html += '<button type="button" class="button" data-settlement-confirm="' + escapeHtml(item.id) + '">Confirm CSV settlement</button>';
+  }
+  if ((resource === "refunds" || resource === "fees" || resource === "chargebacks" || resource === "fx-differences") && item.verified === 0) {
+    html += '<button type="button" class="button ghost" data-finance-verify="' + escapeHtml(item.id) + '" data-live-resource="' + resource + '">Verify</button>';
+  }
+  if (resource === "chargebacks" && item.status === "open") {
+    html += '<button type="button" class="button ghost" data-cb-resolve="won" data-live-id="' + escapeHtml(item.id) + '">Resolve won</button>';
+    html += '<button type="button" class="button ghost" data-cb-resolve="lost" data-live-id="' + escapeHtml(item.id) + '">Resolve lost</button>';
+  }
   if (resource === "proposals" && item.status === "draft") {
     html += '<button type="button" class="button ghost" data-proposal-edit="' + escapeHtml(item.id) + '">Edit proposal</button>';
   }
@@ -1351,8 +1366,55 @@ function initWorkspaceCrud() {
         return;
       }
       const action = e.target.closest("[data-live-action]");
+      const settlementConfirm = e.target.closest("[data-settlement-confirm]");
+      const financeVerify = e.target.closest("[data-finance-verify]");
+      const cbResolve = e.target.closest("[data-cb-resolve]");
       const launchIdea = e.target.closest("[data-launch-idea]");
       const aiDocs = e.target.closest("[data-ai-docs]");
+      if (settlementConfirm) {
+        if (!apiState.account) { showToast("Sign in to confirm settlement.", "error"); return; }
+        const pid = settlementConfirm.dataset.settlementConfirm;
+        try {
+          await apiJson("/api/v1/workspace/settlement/" + encodeURIComponent(pid) + "/confirm", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-CSRF-Token": apiState.csrf, "Idempotency-Key": liveIdempotencyKey() },
+            body: JSON.stringify({ confirmed: true }),
+          });
+          showToast("Payment settlement verified from CSV evidence.", "success");
+          await Promise.all([loadLiveResource("payments"), refreshLiveDashboard(false), refreshEarnOsEngines(), refreshAuditAndDiagnostics()]);
+        } catch (err) { showToast(err.message, "error"); }
+        return;
+      }
+      if (financeVerify) {
+        if (!apiState.account) { showToast("Sign in to verify records.", "error"); return; }
+        const fid = financeVerify.dataset.financeVerify;
+        const fres = financeVerify.dataset.liveResource || resource;
+        try {
+          await apiJson("/api/v1/workspace/" + fres + "/" + encodeURIComponent(fid) + "/actions/verify", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-CSRF-Token": apiState.csrf, "Idempotency-Key": liveIdempotencyKey() },
+            body: JSON.stringify({ verified: true }),
+          });
+          showToast("Record marked verified.", "success");
+          await Promise.all([loadLiveResource(fres), refreshLiveDashboard(false), refreshEarnOsEngines(), refreshAuditAndDiagnostics()]);
+        } catch (err) { showToast(err.message, "error"); }
+        return;
+      }
+      if (cbResolve) {
+        if (!apiState.account) { showToast("Sign in to resolve chargebacks.", "error"); return; }
+        const cid = cbResolve.dataset.liveId;
+        const outcome = cbResolve.dataset.cbResolve;
+        try {
+          await apiJson("/api/v1/workspace/chargebacks/" + encodeURIComponent(cid) + "/actions/resolve", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-CSRF-Token": apiState.csrf, "Idempotency-Key": liveIdempotencyKey() },
+            body: JSON.stringify({ outcome }),
+          });
+          showToast("Chargeback resolved (" + outcome + ").", "success");
+          await Promise.all([loadLiveResource("chargebacks"), refreshLiveDashboard(false), refreshEarnOsEngines(), refreshAuditAndDiagnostics()]);
+        } catch (err) { showToast(err.message, "error"); }
+        return;
+      }
       if (launchIdea) {
         if (!apiState.account) { showToast("Sign in first.", "error"); return; }
         const idea = (liveRecordCache["product-ideas"] || []).find((x) => x.id === launchIdea.dataset.launchIdea);
@@ -2295,22 +2357,59 @@ async function refreshEarnOsEngines() {
   const orchEl = $("orchRunsList");
   if (orchEl && agentsRes) {
     setText("orchEmergencyPill", agentsRes.emergency_stop ? "EMERGENCY STOP ACTIVE" : "Automation ready");
+    const sched = agentsRes.scheduler || {};
+    const schedState = sched.paused ? "paused" : (sched.running ? "running" : "idle");
+    const schedPill = sched.paused ? ("PAUSED" + (sched.pause_reason ? " · " + sched.pause_reason : "")) : (sched.running ? "RUNNING" : schedState);
+    setText("orchSchedulerPill", "Scheduler: " + schedPill);
+    const schedSummary = $("orchSchedulerSummary");
+    if (schedSummary) {
+      schedSummary.textContent =
+        "State: " + schedState +
+        " · Paused: " + String(Boolean(sched.paused)) +
+        " · Interval: " + String(sched.interval_seconds || 300) + "s" +
+        " · Cycles: " + count(sched.cycles_completed || 0);
+    }
     const runs = agentsRes.runs || [];
     orchEl.innerHTML = runs.length
-      ? runs.map((r) =>
-          '<article class="live-record"><div class="live-record-main"><strong>' + escapeHtml(r.agent_name) + " (" + escapeHtml(r.permission_tier) + ")</strong>" +
-          "<small>Status: " + escapeHtml(r.status) + (r.error_detail ? " · " + escapeHtml(r.error_detail) : "") + "</small></div>" +
-          '<div class="live-record-actions">' +
-          (r.status === "approval_required"
-            ? '<button type="button" class="button primary" data-orch-approve="' + escapeHtml(r.id) + '" data-orch-token="' + escapeHtml(r.approval_token || "") + '">Approve consequential run</button>' +
-              '<button type="button" class="button ghost" data-orch-cancel="' + escapeHtml(r.id) + '">Cancel</button>'
-            : "") +
-          (r.status === "failed" || r.status === "blocked_emergency"
-            ? '<button type="button" class="button ghost" data-orch-retry="' + escapeHtml(r.id) + '">Retry</button>'
-            : "") +
-          "</div></article>"
-        ).join("")
+      ? runs.map((r) => {
+          const retryMeta = r.failure_class
+            ? " · class: " + escapeHtml(r.failure_class) + " · retryable: " + String(Boolean(r.retryable)) +
+              (Number.isFinite(r.retry_count) ? " · retries: " + count(r.retry_count) : "") +
+              (Number.isFinite(r.retry_backoff_seconds) && r.retry_backoff_seconds > 0 ? " · backoff: " + count(r.retry_backoff_seconds) + "s" : "")
+            : "";
+          const canRetry = (r.status === "failed" || r.status === "blocked_emergency") && r.retryable !== false;
+          return '<article class="live-record"><div class="live-record-main"><strong>' + escapeHtml(r.agent_name) + " (" + escapeHtml(r.permission_tier) + ")</strong>" +
+            "<small>Status: " + escapeHtml(r.status) + retryMeta + (r.error_detail ? " · " + escapeHtml(r.error_detail) : "") + "</small></div>" +
+            '<div class="live-record-actions">' +
+            (r.status === "approval_required"
+              ? '<button type="button" class="button primary" data-orch-approve="' + escapeHtml(r.id) + '" data-orch-token="' + escapeHtml(r.approval_token || "") + '">Approve consequential run</button>' +
+                '<button type="button" class="button ghost" data-orch-cancel="' + escapeHtml(r.id) + '">Cancel</button>'
+              : "") +
+            (canRetry
+              ? '<button type="button" class="button ghost" data-orch-retry="' + escapeHtml(r.id) + '">Retry</button>'
+              : ((r.status === "failed" && r.retryable === false) ? '<span class="pill">Permanent failure</span>' : "")) +
+            "</div></article>";
+        }).join("")
       : '<div class="empty">No agent runs recorded yet.</div>';
+  }
+
+  const recPanelEl = $("reconciliationSummaryRows");
+  if (recPanelEl && recRes && recRes.summary) {
+    const s = recRes.summary;
+    const stl = recRes.settlement || {};
+    const cb = recRes.chargebacks || {};
+    const fx = recRes.fx_differences || {};
+    const ref = recRes.refunds || {};
+    const warnHtml = Array.isArray(recRes.warnings) && recRes.warnings.length
+      ? recRes.warnings.map((w) => '<div class="row"><div><b>Warning</b><small class="tone-warn">' + escapeHtml(w) + '</small></div><strong class="tone-warn">Check</strong></div>').join("")
+      : '<div class="row"><div><b>Discrepancies</b><small class="tone-ok">No reconciliation discrepancies detected</small></div><strong class="tone-ok">Consistent</strong></div>';
+    recPanelEl.innerHTML =
+      '<div class="row"><div><b>Verified net proceeds</b><small>Settled verified payments minus verified fees, refunds &amp; lost chargebacks</small></div><strong class="tone-ok">' + rupees(s.settled_verified_proceeds_paise || 0) + "</strong></div>" +
+      '<div class="row"><div><b>Realized profit</b><small>Verified proceeds minus verified business expenses</small></div><strong>' + rupees(s.realized_profit_paise || 0) + "</strong></div>" +
+      '<div class="row"><div><b>Fees &amp; refunds</b><small>Fees ' + rupees((recRes.fees && recRes.fees.total_fees_paise) || 0) + " · Refunds " + rupees(ref.total_refunds_paise || 0) + " (" + count(ref.partial_refund_payments_count || 0) + " partial / " + count(ref.full_refund_payments_count || 0) + ' full)</small></div><strong>' + count(ref.count || 0) + " refund(s)</strong></div>" +
+      '<div class="row"><div><b>Chargebacks &amp; FX</b><small>Open CB: ' + count(cb.open_count || 0) + " · Lost CB: " + rupees(s.chargebacks_lost_paise || 0) + " · FX net: " + rupees(fx.total_fx_diff_paise || 0) + "</small></div><strong>" + count(fx.count || 0) + " FX entry(s)</strong></div>" +
+      '<div class="row"><div><b>CSV statement settlement</b><small>Evidence matched: ' + count(stl.matched_evidence_count || 0) + " · Tolerance: " + count(stl.tolerance_matched_count || 0) + " · FX-adj: " + count(stl.fx_adjusted_count || 0) + "</small></div><strong>Variance " + rupees(stl.total_variance_paise || 0) + "</strong></div>" +
+      warnHtml;
   }
 
   const earnEl = $("earningsIntelRows");
@@ -2678,10 +2777,58 @@ function initEarnOsEngines() {
           headers: hdrs(),
           body: JSON.stringify({ provider: prov, product_id: pid || null }),
         });
-        const synced = (res && res.data && res.data.synced_count) || 0;
+        const synced = (res && (res.synced_count ?? (res.data && res.data.synced_count))) || 0;
         showToast("Synced " + synced + " marketplace order(s).", "success");
         await refreshEarnOsEngines();
       } catch (err) { showToast(err.message, "error"); }
+    });
+  }
+
+  const csvFileInput = $("settlementCsvFile");
+  if (csvFileInput) {
+    csvFileInput.addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        if ($("settlementCsvText")) $("settlementCsvText").value = text;
+        showToast("Loaded CSV file into statement box.", "success");
+      } catch (err) { showToast(err.message || "Could not read CSV file.", "error"); }
+    });
+  }
+
+  const csvForm = $("settlementCsvForm");
+  if (csvForm) {
+    csvForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!apiState.account) { showToast("Sign in first.", "error"); return; }
+      const csvText = $("settlementCsvText") ? $("settlementCsvText").value : "";
+      if (!csvText.trim()) { showToast("Paste or upload CSV statement text first.", "error"); return; }
+      try {
+        const res = await apiJson("/api/v1/workspace/settlement/reconcile", {
+          method: "POST",
+          headers: hdrs(),
+          body: JSON.stringify({
+            csv_text: csvText,
+            tolerance_paise: Number($("settlementTolPaise") ? $("settlementTolPaise").value : 0) || 0,
+            tolerance_bps: Number($("settlementTolBps") ? $("settlementTolBps").value : 0) || 0,
+            allow_fx_adjustment: Boolean($("settlementAllowFx") && $("settlementAllowFx").checked),
+          }),
+        });
+        aiPrint("settlementReconcileOutput", res);
+        const matchedCount = typeof res.matched === "number" ? res.matched : ((res.matched || []).length);
+        showToast("Statement reconciled (" + count(matchedCount) + " matched).", "success");
+        await Promise.all([loadLiveResource("payments"), refreshEarnOsEngines(), refreshAuditAndDiagnostics()]);
+      } catch (err) { showToast(err.message, "error"); }
+    });
+  }
+
+  const refreshRecBtn = $("refreshReconciliationBtn");
+  if (refreshRecBtn) {
+    refreshRecBtn.addEventListener("click", async () => {
+      if (!apiState.account) { showToast("Sign in first.", "error"); return; }
+      await refreshEarnOsEngines();
+      showToast("Reconciliation report refreshed.", "success");
     });
   }
 
@@ -2790,12 +2937,36 @@ function initEarnOsEngines() {
           headers: hdrs(),
           body: JSON.stringify({ stale_seconds: 300 }),
         });
-        const jobs = (res && res.data && res.data.recovered_product_jobs) || 0;
-        const exps = (res && res.data && res.data.expired_approvals) || 0;
+        const jobs = (res && (res.recovered_product_jobs ?? (res.data && res.data.recovered_product_jobs))) || 0;
+        const exps = (res && (res.expired_approvals ?? (res.data && res.data.expired_approvals))) || 0;
         showToast("Recovered " + jobs + " job(s), expired " + exps + " approval(s).", "success");
         await refreshEarnOsEngines();
       } catch (err) { showToast(err.message, "error"); }
     });
+  }
+
+  const schedWire = [
+    ["orchSchedPauseBtn", "pause", { reason: "paused_from_dashboard" }, "Scheduler paused."],
+    ["orchSchedResumeBtn", "resume", {}, "Scheduler resumed."],
+    ["orchSchedStartBtn", "start", { interval_seconds: 300 }, "Background scheduler started."],
+    ["orchSchedStopBtn", "stop", {}, "Background scheduler stopped."],
+  ];
+  for (const [btnId, actionName, bodyObj, msg] of schedWire) {
+    const el = $(btnId);
+    if (el) {
+      el.addEventListener("click", async () => {
+        if (!apiState.account) { showToast("Sign in first.", "error"); return; }
+        try {
+          await apiJson("/api/v1/workspace/agents/scheduler/" + actionName, {
+            method: "POST",
+            headers: hdrs(),
+            body: JSON.stringify(bodyObj),
+          });
+          showToast(msg, "success");
+          await Promise.all([refreshEarnOsEngines(), refreshAuditAndDiagnostics()]);
+        } catch (err) { showToast(err.message, "error"); }
+      });
+    }
   }
 
   const orchList = $("orchRunsList");

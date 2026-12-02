@@ -408,7 +408,14 @@
         <div class="live-record-actions"><button class="button danger" type="button" id="aiEmergencyStop">Activate emergency stop</button><button class="button ghost" type="button" id="aiEmergencyClear">Clear emergency stop</button></div>
       </div>
       <div class="panel ai-panel" id="agentOrchestratorPanel">
-        <div class="panel-head"><h3>Multi-Agent Orchestrator (Read / Draft / Consequential TTL)</h3><span class="pill" id="orchEmergencyPill">Status unknown</span></div>
+        <div class="panel-head"><h3>Multi-Agent Orchestrator &amp; Scheduler</h3><div class="panel-actions"><span class="pill" id="orchEmergencyPill">Status unknown</span><span class="pill" id="orchSchedulerPill">Scheduler unknown</span></div></div>
+        <div id="orchSchedulerSummary" class="muted space-bottom-sm">Sign in to inspect scheduler state, pause/resume cycles, and agent run failure classification.</div>
+        <div class="live-record-actions space-bottom-sm">
+          <button class="button ghost" type="button" id="orchSchedPauseBtn">Pause scheduler</button>
+          <button class="button ghost" type="button" id="orchSchedResumeBtn">Resume scheduler</button>
+          <button class="button ghost" type="button" id="orchSchedStartBtn">Start background loop</button>
+          <button class="button ghost" type="button" id="orchSchedStopBtn">Stop background loop</button>
+        </div>
         <form id="agentDispatchForm" class="live-form-grid">
           <label class="live-field">Specialized agent<select id="orchAgentSelect" name="agent_name">
             <option value="opportunity_scout">opportunity_scout (read)</option>
@@ -534,6 +541,33 @@
         <div class="rows" id="ledger11Rows"><div class="empty">No snapshot loaded — 11-concept separation appears after data.</div></div>
       </div>
       <div class="panel live-crud-panel" data-live-resource="payments"></div>
+      <div class="panel" id="settlementCsvPanel">
+        <div class="panel-head">
+          <h2>Bank Statement CSV Reconciliation</h2>
+          <span class="pill">Matches CSV evidence only · explicit human confirm required for verified</span>
+        </div>
+        <form id="settlementCsvForm" class="ai-form">
+          <div class="live-form-grid">
+            <label class="live-field">Load local CSV file (optional)<input id="settlementCsvFile" type="file" accept=".csv,text/csv"></label>
+            <label class="live-field">Tolerance (paise, 0–1000000)<input id="settlementTolPaise" name="tolerance_paise" type="number" min="0" max="1000000" value="0"></label>
+            <label class="live-field">Tolerance (bps, 0–1000)<input id="settlementTolBps" name="tolerance_bps" type="number" min="0" max="1000" value="0"></label>
+            <label class="live-field"><input id="settlementAllowFx" name="allow_fx_adjustment" type="checkbox"> Allow FX-adjusted matching for non-INR rows</label>
+          </div>
+          <label class="live-field">Statement CSV (<code>provider_ref,amount_paise</code> + optional <code>source_currency,source_amount_minor,note</code>)<textarea id="settlementCsvText" name="csv_text" rows="4" required placeholder="provider_ref,amount_paise&#10;PAY-001,100000"></textarea></label>
+          <div class="form-actions"><button class="button primary" type="submit">Reconcile CSV statement</button></div>
+        </form>
+        <pre class="ai-output space-top-sm" id="settlementReconcileOutput" aria-live="polite">Upload or paste a bank statement CSV to match settled payments.</pre>
+      </div>
+      <div class="panel" id="reconciliationSummaryPanel">
+        <div class="panel-head">
+          <h2>Financial Reconciliation &amp; Discrepancy Report</h2>
+          <button class="button ghost" type="button" id="refreshReconciliationBtn">Refresh report</button>
+        </div>
+        <div id="reconciliationSummaryRows" class="rows"><div class="empty">Sign in to inspect payments, partial/full refunds, chargebacks, FX differences, and settlement variance.</div></div>
+      </div>
+      <div class="panel live-crud-panel" data-live-resource="refunds"></div>
+      <div class="panel live-crud-panel" data-live-resource="chargebacks"></div>
+      <div class="panel live-crud-panel" data-live-resource="fx-differences"></div>
     </section>
 
     <!-- Expenses -->
@@ -551,6 +585,7 @@
         <div class="rows space-top-sm" id="expChart"><div class="empty">No snapshot loaded — expense chart appears after data.</div></div>
       </div>
       <div class="panel live-crud-panel" data-live-resource="expenses"></div>
+      <div class="panel live-crud-panel" data-live-resource="fees"></div>
       <div class="panel live-crud-panel" data-live-resource="ledger"></div>
     </section>
 
