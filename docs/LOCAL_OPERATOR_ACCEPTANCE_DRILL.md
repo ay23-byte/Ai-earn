@@ -2,7 +2,7 @@
 
 **Purpose:** provide repeatable, human-run acceptance evidence for the supported Windows-local workflow. This is a test procedure, not a production approval. It must use a fresh disposable checkout and synthetic account only.
 
-**Baseline:** `main` commit `fff4a6a13a07eddd52190ce9959748ce429c39ef` (PR #87 merge; includes PRs #80–#87 and the unified premium workspace, integrated AI workspace, dashboard regression fix, Windows gate import fix, and release-documentation refresh), schema v30. Record the exact candidate commit used for the drill. The user ran `python tools/windows_phase3_gate.py` on this exact commit with Python 3.11.9: focused suite 809 passed / 4 allowed skips; full discovery 1,076 passed / 49 skipped; no failures/errors. The gate concluded `WINDOWS PHASE 3 TESTS PASSED for this checkout; not Phase 3 completion or production approval.` This automated result does not complete the human-run dashboard workflow, accessibility review, or backup/restore drill. The optional local Ollama provider is not required for core acceptance; if exercised, use a local model and synthetic prompt data only.
+**Baseline:** `main` post-PR #101 (`fa84f90a7b3b31cfa40462d2dddb4b8915bcaf5f`) + Phase 4 PRs 1–8, schema v33 (`LATEST_SCHEMA_VERSION = 33`). Record the exact candidate commit used for the drill. Run `python tools/windows_phase3_gate.py` on the exact candidate commit to capture current Windows test totals, allowed skips, and pass/fail status. Automated CI results do not complete the human-run dashboard workflow, browser/NVDA accessibility review, or backup/restore drill. The optional local Ollama provider is not required for core acceptance; if exercised, use a local model and synthetic prompt data only.
 
 ## Safety rules
 
@@ -57,7 +57,7 @@ Register a synthetic local account and store the one-time recovery code securely
 .\.venv\Scripts\python.exe -m ai_earn doctor --json
 ```
 
-Expected: health is `ok:true`; doctor reports the auth and state stores healthy; the schema is current; the fresh v30 backup chain reports 29 expected backups. Record actual output status and counts, not secrets.
+Expected: health is `ok:true`; doctor reports the auth and state stores healthy; the schema is current; the fresh v33 backup chain reports 32 expected backups. Record actual output status and counts, not secrets.
 
 ## 3. Run automated Windows checks
 

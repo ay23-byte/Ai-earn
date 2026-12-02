@@ -6,6 +6,17 @@ on:
   pull_request:
     branches: ["main"]
   workflow_dispatch:
+    inputs:
+      run_live_marketplace_smoke:
+        description: "Run controlled live marketplace harness (read-only unless allow_live_write is enabled)"
+        required: false
+        default: false
+        type: boolean
+      allow_live_write:
+        description: "Allow draft-only write verification in configured test marketplace accounts"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -77,6 +88,7 @@ jobs:
         if: runner.os == 'Linux' && matrix.python-version == '3.13'
         shell: bash
         run: |
+          node --check dashboard/app.js
           mkdir -p "$RUNNER_TEMP/axe-audit"
           npm install --prefix "$RUNNER_TEMP/axe-audit" --no-audit --no-fund axe-core jsdom
           AXE_HOME="$RUNNER_TEMP/axe-audit" node --experimental-vm-modules tools/accessibility_audit.mjs dashboard/index.html dashboard/app.html dashboard/connected.html
@@ -151,3 +163,32 @@ jobs:
         run: |
           python -m ai_earn health --json || true
           python -m ai_earn doctor --json || true
+
+  live_marketplace_smoke:
+    name: Controlled live marketplace smoke (workflow_dispatch)
+    if: github.event_name == 'workflow_dispatch' && inputs.run_live_marketplace_smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Run marketplace live test-store harness
+        env:
+          AI_EARN_SHOPIFY_SHOP: ${{ secrets.AI_EARN_SHOPIFY_SHOP }}
+          AI_EARN_SHOPIFY_TOKEN: ${{ secrets.AI_EARN_SHOPIFY_TOKEN }}
+          AI_EARN_ETSY_SHOP_ID: ${{ secrets.AI_EARN_ETSY_SHOP_ID }}
+          AI_EARN_ETSY_API_KEY: ${{ secrets.AI_EARN_ETSY_API_KEY }}
+          AI_EARN_ETSY_OAUTH_TOKEN: ${{ secrets.AI_EARN_ETSY_OAUTH_TOKEN }}
+          AI_EARN_GUMROAD_TOKEN: ${{ secrets.AI_EARN_GUMROAD_TOKEN }}
+          AI_EARN_LEMONSQUEEZY_API_KEY: ${{ secrets.AI_EARN_LEMONSQUEEZY_API_KEY }}
+        run: |
+          if [ "${{ inputs.allow_live_write }}" = "true" ]; then
+            python -m tools.marketplace_live_harness --allow-live-write
+          else
+            python -m tools.marketplace_live_harness
+          fi

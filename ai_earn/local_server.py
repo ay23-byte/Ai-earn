@@ -57,6 +57,9 @@ class EarnOSHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = False
 
     def __init__(self, address, handler, auth, state, metrics, dashboard_root):
+        host = address[0] if isinstance(address, tuple) and address else ""
+        if host not in {"127.0.0.1", "localhost", "::1"}:
+            raise ValueError("Earn OS may only bind to loopback.")
         self.auth_service = auth
         self.state_storage = state
         self.dashboard_metrics = metrics
