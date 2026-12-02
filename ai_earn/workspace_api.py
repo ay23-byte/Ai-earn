@@ -671,6 +671,19 @@ class WorkspaceAPI:
                             price_paise=values.get("price_paise"),
                         )
                         return 201, self._ok({"listing": listing, "id": listing["id"]})
+                if len(parts) == 6 and parts[4] == "listings" and method == "PATCH":
+                    lid = parts[5]
+                    values = self._only(payload, {"title", "description", "tags", "price_paise"})
+                    return 200, self._ok({
+                        "listing": mp.update_listing_draft(
+                            token,
+                            lid,
+                            title=values.get("title"),
+                            description=values.get("description"),
+                            tags=values.get("tags"),
+                            price_paise=values.get("price_paise"),
+                        )
+                    })
                 if len(parts) == 7 and parts[4] == "listings" and method == "POST":
                     lid, act = parts[5], parts[6]
                     if act == "publish":
@@ -696,6 +709,8 @@ class WorkspaceAPI:
                         })
                     if act == "verify":
                         return 200, self._ok({"listing": mp.verify_listing_status(token, lid)})
+                    if act == "archive":
+                        return 200, self._ok({"listing": mp.archive_listing(token, lid)})
                 return 404, self._error("not_found", "Marketplace route not found.")
 
             if resource == "reconciliation" and len(parts) == 4 and method == "GET":

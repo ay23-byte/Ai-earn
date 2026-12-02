@@ -186,12 +186,22 @@ class ShopifyAdminPublisher:
         ext_url = f"https://{self._shop}.myshopify.com/admin/products/{urllib.parse.quote(resolved_id)}"
         if handle and remote_status == "active":
             ext_url = f"https://{self._shop}.myshopify.com/products/{urllib.parse.quote(handle)}"
-        return {
+        out: dict[str, Any] = {
             "external_id": resolved_id,
             "external_url": ext_url,
             "remote_status": remote_status,
             "readback_verified": True,
         }
+        if isinstance(prod.get("title"), str):
+            out["remote_title"] = prod["title"]
+        if isinstance(prod.get("body_html"), str):
+            out["remote_description"] = prod["body_html"]
+        variants = prod.get("variants")
+        if isinstance(variants, list) and variants and isinstance(variants[0], dict) and variants[0].get("price") is not None:
+            out["remote_price_paise"] = _to_paise_from_major(variants[0].get("price"))
+        if isinstance(prod.get("tags"), str):
+            out["remote_tags"] = [t.strip() for t in prod["tags"].split(",") if t.strip()]
+        return out
 
     def __call__(self, listing: dict[str, Any]) -> dict[str, Any]:
         existing_ext_id = str(listing.get("external_listing_id") or "").strip()
@@ -315,12 +325,26 @@ class EtsyOpenAPIPublisher:
         ext_url = str(data.get("url") or f"https://www.etsy.com/listing/{urllib.parse.quote(lid)}").strip()
         if not ext_url.startswith("https://"):
             ext_url = f"https://www.etsy.com/listing/{urllib.parse.quote(lid)}"
-        return {
+        out: dict[str, Any] = {
             "external_id": lid,
             "external_url": ext_url,
             "remote_status": remote_state,
             "readback_verified": True,
         }
+        if isinstance(data.get("title"), str):
+            out["remote_title"] = data["title"]
+        if isinstance(data.get("description"), str):
+            out["remote_description"] = data["description"]
+        price_obj = data.get("price")
+        if isinstance(price_obj, dict) and price_obj.get("amount") is not None:
+            amt = int(price_obj.get("amount") or 0)
+            div = max(1, int(price_obj.get("divisor") or 100))
+            out["remote_price_paise"] = max(0, int(round((amt / div) * 100)))
+        elif isinstance(price_obj, (int, float, str)) and str(price_obj).strip():
+            out["remote_price_paise"] = _to_paise_from_major(price_obj)
+        if isinstance(data.get("tags"), list):
+            out["remote_tags"] = [str(t).strip() for t in data["tags"] if str(t).strip()]
+        return out
 
     def _upload_digital_file(self, listing_id: str, filename: str, file_bytes: bytes) -> bool:
         boundary = f"----EarnOSEtsy{secrets.token_hex(12)}"
@@ -887,6 +911,84 @@ class MarketplaceEngine:
             })
         return out
 
+    @staticmethod
+    def _dump_evidence(ev: dict[str, Any]) -> str:
+        raw = json.dumps(ev, ensure_ascii=True)
+        if len(raw) <= 4000:
+            return raw
+        trimmed = dict(ev)
+        if isinstance(trimmed.get("last_error"), str):
+            trimmed["last_error"] = trimmed["last_error"][:300]
+        if isinstance(trimmed.get("readback_comparison"), dict):
+            rc = dict(trimmed["readback_comparison"])
+            if isinstance(rc.get("mismatches"), list):
+                rc["mismatches"] = rc["mismatches"][:5]
+            trimmed["readback_comparison"] = rc
+        raw = json.dumps(trimmed, ensure_ascii=True)
+        if len(raw) <= 4000:
+            return raw
+        trimmed.pop("upload_checklist", None)
+        trimmed.pop("channel_capabilities", None)
+        raw = json.dumps(trimmed, ensure_ascii=True)
+        return raw if len(raw) <= 4000 else json.dumps({"truncated": True, "readback_matched": bool(ev.get("readback_matched", True))})
+
+    @staticmethod
+    def _compare_listing_readback(
+        listing: dict[str, Any],
+        remote: dict[str, Any],
+        *,
+        expected_active: bool | None = None,
+    ) -> dict[str, Any]:
+        """Compare returned remote listing fields against local listing expectations."""
+        provider = str(listing.get("provider") or "")
+        title_limit = 140 if provider == "etsy" else 200
+        checked: list[str] = []
+        mismatches: list[dict[str, Any]] = []
+
+        remote_status = str(remote.get("remote_status") or "").strip().lower()
+        if remote_status:
+            checked.append("status")
+            if expected_active is True and remote_status not in {"active", "published", "live"}:
+                mismatches.append({"field": "status", "expected": "active", "actual": remote_status})
+            elif expected_active is False and remote_status in {"active", "published", "live"}:
+                mismatches.append({"field": "status", "expected": "draft", "actual": remote_status})
+
+        if "remote_title" in remote and remote["remote_title"] is not None:
+            checked.append("title")
+            exp_title = str(listing.get("title") or "").strip()[:title_limit]
+            act_title = str(remote["remote_title"]).strip()[:title_limit]
+            if act_title != exp_title:
+                mismatches.append({"field": "title", "expected": exp_title[:80], "actual": act_title[:80]})
+
+        if "remote_price_paise" in remote and remote["remote_price_paise"] is not None:
+            checked.append("price_paise")
+            exp_price = int(listing.get("price_paise") or 0)
+            act_price = int(remote["remote_price_paise"])
+            if act_price != exp_price:
+                mismatches.append({"field": "price_paise", "expected": exp_price, "actual": act_price})
+
+        if "remote_description" in remote and remote["remote_description"] is not None:
+            checked.append("description")
+            exp_desc = str(listing.get("description") or "").strip()[:5000]
+            act_desc = str(remote["remote_description"]).strip()[:5000]
+            if act_desc != exp_desc:
+                mismatches.append({"field": "description", "expected_len": len(exp_desc), "actual_len": len(act_desc)})
+
+        if "remote_tags" in remote and remote["remote_tags"] is not None:
+            checked.append("tags")
+            tag_limit = 13 if provider == "etsy" else 12
+            tag_chars = 20 if provider == "etsy" else 32
+            exp_tags = {str(t).strip()[:tag_chars].lower() for t in (listing.get("tags") or [])[:tag_limit] if str(t).strip()}
+            act_tags = {str(t).strip()[:tag_chars].lower() for t in (remote["remote_tags"] or []) if str(t).strip()}
+            if act_tags != exp_tags:
+                mismatches.append({"field": "tags", "expected": sorted(exp_tags)[:10], "actual": sorted(act_tags)[:10]})
+
+        return {
+            "matched": len(mismatches) == 0,
+            "checked_fields": checked,
+            "mismatches": mismatches,
+        }
+
     def create_listing_draft(
         self,
         token: str,
@@ -903,6 +1005,8 @@ class MarketplaceEngine:
             raise MarketplaceEngineError(f"Unsupported marketplace provider: {provider}")
         product = self._products.get(token, product_id)
         listing_title = (title or product["title"]).strip()[:200]
+        if not listing_title:
+            raise MarketplaceEngineError("Listing title cannot be empty.")
         listing_desc = (description or product["description"]).strip()[:5000]
         clean_tags = [str(t).strip()[:32] for t in (tags or ["digital-product", "template", "productivity"])[:12] if str(t).strip()]
         price = product["price_paise"] if price_paise is None else int(price_paise)
@@ -923,6 +1027,16 @@ class MarketplaceEngine:
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             if conn.execute("PRAGMA user_version").fetchone()[0] < 31:
                 raise StateStorageError("State schema version 31 is required.")
+            existing = conn.execute(
+                "SELECT id, status FROM marketplace_listings "
+                "WHERE owner_id=? AND product_id=? AND provider=? AND status != 'archived' "
+                "ORDER BY created_at DESC LIMIT 1",
+                (owner, product_id, norm_provider),
+            ).fetchone()
+            if existing is not None:
+                raise MarketplaceEngineError(
+                    f"Active listing '{existing['id']}' (status={existing['status']}) already exists for product on {norm_provider}; update or archive it first."
+                )
             conn.execute(
                 "INSERT INTO marketplace_listings(id, owner_id, product_id, provider, title, description, tags_json, price_paise, status, external_listing_id, external_url, manual_export_path, verification, evidence_json, approval_id, created_at, updated_at) "
                 "VALUES(?,?,?,?,?,?,?,?,'draft','','','','unverified',?,'',?,?)",
@@ -935,11 +1049,69 @@ class MarketplaceEngine:
                     listing_desc,
                     json.dumps(clean_tags, ensure_ascii=True),
                     price,
-                    json.dumps(evidence, ensure_ascii=True),
+                    self._dump_evidence(evidence),
                     now,
                     now,
                 ),
             )
+            self._audit(conn, now, owner, "marketplace_listing_created", "marketplace_listing", listing_id)
+        return self.get_listing(token, listing_id)
+
+    def update_listing_draft(
+        self,
+        token: str,
+        listing_id: str,
+        *,
+        title: str | None = None,
+        description: str | None = None,
+        tags: list[str] | None = None,
+        price_paise: int | None = None,
+    ) -> dict[str, Any]:
+        """Update editable fields of a non-published, non-archived listing."""
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            row = conn.execute(
+                "SELECT * FROM marketplace_listings WHERE id=? AND owner_id=?",
+                (listing_id, owner),
+            ).fetchone()
+            if row is None:
+                raise AccessDenied("Access denied.")
+            if row["status"] in {"published", "archived"}:
+                raise MarketplaceEngineError(f"Cannot edit listing in status '{row['status']}'.")
+            new_title = row["title"] if title is None else str(title).strip()[:200]
+            if not new_title:
+                raise MarketplaceEngineError("Listing title cannot be empty.")
+            new_desc = row["description"] if description is None else str(description).strip()[:5000]
+            new_tags = (
+                json.loads(row["tags_json"])
+                if tags is None
+                else [str(t).strip()[:32] for t in tags[:12] if str(t).strip()]
+            )
+            new_price = int(row["price_paise"]) if price_paise is None else int(price_paise)
+            if new_price < 0 or new_price > 1_000_000_000_000:
+                raise MarketplaceEngineError("Invalid price_paise.")
+            conn.execute(
+                "UPDATE marketplace_listings SET title=?, description=?, tags_json=?, price_paise=?, updated_at=? WHERE id=? AND owner_id=?",
+                (new_title, new_desc, json.dumps(new_tags, ensure_ascii=True), new_price, now, listing_id, owner),
+            )
+            self._audit(conn, now, owner, "marketplace_listing_updated", "marketplace_listing", listing_id)
+        return self.get_listing(token, listing_id)
+
+    def archive_listing(self, token: str, listing_id: str) -> dict[str, Any]:
+        """Archive a listing so a replacement listing can be created for the same product/provider."""
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            row = conn.execute(
+                "SELECT id, status FROM marketplace_listings WHERE id=? AND owner_id=?",
+                (listing_id, owner),
+            ).fetchone()
+            if row is None:
+                raise AccessDenied("Access denied.")
+            if row["status"] == "archived":
+                raise MarketplaceEngineError("Listing is already archived.")
+            conn.execute(
+                "UPDATE marketplace_listings SET status='archived', updated_at=? WHERE id=? AND owner_id=?",
+                (now, listing_id, owner),
+            )
+            self._audit(conn, now, owner, "marketplace_listing_archived", "marketplace_listing", listing_id)
         return self.get_listing(token, listing_id)
 
     def get_listing(self, token: str, listing_id: str) -> dict[str, Any]:
@@ -1045,20 +1217,38 @@ class MarketplaceEngine:
                     rb = publisher.fetch_listing(ext_id)
                     res = {**res, **rb}
                     readback_verified = bool(rb.get("readback_verified"))
+                comparison = self._compare_listing_readback(listing, res, expected_active=bool(publish_active))
+                ev = dict(listing["evidence"])
+                ev["readback_comparison"] = comparison
+                ev["readback_matched"] = comparison["matched"]
+                if not comparison["matched"]:
+                    ev["last_error"] = f"Provider read-back field mismatch: {comparison['mismatches']}"
+                    with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+                        conn.execute(
+                            "UPDATE marketplace_listings SET status='publish_failed', verification='unverified', evidence_json=?, updated_at=? WHERE id=? AND owner_id=?",
+                            (self._dump_evidence(ev), now, listing_id, owner),
+                        )
+                        self._audit(conn, now, owner, "marketplace_listing_mismatch", "marketplace_listing", listing_id)
+                    raise MarketplaceEngineError(f"Provider read-back verification failed: {comparison['mismatches']}")
                 remote_status = str(res.get("remote_status") or "draft").strip().lower()
                 is_live = readback_verified and remote_status in {"active", "published", "live"}
                 local_status = "published" if is_live else "approved"
                 verification = "externally_confirmed" if is_live else "unverified"
-                ev = dict(listing["evidence"])
                 ev["remote_status"] = remote_status
                 ev["readback_verified"] = readback_verified
                 ev["verified_at"] = int(time.time())
                 if "file_uploaded" in res:
                     ev["file_uploaded"] = bool(res["file_uploaded"])
                 with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+                    dup_ext = conn.execute(
+                        "SELECT id FROM marketplace_listings WHERE owner_id=? AND provider=? AND external_listing_id=? AND id != ? AND status != 'archived' LIMIT 1",
+                        (owner, provider, ext_id[:200], listing_id),
+                    ).fetchone()
+                    if dup_ext is not None:
+                        raise MarketplaceEngineError(f"External listing '{ext_id}' is already linked to listing '{dup_ext['id']}'.")
                     conn.execute(
                         "UPDATE marketplace_listings SET status=?, verification=?, external_listing_id=?, external_url=?, evidence_json=?, updated_at=? WHERE id=? AND owner_id=?",
-                        (local_status, verification, ext_id[:200], ext_url[:2048], json.dumps(ev, ensure_ascii=True)[:4000], now, listing_id, owner),
+                        (local_status, verification, ext_id[:200], ext_url[:2048], self._dump_evidence(ev), now, listing_id, owner),
                     )
                     self._audit(
                         conn,
@@ -1070,12 +1260,14 @@ class MarketplaceEngine:
                     )
                 return self.get_listing(token, listing_id)
             except Exception as exc:
+                if isinstance(exc, MarketplaceEngineError) and "read-back verification failed" in str(exc):
+                    raise
                 ev = dict(listing["evidence"])
                 ev["last_error"] = str(exc)[:500]
                 with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
                     conn.execute(
                         "UPDATE marketplace_listings SET status='publish_failed', evidence_json=?, updated_at=? WHERE id=? AND owner_id=?",
-                        (json.dumps(ev, ensure_ascii=True)[:4000], now, listing_id, owner),
+                        (self._dump_evidence(ev), now, listing_id, owner),
                     )
                     self._audit(conn, now, owner, "marketplace_listing_publish_failed", "marketplace_listing", listing_id)
                 raise MarketplaceEngineError(str(exc)) from exc
@@ -1118,11 +1310,18 @@ class MarketplaceEngine:
         if publisher is not None and hasattr(publisher, "fetch_listing"):
             rb = publisher.fetch_listing(ext_id)
             remote_status = str(rb.get("remote_status") or "draft").strip().lower()
-            is_live = bool(rb.get("readback_verified")) and remote_status in {"active", "published", "live"}
+            comparison = self._compare_listing_readback(listing, rb, expected_active=None)
+            is_live = (
+                bool(rb.get("readback_verified"))
+                and remote_status in {"active", "published", "live"}
+                and comparison["matched"]
+            )
             with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
                 ev = dict(listing["evidence"])
                 ev["remote_status"] = remote_status
                 ev["readback_verified"] = bool(rb.get("readback_verified"))
+                ev["readback_comparison"] = comparison
+                ev["readback_matched"] = comparison["matched"]
                 ev["verified_at"] = now
                 conn.execute(
                     "UPDATE marketplace_listings SET status=?, verification=?, external_url=?, evidence_json=?, updated_at=? WHERE id=? AND owner_id=?",
@@ -1130,13 +1329,20 @@ class MarketplaceEngine:
                         "published" if is_live else "approved",
                         "externally_confirmed" if is_live else "unverified",
                         str(rb.get("external_url") or listing["external_url"])[:2048],
-                        json.dumps(ev, ensure_ascii=True)[:4000],
+                        self._dump_evidence(ev),
                         now,
                         listing_id,
                         owner,
                     ),
                 )
-                self._audit(conn, now, owner, "marketplace_listing_verified", "marketplace_listing", listing_id)
+                self._audit(
+                    conn,
+                    now,
+                    owner,
+                    "marketplace_listing_verified" if comparison["matched"] else "marketplace_listing_mismatch",
+                    "marketplace_listing",
+                    listing_id,
+                )
             return self.get_listing(token, listing_id)
         if listing["external_url"].startswith("https://"):
             http_status = self._verify_public_listing_url(listing["external_url"])
@@ -1146,7 +1352,7 @@ class MarketplaceEngine:
                 ev["url_verified_at"] = now
                 conn.execute(
                     "UPDATE marketplace_listings SET evidence_json=?, updated_at=? WHERE id=? AND owner_id=?",
-                    (json.dumps(ev, ensure_ascii=True)[:4000], now, listing_id, owner),
+                    (self._dump_evidence(ev), now, listing_id, owner),
                 )
                 self._audit(conn, now, owner, "marketplace_listing_url_verified", "marketplace_listing", listing_id)
             return self.get_listing(token, listing_id)
@@ -1193,17 +1399,31 @@ class MarketplaceEngine:
         verified_status: int | None = None
         if verify_url:
             verified_status = self._verify_public_listing_url(url)
+        clean_ext_id = (external_id or "manual").strip()[:200]
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
-            row = conn.execute("SELECT evidence_json FROM marketplace_listings WHERE id=? AND owner_id=?", (listing_id, owner)).fetchone()
+            row = conn.execute("SELECT provider, evidence_json FROM marketplace_listings WHERE id=? AND owner_id=?", (listing_id, owner)).fetchone()
             if row is None:
                 raise AccessDenied("Access denied.")
+            if clean_ext_id != "manual":
+                dup_ext = conn.execute(
+                    "SELECT id FROM marketplace_listings WHERE owner_id=? AND provider=? AND external_listing_id=? AND id != ? AND status != 'archived' LIMIT 1",
+                    (owner, row["provider"], clean_ext_id, listing_id),
+                ).fetchone()
+                if dup_ext is not None:
+                    raise MarketplaceEngineError(f"External listing '{clean_ext_id}' is already linked to listing '{dup_ext['id']}'.")
+            dup_url = conn.execute(
+                "SELECT id FROM marketplace_listings WHERE owner_id=? AND provider=? AND external_url=? AND id != ? AND status != 'archived' LIMIT 1",
+                (owner, row["provider"], url, listing_id),
+            ).fetchone()
+            if dup_url is not None:
+                raise MarketplaceEngineError(f"External URL '{url}' is already linked to listing '{dup_url['id']}'.")
             ev = json.loads(row["evidence_json"]) if row["evidence_json"] else {}
             if verified_status is not None:
                 ev["url_http_status"] = verified_status
                 ev["url_verified_at"] = now
             conn.execute(
                 "UPDATE marketplace_listings SET status='published', verification='externally_confirmed', external_listing_id=?, external_url=?, evidence_json=?, updated_at=? WHERE id=? AND owner_id=?",
-                ((external_id or "manual")[:200], url, json.dumps(ev, ensure_ascii=True)[:4000], now, listing_id, owner),
+                (clean_ext_id, url, self._dump_evidence(ev), now, listing_id, owner),
             )
             self._audit(conn, now, owner, "marketplace_manual_published", "marketplace_listing", listing_id)
         return self.get_listing(token, listing_id)
