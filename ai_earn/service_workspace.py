@@ -32,16 +32,22 @@ _PROPOSAL_STATUSES = frozenset({"draft","sent","accepted","rejected","cancelled"
 _PROPOSAL_TRANSITIONS = {
     (None, "proposal_created"): "draft",
     ("draft", "proposal_updated"): "draft",
+    ("draft", "proposal_approved"): "draft",
+    ("draft", "proposal_changes_requested"): "draft",
     ("draft", "proposal_sent"): "sent",
     ("draft", "proposal_cancelled"): "cancelled",
+    ("sent", "proposal_submission_tracked"): "sent",
     ("sent", "proposal_accepted"): "accepted",
     ("sent", "proposal_rejected"): "rejected",
     ("sent", "proposal_cancelled"): "cancelled",
+    ("accepted", "proposal_submission_tracked"): "accepted",
+    ("rejected", "proposal_submission_tracked"): "rejected",
     ("accepted", "proposal_archived"): "archived",
     ("rejected", "proposal_archived"): "archived",
     ("cancelled", "proposal_archived"): "archived",
     ("draft", "proposal_archived"): "archived",
 }
+_SUBMISSION_STATUSES = frozenset({"not_submitted", "submitted", "acknowledged", "won", "lost", "withdrawn"})
 _REQUEST_STATUSES = frozenset({"pending","accepted","rejected","completed","cancelled"})
 _REQUEST_TRANSITIONS = {
     (None, "request_created"): "pending",
@@ -112,6 +118,63 @@ def _message(value: str) -> str:
     if any(ord(c) < 32 or ord(c)==127 for c in value if c not in "\n\t"):
         raise ServiceWorkspaceError("Invalid message.")
     return value
+
+
+def _approval_note(value: str) -> str:
+    if not isinstance(value, str):
+        raise ServiceWorkspaceError("Invalid approval note.")
+    cleaned = value.strip()
+    if len(cleaned) > 1000:
+        raise ServiceWorkspaceError("Approval note exceeds 1000 characters.")
+    if any(ord(c) < 32 or ord(c) == 127 for c in cleaned if c not in "\n\t"):
+        raise ServiceWorkspaceError("Invalid approval note.")
+    return cleaned
+
+
+def _submission_channel(value: str) -> str:
+    if not isinstance(value, str):
+        raise ServiceWorkspaceError("Invalid submission channel.")
+    cleaned = value.strip()
+    if len(cleaned) > 64 or any(ord(c) < 32 or ord(c) == 127 for c in cleaned):
+        raise ServiceWorkspaceError("Invalid submission channel.")
+    return cleaned
+
+
+def _submission_ref(value: str) -> str:
+    if not isinstance(value, str):
+        raise ServiceWorkspaceError("Invalid submission reference.")
+    cleaned = value.strip()
+    if len(cleaned) > 200 or any(ord(c) < 32 or ord(c) == 127 for c in cleaned):
+        raise ServiceWorkspaceError("Invalid submission reference.")
+    return cleaned
+
+
+def _submission_url(value: str) -> str:
+    if not isinstance(value, str):
+        raise ServiceWorkspaceError("Invalid submission URL.")
+    cleaned = value.strip()
+    if cleaned == "":
+        return ""
+    if len(cleaned) > 2048 or not (cleaned.startswith("http://") or cleaned.startswith("https://")):
+        raise ServiceWorkspaceError("Submission URL must start with http:// or https://.")
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in cleaned):
+        raise ServiceWorkspaceError("Invalid submission URL.")
+    return cleaned
+
+
+def _follow_up_at(value: int) -> int:
+    if type(value) is not int or not 0 <= value <= 4_102_444_800:
+        raise ServiceWorkspaceError("Invalid follow_up_at timestamp.")
+    return value
+
+
+def _submission_notes(value: str) -> str:
+    if not isinstance(value, str):
+        raise ServiceWorkspaceError("Invalid submission notes.")
+    cleaned = value.strip()
+    if len(cleaned) > 2000 or any(ord(c) < 32 or ord(c) == 127 for c in cleaned if c not in "\n\t"):
+        raise ServiceWorkspaceError("Invalid submission notes.")
+    return cleaned
 
 def _version(conn):
     ver = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -495,19 +558,88 @@ class Proposals:
             raise StateStorageError("Proposal history inconsistent.")
         return row
 
-    def create(self, token: str, service_id: str, title: str, description: str, price_paise: int, delivery_days: int, *, operation_key: str, customer_id: str | None=None, ai_generated: bool=False) -> str:
+    @staticmethod
+    def _attach_workflow(conn, owner: str, row_dict: dict) -> dict:
+        d = dict(row_dict)
+        d["verification"] = "unverified"
+        ver = conn.execute("PRAGMA user_version").fetchone()[0]
+        wf = None
+        if ver >= 32:
+            wf = conn.execute(
+                "SELECT * FROM proposal_workflows WHERE proposal_id=? AND owner_id=?",
+                (d["id"], owner),
+            ).fetchone()
+        if wf is not None:
+            d["opportunity_id"] = wf["opportunity_id"]
+            d["analysis_id"] = wf["analysis_id"]
+            d["requires_approval"] = bool(wf["requires_approval"])
+            d["approval_status"] = wf["approval_status"]
+            d["approved_at"] = wf["approved_at"]
+            d["approval_note"] = wf["approval_note"]
+            d["submission_status"] = wf["submission_status"]
+            d["submission_channel"] = wf["submission_channel"]
+            d["submission_ref"] = wf["submission_ref"]
+            d["submission_url"] = wf["submission_url"]
+            d["submitted_at"] = wf["submitted_at"]
+            d["follow_up_at"] = wf["follow_up_at"]
+            d["submission_notes"] = wf["submission_notes"]
+        else:
+            d["opportunity_id"] = None
+            d["analysis_id"] = None
+            d["requires_approval"] = bool(d.get("ai_generated"))
+            d["approval_status"] = "pending_review"
+            d["approved_at"] = 0
+            d["approval_note"] = ""
+            d["submission_status"] = "submitted" if d.get("status") in {"sent", "accepted", "rejected"} else "not_submitted"
+            d["submission_channel"] = ""
+            d["submission_ref"] = ""
+            d["submission_url"] = ""
+            d["submitted_at"] = d.get("updated_at", 0) if d.get("status") in {"sent", "accepted", "rejected"} else 0
+            d["follow_up_at"] = 0
+            d["submission_notes"] = ""
+        return d
+
+    def create(
+        self,
+        token: str,
+        service_id: str,
+        title: str,
+        description: str,
+        price_paise: int,
+        delivery_days: int,
+        *,
+        operation_key: str,
+        customer_id: str | None = None,
+        ai_generated: bool = False,
+        opportunity_id: str | None = None,
+        analysis_id: str | None = None,
+        requires_approval: bool | None = None,
+    ) -> str:
         sid = _input(_record_id, service_id)
         cid = _input(_record_id, customer_id) if customer_id else None
+        oid = _input(_record_id, opportunity_id) if opportunity_id else None
+        aid = _input(_record_id, analysis_id) if analysis_id else None
         title_v = _input(_title, title)
         desc_v = _input(_description, description)
         price = _input(_price, price_paise)
         dd = _input(_delivery_days, delivery_days)
         if type(ai_generated) is not bool:
             raise ServiceWorkspaceError("ai_generated must be bool.")
+        if requires_approval is not None and type(requires_approval) is not bool:
+            raise ServiceWorkspaceError("requires_approval must be bool.")
         key = _input(_key, operation_key)
-        digest = _request("proposal_create", [sid, cid or "", title_v, desc_v, price, dd, ai_generated])
+        if oid is None and aid is None and requires_approval is None:
+            digest = _request("proposal_create", [sid, cid or "", title_v, desc_v, price, dd, ai_generated])
+        else:
+            digest = _request(
+                "proposal_create",
+                [sid, cid or "", title_v, desc_v, price, dd, ai_generated, oid or "", aid or "", requires_approval],
+            )
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             _version(conn)
+            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            if (oid is not None or aid is not None or requires_approval is not None) and ver < 32:
+                raise StateStorageError("State schema version 32 is required for proposal workflow linkage.")
             existing = _retry(conn, owner, key, digest, _RESOURCE_PROPOSAL)
             if existing is not None:
                 return existing
@@ -515,9 +647,27 @@ class Proposals:
             if cid is not None:
                 if conn.execute("SELECT 1 FROM customers WHERE id=? AND owner_id=?", (cid, owner)).fetchone() is None:
                     raise ServiceWorkspaceError("Customer not found.")
+            if oid is not None:
+                if conn.execute("SELECT 1 FROM opportunities WHERE id=? AND owner_id=?", (oid, owner)).fetchone() is None:
+                    raise ServiceWorkspaceError("Opportunity not found.")
+            if aid is not None:
+                an_row = conn.execute("SELECT opportunity_id FROM opportunity_analyses WHERE id=? AND owner_id=?", (aid, owner)).fetchone()
+                if an_row is None:
+                    raise ServiceWorkspaceError("Opportunity analysis not found.")
+                if oid is not None and an_row["opportunity_id"] != oid:
+                    raise ServiceWorkspaceError("Analysis does not match opportunity.")
+                if oid is None:
+                    oid = an_row["opportunity_id"]
             ident = secrets.token_hex(16)
             conn.execute("INSERT INTO proposals(id, owner_id, service_id, customer_id, title, description, price_paise, delivery_days, status, ai_generated, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?, 'draft', ?, ?, ?)",
                          (ident, owner, sid, cid, title_v, desc_v, price, dd, 1 if ai_generated else 0, now, now))
+            if ver >= 32:
+                req_appr = 1 if (requires_approval if requires_approval is not None else (oid is not None)) else 0
+                conn.execute(
+                    "INSERT INTO proposal_workflows(proposal_id, owner_id, opportunity_id, analysis_id, requires_approval, approval_status, approved_at, approval_note, submission_status, submission_channel, submission_ref, submission_url, submitted_at, follow_up_at, submission_notes, created_at, updated_at) "
+                    "VALUES(?,?,?,?,?,'pending_review',0,'','not_submitted','','','',0,0,'',?,?)",
+                    (ident, owner, oid, aid, req_appr, now, now),
+                )
             _audit(conn, now, owner, "proposal_created", _RESOURCE_PROPOSAL, ident)
             _remember(conn, owner, key, digest, _RESOURCE_PROPOSAL, ident)
             return ident
@@ -530,6 +680,7 @@ class Proposals:
         # Fetch service details
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             _version(conn)
+            ver = conn.execute("PRAGMA user_version").fetchone()[0]
             _owned_service(conn, owner, sid)
             svc = conn.execute("SELECT title, deliverable, price_paise, revisions FROM services WHERE id=? AND owner_id=?", (sid, owner)).fetchone()
             # Try AI assistant if available
@@ -560,6 +711,12 @@ class Proposals:
             ident = secrets.token_hex(16)
             conn.execute("INSERT INTO proposals(id, owner_id, service_id, customer_id, title, description, price_paise, delivery_days, status, ai_generated, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?, 'draft', 1, ?, ?)",
                          (ident, owner, sid, cid, title, desc, price, dd, now, now))
+            if ver >= 32:
+                conn.execute(
+                    "INSERT INTO proposal_workflows(proposal_id, owner_id, opportunity_id, analysis_id, requires_approval, approval_status, approved_at, approval_note, submission_status, submission_channel, submission_ref, submission_url, submitted_at, follow_up_at, submission_notes, created_at, updated_at) "
+                    "VALUES(?,?,NULL,NULL,1,'pending_review',0,'','not_submitted','','','',0,0,'',?,?)",
+                    (ident, owner, now, now),
+                )
             _audit(conn, now, owner, "proposal_created", _RESOURCE_PROPOSAL, ident)
             _remember(conn, owner, key, digest, _RESOURCE_PROPOSAL, ident)
             return ident
@@ -569,11 +726,19 @@ class Proposals:
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
             _version(conn)
             row = self._owned(conn, owner, pid)
-            d=dict(row)
-            d["verification"]="unverified"
-            return d
+            return self._attach_workflow(conn, owner, dict(row))
 
-    def list(self, token: str, *, after_id: str | None=None, limit: int=20, status: str | None=None, service_id: str | None=None, customer_id: str | None=None) -> list[dict]:
+    def list(
+        self,
+        token: str,
+        *,
+        after_id: str | None = None,
+        limit: int = 20,
+        status: str | None = None,
+        service_id: str | None = None,
+        customer_id: str | None = None,
+        opportunity_id: str | None = None,
+    ) -> list[dict]:
         cursor = "" if after_id is None else _input(_record_id, after_id)
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ServiceWorkspaceError("Invalid limit.")
@@ -581,42 +746,45 @@ class Proposals:
             raise ServiceWorkspaceError("Invalid status.")
         sid = _input(_record_id, service_id) if service_id else None
         cid = _input(_record_id, customer_id) if customer_id else None
+        oid = _input(_record_id, opportunity_id) if opportunity_id else None
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
             _version(conn)
-            query="SELECT * FROM proposals WHERE owner_id=? AND id>? COLLATE BINARY"
-            params=[owner, cursor]
+            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            query = "SELECT * FROM proposals WHERE owner_id=? AND id>? COLLATE BINARY"
+            params: list[Any] = [owner, cursor]
             if status is not None:
-                query+=" AND status=?"
+                query += " AND status=?"
                 params.append(status)
             if sid is not None:
-                query+=" AND service_id=?"
+                query += " AND service_id=?"
                 params.append(sid)
             if cid is not None:
-                query+=" AND customer_id=?"
+                query += " AND customer_id=?"
                 params.append(cid)
-            query+=" ORDER BY id COLLATE BINARY LIMIT ?"
+            if oid is not None:
+                if ver < 32:
+                    return []
+                query += " AND id IN (SELECT proposal_id FROM proposal_workflows WHERE owner_id=? AND opportunity_id=?)"
+                params.extend([owner, oid])
+            query += " ORDER BY id COLLATE BINARY LIMIT ?"
             params.append(limit)
-            rows=conn.execute(query, tuple(params)).fetchall()
+            rows = conn.execute(query, tuple(params)).fetchall()
             # Validate each via _owned without nested transaction
-            out=[]
+            out = []
             for r in rows:
-                # Reuse _owned logic inline to avoid nested transaction
-                pid=r["id"]
-                # Verify history
+                pid = r["id"]
                 events = conn.execute("SELECT event FROM state_audit WHERE actor_id=? AND resource_type=? AND resource_id=? ORDER BY id", (owner, _RESOURCE_PROPOSAL, pid)).fetchall()
                 if not events:
                     raise StateStorageError("Proposal history inconsistent.")
-                replayed=None
+                replayed = None
                 for (ev,) in events:
-                    step=(replayed, ev)
+                    step = (replayed, ev)
                     if step not in _PROPOSAL_TRANSITIONS:
                         raise StateStorageError("Proposal history inconsistent.")
-                    replayed=_PROPOSAL_TRANSITIONS[step]
+                    replayed = _PROPOSAL_TRANSITIONS[step]
                 if replayed != r["status"]:
                     raise StateStorageError("Proposal history inconsistent.")
-                d=dict(r)
-                d["verification"]="unverified"
-                out.append(d)
+                out.append(self._attach_workflow(conn, owner, dict(r)))
             return out
 
     def _transition(self, token: str, proposal_id: str, target: str, event: str, operation_key: str) -> str:
@@ -672,8 +840,243 @@ class Proposals:
             _remember(conn, owner, key + "-request", _request("request_transition", [rid, "accepted"]), _RESOURCE_REQUEST, rid)
             return pid
 
-    def send(self, token: str, proposal_id: str, *, operation_key: str) -> str:
-        return self._transition(token, proposal_id, "sent", "proposal_sent", operation_key)
+    def approve(self, token: str, proposal_id: str, *, operation_key: str, note: str = "") -> str:
+        """Record explicit human approval for a draft proposal before sending."""
+        pid = _input(_record_id, proposal_id)
+        key = _input(_key, operation_key)
+        note_v = _input(_approval_note, note)
+        digest = _request("proposal_approve", [pid, note_v])
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            _version(conn)
+            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            if ver < 32:
+                raise StateStorageError("State schema version 32 is required for proposal approval.")
+            row = self._owned(conn, owner, pid)
+            existing = _retry(conn, owner, key, digest, _RESOURCE_PROPOSAL)
+            if existing is not None:
+                return pid
+            if row["status"] != "draft":
+                raise ServiceWorkspaceError("Only draft proposals can be approved.")
+            wf = conn.execute(
+                "SELECT proposal_id FROM proposal_workflows WHERE proposal_id=? AND owner_id=?",
+                (pid, owner),
+            ).fetchone()
+            if wf is None:
+                conn.execute(
+                    "INSERT INTO proposal_workflows(proposal_id, owner_id, opportunity_id, analysis_id, requires_approval, approval_status, approved_at, approval_note, submission_status, submission_channel, submission_ref, submission_url, submitted_at, follow_up_at, submission_notes, created_at, updated_at) "
+                    "VALUES(?,?,NULL,NULL,1,'approved',?,?,'not_submitted','','','',0,0,'',?,?)",
+                    (pid, owner, now, note_v, now, now),
+                )
+            else:
+                conn.execute(
+                    "UPDATE proposal_workflows SET approval_status='approved', approved_at=?, approval_note=?, updated_at=? WHERE proposal_id=? AND owner_id=?",
+                    (now, note_v, now, pid, owner),
+                )
+            _audit(conn, now, owner, "proposal_approved", _RESOURCE_PROPOSAL, pid)
+            _remember(conn, owner, key, digest, _RESOURCE_PROPOSAL, pid)
+            return pid
+
+    def request_changes(self, token: str, proposal_id: str, *, operation_key: str, note: str) -> str:
+        """Return a draft proposal for edits with reviewer feedback."""
+        pid = _input(_record_id, proposal_id)
+        key = _input(_key, operation_key)
+        note_v = _input(_approval_note, note)
+        if not note_v:
+            raise ServiceWorkspaceError("A change-request note is required.")
+        digest = _request("proposal_request_changes", [pid, note_v])
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            _version(conn)
+            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            if ver < 32:
+                raise StateStorageError("State schema version 32 is required for proposal review.")
+            row = self._owned(conn, owner, pid)
+            existing = _retry(conn, owner, key, digest, _RESOURCE_PROPOSAL)
+            if existing is not None:
+                return pid
+            if row["status"] != "draft":
+                raise ServiceWorkspaceError("Only draft proposals can have changes requested.")
+            wf = conn.execute(
+                "SELECT proposal_id FROM proposal_workflows WHERE proposal_id=? AND owner_id=?",
+                (pid, owner),
+            ).fetchone()
+            if wf is None:
+                conn.execute(
+                    "INSERT INTO proposal_workflows(proposal_id, owner_id, opportunity_id, analysis_id, requires_approval, approval_status, approved_at, approval_note, submission_status, submission_channel, submission_ref, submission_url, submitted_at, follow_up_at, submission_notes, created_at, updated_at) "
+                    "VALUES(?,?,NULL,NULL,1,'changes_requested',0,?,'not_submitted','','','',0,0,'',?,?)",
+                    (pid, owner, note_v, now, now),
+                )
+            else:
+                conn.execute(
+                    "UPDATE proposal_workflows SET approval_status='changes_requested', approved_at=0, approval_note=?, updated_at=? WHERE proposal_id=? AND owner_id=?",
+                    (note_v, now, pid, owner),
+                )
+            _audit(conn, now, owner, "proposal_changes_requested", _RESOURCE_PROPOSAL, pid)
+            _remember(conn, owner, key, digest, _RESOURCE_PROPOSAL, pid)
+            return pid
+
+    def send(
+        self,
+        token: str,
+        proposal_id: str,
+        *,
+        operation_key: str,
+        channel: str = "manual",
+        submission_ref: str = "",
+        submission_url: str = "",
+        follow_up_at: int = 0,
+        notes: str = "",
+    ) -> str:
+        pid = _input(_record_id, proposal_id)
+        key = _input(_key, operation_key)
+        channel_v = _input(_submission_channel, channel)
+        ref_v = _input(_submission_ref, submission_ref)
+        url_v = _input(_submission_url, submission_url)
+        fup_v = _input(_follow_up_at, follow_up_at)
+        notes_v = _input(_submission_notes, notes)
+        if channel_v == "manual" and ref_v == "" and url_v == "" and fup_v == 0 and notes_v == "":
+            digest = _request("proposal_transition", [pid, "sent"])
+        else:
+            digest = _request("proposal_transition", [pid, "sent", channel_v, ref_v, url_v, fup_v, notes_v])
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            _version(conn)
+            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            row = self._owned(conn, owner, pid)
+            existing = _retry(conn, owner, key, digest, _RESOURCE_PROPOSAL)
+            if existing is not None:
+                return pid
+            if row["status"] != "draft":
+                raise ServiceWorkspaceError("Transition not allowed.")
+            if ver >= 32:
+                wf = conn.execute(
+                    "SELECT requires_approval, approval_status FROM proposal_workflows WHERE proposal_id=? AND owner_id=?",
+                    (pid, owner),
+                ).fetchone()
+                if wf is not None and wf["requires_approval"] == 1 and wf["approval_status"] != "approved":
+                    raise ServiceWorkspaceError("Proposal requires explicit human approval before sending.")
+            conn.execute("UPDATE proposals SET status='sent', updated_at=? WHERE id=? AND owner_id=?", (now, pid, owner))
+            if ver >= 32:
+                wf_exists = conn.execute(
+                    "SELECT 1 FROM proposal_workflows WHERE proposal_id=? AND owner_id=?",
+                    (pid, owner),
+                ).fetchone()
+                if wf_exists is None:
+                    conn.execute(
+                        "INSERT INTO proposal_workflows(proposal_id, owner_id, opportunity_id, analysis_id, requires_approval, approval_status, approved_at, approval_note, submission_status, submission_channel, submission_ref, submission_url, submitted_at, follow_up_at, submission_notes, created_at, updated_at) "
+                        "VALUES(?,?,NULL,NULL,0,'approved',?,'','submitted',?,?,?,?,?,?,?,?)",
+                        (pid, owner, now, channel_v or "manual", ref_v, url_v, now, fup_v, notes_v, now, now),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE proposal_workflows SET submission_status='submitted', submission_channel=?, submission_ref=?, submission_url=?, submitted_at=?, follow_up_at=?, submission_notes=?, updated_at=? WHERE proposal_id=? AND owner_id=?",
+                        (channel_v or "manual", ref_v, url_v, now, fup_v, notes_v, now, pid, owner),
+                    )
+            _audit(conn, now, owner, "proposal_sent", _RESOURCE_PROPOSAL, pid)
+            _remember(conn, owner, key, digest, _RESOURCE_PROPOSAL, pid)
+            return pid
+
+    def track_submission(
+        self,
+        token: str,
+        proposal_id: str,
+        *,
+        operation_key: str,
+        submission_status: str | None = None,
+        submission_channel: str | None = None,
+        submission_ref: str | None = None,
+        submission_url: str | None = None,
+        follow_up_at: int | None = None,
+        submission_notes: str | None = None,
+    ) -> str:
+        """Record external submission reference, channel, follow-up, and status."""
+        pid = _input(_record_id, proposal_id)
+        key = _input(_key, operation_key)
+        if submission_status is not None and (not isinstance(submission_status, str) or submission_status not in _SUBMISSION_STATUSES or submission_status == "not_submitted"):
+            raise ServiceWorkspaceError("Invalid submission_status.")
+        ch_v = _input(_submission_channel, submission_channel) if submission_channel is not None else None
+        ref_v = _input(_submission_ref, submission_ref) if submission_ref is not None else None
+        url_v = _input(_submission_url, submission_url) if submission_url is not None else None
+        fup_v = _input(_follow_up_at, follow_up_at) if follow_up_at is not None else None
+        notes_v = _input(_submission_notes, submission_notes) if submission_notes is not None else None
+        if submission_status is None and ch_v is None and ref_v is None and url_v is None and fup_v is None and notes_v is None:
+            raise ServiceWorkspaceError("No submission tracking fields provided.")
+        digest = _request(
+            "proposal_track_submission",
+            [
+                pid,
+                submission_status or "",
+                ch_v if ch_v is not None else "",
+                ref_v if ref_v is not None else "",
+                url_v if url_v is not None else "",
+                fup_v if fup_v is not None else -1,
+                notes_v if notes_v is not None else "",
+            ],
+        )
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            _version(conn)
+            ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            if ver < 32:
+                raise StateStorageError("State schema version 32 is required for submission tracking.")
+            row = self._owned(conn, owner, pid)
+            existing = _retry(conn, owner, key, digest, _RESOURCE_PROPOSAL)
+            if existing is not None:
+                return pid
+            if row["status"] not in ("sent", "accepted", "rejected"):
+                raise ServiceWorkspaceError("Only sent, accepted, or rejected proposals can update submission tracking.")
+            wf = conn.execute(
+                "SELECT * FROM proposal_workflows WHERE proposal_id=? AND owner_id=?",
+                (pid, owner),
+            ).fetchone()
+            if wf is None:
+                conn.execute(
+                    "INSERT INTO proposal_workflows(proposal_id, owner_id, opportunity_id, analysis_id, requires_approval, approval_status, approved_at, approval_note, submission_status, submission_channel, submission_ref, submission_url, submitted_at, follow_up_at, submission_notes, created_at, updated_at) "
+                    "VALUES(?,?,NULL,NULL,0,'approved',?,'',?,?,?,?,?,?,?,?,?)",
+                    (
+                        pid,
+                        owner,
+                        now,
+                        submission_status or "submitted",
+                        ch_v if ch_v is not None else "manual",
+                        ref_v if ref_v is not None else "",
+                        url_v if url_v is not None else "",
+                        now,
+                        fup_v if fup_v is not None else 0,
+                        notes_v if notes_v is not None else "",
+                        now,
+                        now,
+                    ),
+                )
+            else:
+                updates: list[str] = []
+                params: list[Any] = []
+                if submission_status is not None:
+                    updates.append("submission_status=?")
+                    params.append(submission_status)
+                if ch_v is not None:
+                    updates.append("submission_channel=?")
+                    params.append(ch_v)
+                if ref_v is not None:
+                    updates.append("submission_ref=?")
+                    params.append(ref_v)
+                if url_v is not None:
+                    updates.append("submission_url=?")
+                    params.append(url_v)
+                if fup_v is not None:
+                    updates.append("follow_up_at=?")
+                    params.append(fup_v)
+                if notes_v is not None:
+                    updates.append("submission_notes=?")
+                    params.append(notes_v)
+                if wf["submitted_at"] == 0:
+                    updates.append("submitted_at=?")
+                    params.append(now)
+                params.extend([now, pid, owner])
+                conn.execute(
+                    f"UPDATE proposal_workflows SET {', '.join(updates)}, updated_at=? WHERE proposal_id=? AND owner_id=?",
+                    tuple(params),
+                )
+            _audit(conn, now, owner, "proposal_submission_tracked", _RESOURCE_PROPOSAL, pid)
+            _remember(conn, owner, key, digest, _RESOURCE_PROPOSAL, pid)
+            return pid
 
     def update(
         self,
@@ -686,7 +1089,7 @@ class Proposals:
         price_paise: int | None = None,
         delivery_days: int | None = None,
     ) -> str:
-        """Edit an editable draft proposal before sending. Idempotent on operation_key."""
+        """Edit an editable draft proposal before sending. Invalidates prior approval if any."""
         pid = _input(_record_id, proposal_id)
         key = _input(_key, operation_key)
         title_v = _input(_title, title) if title is not None else None
@@ -707,6 +1110,7 @@ class Proposals:
         )
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             _version(conn)
+            ver = conn.execute("PRAGMA user_version").fetchone()[0]
             row = self._owned(conn, owner, pid)
             existing = _retry(conn, owner, key, digest, _RESOURCE_PROPOSAL)
             if existing is not None:
@@ -732,6 +1136,12 @@ class Proposals:
                 f"UPDATE proposals SET {', '.join(updates)}, updated_at=? WHERE id=? AND owner_id=?",
                 tuple(params),
             )
+            if ver >= 32:
+                conn.execute(
+                    "UPDATE proposal_workflows SET approval_status='pending_review', approved_at=0, approval_note='', updated_at=? "
+                    "WHERE proposal_id=? AND owner_id=? AND approval_status != 'pending_review'",
+                    (now, pid, owner),
+                )
             _audit(conn, now, owner, "proposal_updated", _RESOURCE_PROPOSAL, pid)
             _remember(conn, owner, key, digest, _RESOURCE_PROPOSAL, pid)
             return pid

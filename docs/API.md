@@ -38,7 +38,13 @@ All workspace routes are served only by the local loopback server started with t
 - GET /api/v1/workspace/{resource}/{id}
 - POST /api/v1/workspace/{resource}
 - PATCH /api/v1/workspace/services/{id} (service content only)
-- PATCH /api/v1/workspace/proposals/{id} (draft proposals only)
+- PATCH /api/v1/workspace/proposals/{id} (draft proposals only; resets pending human approval when `requires_approval` is enabled)
+- GET /api/v1/workspace/proposals?opportunity_id=... (filters proposals linked to a specific opportunity)
+- POST /api/v1/workspace/proposals/{id}/actions/approve (human approval gate for AI/gated drafts; optional `note`)
+- POST /api/v1/workspace/proposals/{id}/actions/request_changes (records change request `note` and marks `changes_requested`)
+- POST /api/v1/workspace/proposals/{id}/actions/send (requires approval when `requires_approval` is enabled; accepts optional `channel`, `submission_ref`, `submission_url`, `follow_up_at`, `notes`)
+- POST /api/v1/workspace/proposals/{id}/actions/track_submission (updates `submission_status`, `submission_channel`, `submission_ref`, `submission_url`, `follow_up_at`, `submission_notes` on sent/outcome proposals)
+- POST /api/v1/workspace/opportunities/{id}/actions/select (validates source URL/deadline, evaluates radar score, and advances to `pursuing`)
 - POST /api/v1/workspace/{resource}/{id}/actions/{action}
 - GET /api/v1/workspace/ledger/summary
 
@@ -52,7 +58,8 @@ The current domain model does not expose generic deletion for these resources, s
 - `GET /api/v1/workspace/intel/sources`, `POST /api/v1/workspace/intel/sources`
 - `POST /api/v1/workspace/intel/sources/{id}/sync`, `/pause`, `/resume`, `/revoke`
 - `GET /api/v1/workspace/intel/sync-runs`, `POST /api/v1/workspace/intel/sync-runs/{id}/cancel`, `GET /api/v1/workspace/intel/radar`
-- `GET /api/v1/workspace/opp-agent/analyses` (supports `?opportunity_id=...`), `POST /api/v1/workspace/opp-agent/analyze`, `POST /api/v1/workspace/opp-agent/draft`
+- `POST /api/v1/workspace/intel/import-url`, `GET /api/v1/workspace/intel/duplicates`, `POST /api/v1/workspace/intel/duplicates/link`
+- `GET /api/v1/workspace/opp-agent/analyses` (supports `?opportunity_id=...`), `POST /api/v1/workspace/opp-agent/analyze`, `POST /api/v1/workspace/opp-agent/draft` (links `opportunity_id`/`analysis_id`, enforces `requires_approval`, blocks duplicate active drafts unless `allow_multiple: true`)
 - `GET /api/v1/workspace/product-research`, `POST /api/v1/workspace/product-research`, `POST /api/v1/workspace/product-research/{id}/verify`
 - `GET /api/v1/workspace/factory/jobs`, `POST /api/v1/workspace/factory/jobs`, `POST /api/v1/workspace/factory/jobs/{id}/run`, `POST /api/v1/workspace/factory/jobs/{id}/approve`, `GET /api/v1/workspace/factory/jobs/{id}/download`
 - `GET /api/v1/workspace/marketplace/channels`, `POST /api/v1/workspace/marketplace/channels/{provider}/validate`

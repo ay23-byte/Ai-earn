@@ -222,13 +222,14 @@
           <label class="live-field">Adapter<select id="srcAdapter" name="adapter_kind"><option value="github_public">GitHub Public Issues</option><option value="rss_feed">Public RSS / Atom Feed</option><option value="manual_url">Manual URL Import</option></select></label>
           <label class="live-field">Source name<input id="srcName" name="source_name" maxlength="120" placeholder="e.g. GitHub OSS Bounties" required></label>
           <label class="live-field">Source URL / Repo (owner/repo or https://)<input id="srcConfigTarget" name="target" maxlength="500" placeholder="e.g. python/cpython or https://example.com/feed.xml" required></label>
-          <div class="form-actions"><button class="button" type="submit">Register source</button><button class="button ghost" type="button" id="runDueSyncsBtn">Run due syncs</button><button class="button ghost" type="button" id="refreshRadarBtn">Refresh radar</button></div>
+          <div class="form-actions"><button class="button" type="submit">Register source</button><button class="button ghost" type="button" id="runDueSyncsBtn">Run due syncs</button><button class="button ghost" type="button" id="refreshRadarBtn">Refresh radar</button><button class="button ghost" type="button" id="checkDuplicatesBtn">Check duplicates</button></div>
         </form>
         <div id="intelSourcesList" class="live-record-list space-top-sm"><div class="empty">Sign in to register and sync opportunity sources.</div></div>
         <h3 class="space-top-sm">Recent Sync Runs</h3>
         <div id="intelSyncRunsList" class="live-record-list"><div class="empty">No sync runs recorded yet.</div></div>
         <h3 class="space-top-md">Ranked Opportunity Radar (Score separated from external verification)</h3>
         <div id="intelRadarList" class="live-record-list"><div class="empty">No ranked opportunities yet.</div></div>
+        <div id="oppDuplicatesOutput" class="live-record-list space-top-sm" aria-live="polite"></div>
         <div id="oppAgentOutput" class="ai-output space-top-sm" aria-live="polite">Select an opportunity above to run Fit &amp; Risk Analysis or prepare an editable Proposal Draft.</div>
       </div>
       <div class="panel live-crud-panel" data-live-resource="opportunities"></div>
