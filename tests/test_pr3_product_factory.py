@@ -1,0 +1,519 @@
+"""PR 3 tests: Product Factory generation, QA, manifest/archive integrity, retries, and Research freshness."""
+
+from __future__ import annotations
+
+import hashlib
+import http.client
+from http.cookies import SimpleCookie
+import io
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+import zipfile
+from pathlib import Path
+
+from ai_earn.auth import AccessDenied, AuthService
+from ai_earn.auth_storage import AuthStorage
+from ai_earn.dashboard_metrics import DashboardMetrics
+from ai_earn.local_server import DASHBOARD_ROOT, EarnOSHandler, EarnOSHTTPServer
+from ai_earn.product_factory import ProductFactory, ProductFactoryError
+from ai_earn.product_research import ProductResearchEngine, ProductResearchError
+from ai_earn.product_workspace import ProductIdeas
+from ai_earn.products import Products
+from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage, _check_integrity
+
+
+class _FakeResp:
+    def __init__(self, body: bytes, status: int = 200) -> None:
+        self._body = body
+        self._status = status
+
+    def getcode(self) -> int:
+        return self._status
+
+    def read(self, _limit: int = -1) -> bytes:
+        return self._body
+
+    def close(self) -> None:
+        return None
+
+
+class PR3ProductFactoryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        priv = Path(self._tmp.name) / "private"
+        if os.name == "nt":
+            from ai_earn.windows_security import create_private_directory
+            create_private_directory(priv)
+        else:
+            priv.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._old_artifacts = os.environ.get("AI_EARN_ARTIFACTS_DIR")
+        os.environ["AI_EARN_ARTIFACTS_DIR"] = str(priv / "artifacts")
+        self.addCleanup(self._restore_env)
+
+        auth_db = priv / "auth.sqlite3"
+        state_db = priv / "state.sqlite3"
+        self.auth = AuthService(AuthStorage(auth_db))
+        StateStorage(state_db, create=True, confirmed=True)
+        for ver in range(2, LATEST_SCHEMA_VERSION + 1):
+            getattr(StateStorage(state_db), f"migrate_to_v{ver}")(
+                priv / f"before-v{ver}.sqlite3",
+                confirmed=True,
+            )
+        self.state = StateStorage(state_db)
+        self.auth.register("owner1", "StrongPass!1234", "Owner One")
+        self.auth.register("owner2", "StrongPass!5678", "Owner Two")
+
+        metrics = DashboardMetrics(self.auth, self.state)
+        self.server = EarnOSHTTPServer(
+            ("127.0.0.1", 0),
+            EarnOSHandler,
+            self.auth,
+            self.state,
+            metrics,
+            DASHBOARD_ROOT,
+        )
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self._stop_server)
+        self.host = f"127.0.0.1:{self.server.server_port}"
+
+    def _restore_env(self) -> None:
+        if self._old_artifacts is None:
+            os.environ.pop("AI_EARN_ARTIFACTS_DIR", None)
+        else:
+            os.environ["AI_EARN_ARTIFACTS_DIR"] = self._old_artifacts
+
+    def _stop_server(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=3)
+
+    def _http_raw(
+        self,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        *,
+        session: str = "",
+        csrf: str = "",
+    ) -> tuple[int, bytes, list[tuple[str, str]]]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
+        try:
+            headers: dict[str, str] = {"Host": self.host}
+            cookies: list[str] = []
+            if session:
+                cookies.append(f"ai_earn_session={session}")
+            if csrf:
+                cookies.append(f"ai_earn_csrf={csrf}")
+                headers["X-CSRF-Token"] = csrf
+                headers["Origin"] = f"http://{self.host}"
+            if cookies:
+                headers["Cookie"] = "; ".join(cookies)
+            raw = None
+            if body is not None:
+                raw = json.dumps(body).encode("utf-8")
+                headers["Content-Type"] = "application/json"
+            conn.request(method, path, body=raw, headers=headers)
+            resp = conn.getresponse()
+            return resp.status, resp.read(), resp.getheaders()
+        finally:
+            conn.close()
+
+    def _http(
+        self,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        *,
+        session: str = "",
+        csrf: str = "",
+    ) -> tuple[int, dict]:
+        status, raw, hdrs = self._http_raw(method, path, body, session=session, csrf=csrf)
+        data = json.loads(raw.decode("utf-8"))
+        if path == "/api/v1/csrf":
+            jar = SimpleCookie()
+            for k, v in hdrs:
+                if k.lower() == "set-cookie":
+                    jar.load(v)
+            if "ai_earn_csrf" in jar:
+                data.setdefault("_cookies", {})["csrf"] = jar["ai_earn_csrf"].value
+        if path == "/api/v1/auth/login":
+            jar = SimpleCookie()
+            for k, v in hdrs:
+                if k.lower() == "set-cookie":
+                    jar.load(v)
+            if "ai_earn_session" in jar:
+                data.setdefault("_cookies", {})["session"] = jar["ai_earn_session"].value
+        return status, data
+
+    def _login(self, username: str, password: str) -> tuple[str, str]:
+        st, csrf_res = self._http("GET", "/api/v1/csrf")
+        self.assertEqual(st, 200)
+        csrf = csrf_res["_cookies"]["csrf"]
+        st, login_res = self._http(
+            "POST",
+            "/api/v1/auth/login",
+            {"username": username, "password": password},
+            csrf=csrf,
+        )
+        self.assertEqual(st, 200)
+        return login_res["_cookies"]["session"], csrf
+
+    def test_factory_all_formats_manifest_verify_and_http_lifecycle(self) -> None:
+        s1, c1 = self._login("owner1", "StrongPass!1234")
+        s2, c2 = self._login("owner2", "StrongPass!5678")
+
+        st, prod_res = self._http(
+            "POST",
+            "/api/v1/workspace/products",
+            {
+                "title": "Consultant Margin Playbook",
+                "description": "Operational workbook and toolkit for independent consultants.",
+                "version": "1.0.0",
+                "price_paise": 149900,
+            },
+            session=s1,
+            csrf=c1,
+        )
+        self.assertEqual(st, 201)
+        pid = prod_res["data"]["id"]
+
+        for ptype in ("pdf_ebook", "spreadsheet_xlsx", "notion_template", "python_tool", "website_asset"):
+            with self.subTest(product_type=ptype):
+                st, job_res = self._http(
+                    "POST",
+                    "/api/v1/workspace/factory/jobs",
+                    {
+                        "product_id": pid,
+                        "product_type": ptype,
+                        "spec": {"target_customer": "Solo Consultants"},
+                    },
+                    session=s1,
+                    csrf=c1,
+                )
+                self.assertEqual(st, 201)
+                jid = job_res["data"]["id"]
+
+                st, ran_res = self._http(
+                    "POST",
+                    f"/api/v1/workspace/factory/jobs/{jid}/run",
+                    {},
+                    session=s1,
+                    csrf=c1,
+                )
+                self.assertEqual(st, 200)
+                qa = ran_res["data"]["job"]["qa_report"]
+                self.assertTrue(qa["passed"])
+                self.assertEqual(len(qa["checks"]), 6)
+                self.assertTrue(all(chk["passed"] for chk in qa["checks"]))
+
+                st, ver_res = self._http(
+                    "POST",
+                    f"/api/v1/workspace/factory/jobs/{jid}/verify",
+                    {},
+                    session=s1,
+                    csrf=c1,
+                )
+                self.assertEqual(st, 200)
+                self.assertTrue(ver_res["data"]["verification"]["verified"])
+
+                # Cross-owner verify/approve/download rejected with 404
+                st, _ = self._http(
+                    "POST",
+                    f"/api/v1/workspace/factory/jobs/{jid}/verify",
+                    {},
+                    session=s2,
+                    csrf=c2,
+                )
+                self.assertEqual(st, 404)
+                st, _ = self._http(
+                    "POST",
+                    f"/api/v1/workspace/factory/jobs/{jid}/approve",
+                    {},
+                    session=s2,
+                    csrf=c2,
+                )
+                self.assertEqual(st, 404)
+                st, _, _ = self._http_raw(
+                    "GET",
+                    f"/api/v1/workspace/factory/jobs/{jid}/download",
+                    session=s2,
+                )
+                self.assertEqual(st, 404)
+
+                st, app_res = self._http(
+                    "POST",
+                    f"/api/v1/workspace/factory/jobs/{jid}/approve",
+                    {},
+                    session=s1,
+                    csrf=c1,
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(app_res["data"]["job"]["stage"], "ready_to_sell")
+
+                st, zip_bytes, _ = self._http_raw(
+                    "GET",
+                    f"/api/v1/workspace/factory/jobs/{jid}/download",
+                    session=s1,
+                )
+                self.assertEqual(st, 200)
+                with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+                    self.assertIsNone(zf.testzip())
+                    manifest = json.loads(zf.read("MANIFEST.json").decode("utf-8"))
+                    self.assertEqual(manifest["product_type"], ptype)
+                    for fname, expected_sha in manifest["files"].items():
+                        self.assertEqual(hashlib.sha256(zf.read(fname)).hexdigest(), expected_sha)
+
+    def test_factory_failure_modes_corrupt_manifest_mismatch_and_retry(self) -> None:
+        tok = self.auth.login("owner1", "StrongPass!1234")
+        tok2 = self.auth.login("owner2", "StrongPass!5678")
+        prods = Products(self.auth, self.state)
+        factory = ProductFactory(self.auth, self.state)
+        pid = prods.create(tok, "Ops Toolkit", "Clean practical toolkit.", "1.0.0", 99900, operation_key="pr3_ops_1")
+
+        # 1. Invalid / empty specs rejected cleanly
+        with self.assertRaises(ProductFactoryError):
+            factory.create_job(tok, product_id=pid, product_type="unknown_fmt", spec={})
+        with self.assertRaises(ProductFactoryError):
+            factory.create_job(tok, product_id=pid, product_type="pdf_ebook", spec={"chapters": []})
+        with self.assertRaises(ProductFactoryError):
+            factory.create_job(tok, product_id=pid, product_type="spreadsheet_xlsx", spec={"rows": []})
+        with self.assertRaises(ProductFactoryError):
+            factory.create_job(tok, product_id=pid, product_type="python_tool", spec={"notes": "x" * 8100})
+
+        # 2. Placeholder leak in PDF chapters & XLSX rows fails QA & marks job failed, then retry recovers
+        bad_pdf_job = factory.create_job(
+            tok,
+            product_id=pid,
+            product_type="pdf_ebook",
+            spec={"chapters": [{"heading": "Intro", "body": "TODO replace this section before shipping"}]},
+        )
+        with self.assertRaises(ProductFactoryError):
+            factory.run_job(tok, bad_pdf_job["id"])
+        failed = factory.get_job(tok, bad_pdf_job["id"])
+        self.assertEqual(failed["stage"], "failed")
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("Placeholder", failed["error_detail"])
+
+        # Retry with corrected spec succeeds
+        recovered = factory.retry_job(
+            tok,
+            bad_pdf_job["id"],
+            spec={"chapters": [{"heading": "1. Operating Checklist", "body": "Concrete verified steps for weekly margin tracking."}]},
+        )
+        self.assertEqual(recovered["stage"], "quality_review")
+        self.assertEqual(recovered["attempts"], 2)
+        self.assertTrue(recovered["qa_report"]["passed"])
+
+        # Secret leak in spec fails QA (construct token dynamically to satisfy repo secret scanner)
+        fake_secret = "sk-" + "1234567890" * 3
+        secret_job = factory.create_job(
+            tok,
+            product_id=pid,
+            product_type="website_asset",
+            spec={"target_customer": fake_secret},
+        )
+        with self.assertRaises(ProductFactoryError):
+            factory.run_job(tok, secret_job["id"])
+        self.assertEqual(factory.get_job(tok, secret_job["id"])["stage"], "failed")
+
+        # Bounded retry limit prevents infinite retries
+        for _ in range(4):
+            with self.assertRaises(ProductFactoryError):
+                factory.retry_job(tok, secret_job["id"])
+        with self.assertRaises(ProductFactoryError) as max_exc:
+            factory.retry_job(tok, secret_job["id"])
+        self.assertIn("Maximum retry attempts", str(max_exc.exception))
+
+        # 3. Archive / Manifest integrity failure modes
+        clean_job = factory.create_job(tok, product_id=pid, product_type="notion_template", spec={"target_customer": "Agencies"})
+        ran = factory.run_job(tok, clean_job["id"])
+        pkg_path = Path(ran["package_path"])
+        orig_bytes = pkg_path.read_bytes()
+
+        # Cross-owner verify blocked
+        with self.assertRaises(AccessDenied):
+            factory.verify_package(tok2, clean_job["id"])
+
+        # Tamper 1: extra unlisted file added inside ZIP -> package_sha256 & manifest mismatch caught
+        buf_extra = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(orig_bytes), "r") as zin, zipfile.ZipFile(buf_extra, "w") as zout:
+            for item in zin.infolist():
+                zout.writestr(item, zin.read(item.filename))
+            zout.writestr("unexpected_extra.txt", b"surprise")
+        pkg_path.write_bytes(buf_extra.getvalue())
+        with self.assertRaises(ProductFactoryError):
+            factory.verify_package(tok, clean_job["id"])
+        with self.assertRaises(ProductFactoryError):
+            factory.approve_job(tok, clean_job["id"])
+        with self.assertRaises(ProductFactoryError):
+            factory.read_package_bytes(tok, clean_job["id"])
+
+        # Tamper 2: manifest checksum mismatch even when package_sha256 in DB matches
+        buf_mismatch = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(orig_bytes), "r") as zin, zipfile.ZipFile(buf_mismatch, "w") as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+                if item.filename == "README.md":
+                    data = b"Tampered README content"
+                zout.writestr(item, data)
+        tampered_bytes = buf_mismatch.getvalue()
+        pkg_path.write_bytes(tampered_bytes)
+        with self.state.transaction() as conn:
+            qa_mod = dict(ran["qa_report"])
+            qa_mod["package_sha256"] = hashlib.sha256(tampered_bytes).hexdigest()
+            conn.execute("UPDATE product_jobs SET qa_report_json=? WHERE id=?", (json.dumps(qa_mod), clean_job["id"]))
+        with self.assertRaises(ProductFactoryError) as mm_exc:
+            factory.verify_package(tok, clean_job["id"])
+        self.assertIn("Checksum mismatch", str(mm_exc.exception))
+
+        # Tamper 3: duplicate ZIP entry
+        buf_dup = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(orig_bytes), "r") as zin, zipfile.ZipFile(buf_dup, "w") as zout:
+            for item in zin.infolist():
+                zout.writestr(item, zin.read(item.filename))
+            zout.writestr("README.md", zin.read("README.md"))
+        dup_bytes = buf_dup.getvalue()
+        pkg_path.write_bytes(dup_bytes)
+        with self.state.transaction() as conn:
+            qa_mod = dict(ran["qa_report"])
+            qa_mod["package_sha256"] = hashlib.sha256(dup_bytes).hexdigest()
+            conn.execute("UPDATE product_jobs SET qa_report_json=? WHERE id=?", (json.dumps(qa_mod), clean_job["id"]))
+        with self.assertRaises(ProductFactoryError) as dup_exc:
+            factory.verify_package(tok, clean_job["id"])
+        self.assertIn("duplicate", str(dup_exc.exception))
+
+        # Tamper 4: corrupt non-ZIP bytes & missing file on disk
+        pkg_path.write_bytes(b"NOT_A_ZIP_FILE")
+        with self.state.transaction() as conn:
+            qa_mod = dict(ran["qa_report"])
+            qa_mod["package_sha256"] = hashlib.sha256(b"NOT_A_ZIP_FILE").hexdigest()
+            conn.execute("UPDATE product_jobs SET qa_report_json=? WHERE id=?", (json.dumps(qa_mod), clean_job["id"]))
+        with self.assertRaises(ProductFactoryError):
+            factory.verify_package(tok, clean_job["id"])
+
+        pkg_path.unlink()
+        with self.assertRaises(ProductFactoryError):
+            factory.verify_package(tok, clean_job["id"])
+
+        # Restore original clean archive and verify approval succeeds
+        pkg_path.write_bytes(orig_bytes)
+        with self.state.transaction() as conn:
+            conn.execute("UPDATE product_jobs SET qa_report_json=? WHERE id=?", (json.dumps(ran["qa_report"]), clean_job["id"]))
+        approved = factory.approve_job(tok, clean_job["id"])
+        self.assertEqual(approved["stage"], "ready_to_sell")
+
+        with self.state.transaction() as conn:
+            _check_integrity(conn)
+
+    def test_research_freshness_malformed_responses_and_http_routes(self) -> None:
+        tok = self.auth.login("owner1", "StrongPass!1234")
+        ideas = ProductIdeas(self.auth, self.state)
+        idea_id = ideas.create(tok, "Invoice Reconciliation Pack", "Automated SQLite & CSV export pack", operation_key="pr3_idea_1")
+
+        # Malformed HTTP responses (binary garbage, non-JSON GitHub response, HTTP 500)
+        def flaky_opener(req: urllib.request.Request, timeout: int = 10) -> _FakeResp:
+            url = req.full_url
+            if "api.github.com" in url:
+                return _FakeResp(b"<html>502 Bad Gateway</html>", 200)
+            if "broken.example" in url:
+                return _FakeResp(b"error", 500)
+            if "empty.example" in url:
+                return _FakeResp(b"", 200)
+            return _FakeResp(b"\xff\xfe<title>Valid Demand Signal</title>", 200)
+
+        pr = ProductResearchEngine(self.auth, self.state, opener=flaky_opener)
+        rep = pr.create_report(
+            tok,
+            idea_id=idea_id,
+            customer_problem="Consultants lose hours reconciling bank CSVs",
+            target_buyer="Independent consultants",
+            evidence_urls=["https://good.example/thread", "https://broken.example/500", "https://empty.example/empty"],
+            competitor_query="csv bank reconciliation",
+        )
+        self.assertEqual(rep["verification"], "evidence_checked")
+        self.assertEqual(rep["freshness_status"], "fresh")
+        self.assertFalse(rep["stale_evidence"])
+        self.assertIsNotNone(rep["evidence_age_seconds"])
+        self.assertEqual(len(rep["score_breakdown"]["competitor_signals"]), 0)
+
+        # Freshness helper & factory require_fresh_research gate
+        fresh_check = pr.check_freshness(tok, rep["id"])
+        self.assertTrue(fresh_check["fresh"])
+        self.assertEqual(fresh_check["freshness_status"], "fresh")
+
+        # Simulate evidence older than 14 days
+        old_ts = int(time.time()) - (15 * 86400)
+        bd = dict(rep["score_breakdown"])
+        for chk in bd["evidence_checks"]:
+            chk["checked_at"] = old_ts
+        with self.state.transaction() as conn:
+            conn.execute(
+                "UPDATE product_research_reports SET score_breakdown_json=? WHERE id=?",
+                (json.dumps(bd), rep["id"]),
+            )
+        stale_rep = pr.get_report(tok, rep["id"])
+        self.assertTrue(stale_rep["stale_evidence"])
+        self.assertEqual(stale_rep["freshness_status"], "stale")
+        self.assertFalse(pr.check_freshness(tok, rep["id"])["fresh"])
+
+        # Product factory rejects require_fresh_research=True when report is stale
+        prods = Products(self.auth, self.state)
+        pid = prods.create(tok, "Freshness Gated Pack", "Backed by fresh research", "1.0.0", 79900, operation_key="pr3_fresh_prod")
+        factory = ProductFactory(self.auth, self.state)
+        with self.assertRaises(ProductFactoryError):
+            factory.create_job(
+                tok,
+                product_id=pid,
+                product_type="pdf_ebook",
+                spec={"research_report_id": rep["id"], "require_fresh_research": True},
+                idea_id=idea_id,
+            )
+
+        # Re-verify refreshes timestamp -> factory accepts
+        refreshed = pr.verify_report_evidence(tok, rep["id"])
+        self.assertEqual(refreshed["freshness_status"], "fresh")
+        fresh_job = factory.create_job(
+            tok,
+            product_id=pid,
+            product_type="pdf_ebook",
+            spec={"research_report_id": rep["id"], "require_fresh_research": True},
+            idea_id=idea_id,
+        )
+        self.assertEqual(fresh_job["idea_id"], idea_id)
+
+        # HTTP routes: idea_id filter, freshness endpoint, audit events, and dashboard JS wiring
+        s1, _ = self._login("owner1", "StrongPass!1234")
+        s2, _ = self._login("owner2", "StrongPass!5678")
+
+        st, filtered = self._http("GET", f"/api/v1/workspace/product-research?idea_id={idea_id}", session=s1)
+        self.assertEqual(st, 200)
+        self.assertEqual(len(filtered["data"]["items"]), 1)
+
+        st, fresh_http = self._http("GET", f"/api/v1/workspace/product-research/{rep['id']}/freshness", session=s1)
+        self.assertEqual(st, 200)
+        self.assertTrue(fresh_http["data"]["freshness"]["fresh"])
+
+        st, _ = self._http("GET", f"/api/v1/workspace/product-research/{rep['id']}/freshness", session=s2)
+        self.assertEqual(st, 404)
+
+        with self.assertRaises(ProductResearchError):
+            pr.check_freshness(tok, rep["id"], max_age_seconds=0)
+
+        st, audit_res = self._http("GET", "/api/v1/workspace/audit?limit=100", session=s1)
+        self.assertEqual(st, 200)
+        events = {item["event"] for item in audit_res["data"]["items"]}
+        self.assertIn("product_research_created", events)
+        self.assertIn("product_research_verified", events)
+        self.assertIn("factory_job_created", events)
+
+        app_js = (Path(__file__).resolve().parents[1] / "dashboard" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("Verify ZIP", app_js)
+        self.assertIn("freshness_status", app_js)
+        self.assertIn('"retry"', app_js)

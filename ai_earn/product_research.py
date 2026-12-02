@@ -65,7 +65,7 @@ class ProductResearchEngine:
         try:
             validate_public_fetch_url(url)
         except Exception as exc:
-            return {"url": url, "ok": False, "status": 0, "title": "", "error": f"Blocked URL: {exc}"[:200]}
+            return {"url": url, "ok": False, "status": 0, "title": "", "checked_at": int(time.time()), "error": f"Blocked URL: {exc}"[:200]}
         req = urllib.request.Request(
             url,
             headers={"User-Agent": "ai-earn-research/1.0", "Accept": "text/html,application/json,text/plain;q=0.8"},
@@ -80,7 +80,9 @@ class ProductResearchEngine:
                 resp.close()
             if type(status) is not int or not 200 <= status < 300:
                 return {"url": url, "ok": False, "status": int(status or 0), "title": "", "checked_at": int(time.time()), "error": f"HTTP {status}"}
-            text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else ""
+            if not isinstance(raw, (bytes, bytearray)) or len(raw) == 0:
+                return {"url": url, "ok": False, "status": status, "title": "", "checked_at": int(time.time()), "error": "Empty or invalid response body"}
+            text = bytes(raw).decode("utf-8", errors="replace")
             m = _TITLE_RE.search(text)
             title = html.unescape(re.sub(r"\s+", " ", m.group(1)).strip())[:160] if m else ""
             return {"url": url, "ok": True, "status": status, "title": title, "checked_at": int(time.time()), "bytes": len(raw)}
@@ -105,18 +107,26 @@ class ProductResearchEngine:
                 raw = resp.read(_MAX_EVIDENCE_BYTES)
             finally:
                 resp.close()
-            if type(status) is not int or not 200 <= status < 300 or not isinstance(raw, bytes):
+            if type(status) is not int or not 200 <= status < 300 or not isinstance(raw, (bytes, bytearray)):
                 return []
-            payload = json.loads(raw.decode("utf-8", errors="replace"))
+            payload = json.loads(bytes(raw).decode("utf-8", errors="replace"))
+            if not isinstance(payload, dict):
+                return []
             items = payload.get("items") or []
+            if not isinstance(items, list):
+                return []
             signals: list[dict[str, Any]] = []
             for item in items[:5]:
                 if not isinstance(item, dict):
                     continue
+                try:
+                    stars = int(item.get("stargazers_count") or 0)
+                except (TypeError, ValueError):
+                    stars = 0
                 signals.append({
                     "name": str(item.get("full_name") or "")[:120],
                     "url": str(item.get("html_url") or "")[:300],
-                    "stars": int(item.get("stargazers_count") or 0),
+                    "stars": max(0, stars),
                     "description": str(item.get("description") or "")[:200],
                 })
             return signals
@@ -303,6 +313,10 @@ class ProductResearchEngine:
                     now,
                 ),
             )
+            conn.execute(
+                "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                (now, owner, "product_research_created", "product_research_report", report_id),
+            )
         return self.get_report(token, report_id)
 
     def verify_report_evidence(self, token: str, report_id: str) -> dict[str, Any]:
@@ -355,12 +369,48 @@ class ProductResearchEngine:
         else:
             rec = "reject"
         breakdown_json = json.dumps(breakdown, ensure_ascii=True, separators=(",", ":"))
-        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+        if len(breakdown_json) > 4000:
+            breakdown["evidence_checks"] = checks[:3]
+            breakdown["competitor_signals"] = list(breakdown.get("competitor_signals") or [])[:2]
+            breakdown_json = json.dumps(breakdown, ensure_ascii=True, separators=(",", ":"))[:4000]
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             conn.execute(
                 "UPDATE product_research_reports SET score_total=?, score_breakdown_json=?, verification=?, recommendation=? WHERE id=? AND owner_id=?",
                 (score_total, breakdown_json, verification, rec, report_id, owner),
             )
+            conn.execute(
+                "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                (now, owner, "product_research_verified", "product_research_report", report_id),
+            )
         return self.get_report(token, report_id)
+
+    def check_freshness(
+        self,
+        token: str,
+        report_id: str,
+        *,
+        max_age_seconds: int = _STALE_EVIDENCE_SECONDS,
+    ) -> dict[str, Any]:
+        """Evaluate whether a research report's evidence checks remain within freshness bounds."""
+        if type(max_age_seconds) is not int or max_age_seconds <= 0:
+            raise ProductResearchError("max_age_seconds must be a positive integer.")
+        rep = self.get_report(token, report_id)
+        checks = list((rep.get("score_breakdown") or {}).get("evidence_checks") or [])
+        now = int(time.time())
+        checked_times = [int(c["checked_at"]) for c in checks if c.get("ok") and c.get("checked_at")]
+        age = max(0, now - min(checked_times)) if checked_times else None
+        is_verified = rep["verification"] == "evidence_checked" and bool(checked_times)
+        stale = (not is_verified) or (age is not None and age > max_age_seconds)
+        status = "unverified" if not is_verified else ("stale" if stale else "fresh")
+        return {
+            "report_id": report_id,
+            "fresh": not stale,
+            "freshness_status": status,
+            "verification": rep["verification"],
+            "evidence_age_seconds": age,
+            "max_age_seconds": max_age_seconds,
+            "warnings": rep["warnings"],
+        }
 
     def get_report(self, token: str, report_id: str) -> dict[str, Any]:
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
@@ -393,12 +443,23 @@ class ProductResearchEngine:
         breakdown = json.loads(row["score_breakdown_json"])
         checks = list(breakdown.get("evidence_checks") or [])
         now = int(time.time())
+        checked_times = [
+            int(c["checked_at"])
+            for c in checks
+            if c.get("ok") and c.get("checked_at")
+        ]
+        evidence_age_seconds = max(0, now - min(checked_times)) if checked_times else None
         stale_urls = [
             c.get("url")
             for c in checks
             if c.get("ok") and c.get("checked_at") and (now - int(c["checked_at"])) > _STALE_EVIDENCE_SECONDS
         ]
         stale_evidence = bool(stale_urls) or (row["verification"] != "evidence_checked")
+        freshness_status = (
+            "unverified"
+            if row["verification"] != "evidence_checked" or not checked_times
+            else ("stale" if stale_urls else "fresh")
+        )
         warnings = list(breakdown.get("warnings") or [])
         if stale_urls:
             warnings.append(f"Evidence older than 14 days needs re-verification: {', '.join(str(u) for u in stale_urls[:3])}")
@@ -416,6 +477,8 @@ class ProductResearchEngine:
             "score_total": row["score_total"],
             "confidence_score": int(breakdown.get("confidence_score") or (60 if row["verification"] == "evidence_checked" else 15)),
             "stale_evidence": stale_evidence,
+            "freshness_status": freshness_status,
+            "evidence_age_seconds": evidence_age_seconds,
             "warnings": warnings,
             "score_breakdown": breakdown,
             "recommendation": row["recommendation"],
