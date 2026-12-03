@@ -7,6 +7,7 @@ from typing import Any, Mapping
 
 from ..agent.agent_hub import LocalAgentHub, ensure_agent_schema
 from ..auth import AuthService
+from ..observability import ObservabilityCollector
 from ..production_config import cloud_production_summary
 from ..storage.artifact_store import resolve_artifact_store
 from ..storage.backend import StorageBackendError, create_storage_stores, resolve_storage_backend, validate_sql_identifier
@@ -195,9 +196,17 @@ def build_cloud_app_from_env(environ: Mapping[str, str] | None = None) -> Any:
     sec = load_cloud_security_config(env)
     auth_store, state_store = create_storage_stores(env, use_pool=True)
     artifact_store = resolve_artifact_store(env)
+    obs = ObservabilityCollector()
     auth_service = AuthService(auth_store)
-    worker = CloudWorker(state_store, artifact_store=artifact_store)
+    worker = CloudWorker(state_store, artifact_store=artifact_store, observability=obs)
     agent_hub = LocalAgentHub(state_store)
+
+    def _close_stores() -> None:
+        try:
+            auth_store.close()
+        finally:
+            state_store.close()
+
     return create_cloud_app(
         auth_service,
         state_store,
@@ -205,5 +214,7 @@ def build_cloud_app_from_env(environ: Mapping[str, str] | None = None) -> Any:
         worker=worker,
         agent_hub=agent_hub,
         security_config=sec,
+        observability=obs,
         environ=env,
+        on_shutdown=_close_stores,
     )

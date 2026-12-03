@@ -1,5 +1,6 @@
 """FastAPI Cloud API modular monolith preserving all Phase 4 web security invariants."""
 
+from contextlib import asynccontextmanager
 import hmac
 import json
 import mimetypes
@@ -8,7 +9,7 @@ from pathlib import Path
 import re
 import secrets
 import time
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Mapping
 
 from ..agent.agent_hub import (
     LocalAgentApprovalError,
@@ -84,6 +85,7 @@ def create_cloud_app(
     observability: ObservabilityCollector | None = None,
     environ: Mapping[str, str] | None = None,
     static_dir: Path | None = None,
+    on_shutdown: Callable[[], None] | None = None,
 ) -> Any:
     """Construct the hardened FastAPI Cloud API wrapping Auth, Workspace, AI, Worker, and LocalAgent."""
     FastAPI, req_cls, JSONResponse, Response = _import_fastapi()
@@ -102,8 +104,17 @@ def create_cloud_app(
     cloud_worker = worker if worker is not None else CloudWorker(state_storage, artifact_store=artifact_store)
     local_agent_hub = agent_hub if agent_hub is not None else LocalAgentHub(state_storage)
 
-    app = FastAPI(title="Ai-earn Cloud API", docs_url=None, redoc_url=None, openapi_url=None)
+    @asynccontextmanager
+    async def _lifespan(_app: Any) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            if on_shutdown is not None:
+                on_shutdown()
+
+    app = FastAPI(title="Ai-earn Cloud API", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
     app.state.observability = obs
+    app.state.worker = cloud_worker
 
     async def _observability_middleware(request: Any, call_next: Any) -> Any:
         raw_req_id = str(request.headers.get("x-request-id", "") or "").strip()

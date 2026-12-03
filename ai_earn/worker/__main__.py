@@ -7,9 +7,10 @@ import os
 import signal
 import sys
 import threading
-from typing import Mapping, Sequence, TextIO
+from typing import Any, Mapping, Sequence, TextIO
 
 from ..cloud_api.runtime import require_postgres_backend
+from ..observability import ObservabilityCollector, dispatch_alerts
 from ..production_config import validate_cloud_production
 from ..storage.artifact_store import resolve_artifact_store
 from ..storage.backend import create_storage_stores
@@ -31,11 +32,32 @@ def _require_worker_production_env(environ: Mapping[str, str]) -> None:
         )
 
 
+def _evaluate_worker_alerts(
+    obs: ObservabilityCollector,
+    state_store: Any,
+    worker: CloudWorker,
+    *,
+    artifact_store: Any = None,
+    webhook_url: str | None = None,
+) -> dict[str, Any]:
+    snap = obs.snapshot(
+        state_store,
+        queue_storage=worker._worker_store,
+        artifact_store=artifact_store,
+        log_alerts=False,
+    )
+    alerts = list(snap.get("alerts") or [])
+    if alerts:
+        dispatch_alerts(alerts, webhook_url=webhook_url)
+    return snap
+
+
 def main(
     args: Sequence[str] | None = None,
     environ: Mapping[str, str] | None = None,
     out: TextIO | None = None,
     err: TextIO | None = None,
+    stop_event_override: threading.Event | None = None,
 ) -> int:
     argv = list(sys.argv[1:] if args is None else args)
     env = os.environ if environ is None else environ
@@ -59,19 +81,29 @@ def main(
             raise ValueError("out of range")
     except ValueError:
         stderr.write(json.dumps({"ok": False, "error": "Invalid AI_EARN_WORKER_POLL_SECONDS."}) + "\n")
+        auth_store.close()
+        state_store.close()
         return 2
 
-    worker = CloudWorker(state_store, artifact_store=artifact_store, poll_interval_seconds=poll_interval)
+    alert_webhook = env.get("AI_EARN_ALERT_WEBHOOK_URL", "").strip() or None
+    obs = ObservabilityCollector()
+    worker = CloudWorker(
+        state_store,
+        artifact_store=artifact_store,
+        poll_interval_seconds=poll_interval,
+        observability=obs,
+    )
     if run_once_only:
         try:
             summary = worker.run_once()
-            stdout.write(json.dumps({"ok": True, "summary": summary}) + "\n")
+            metrics = worker.collect_metrics()
+            stdout.write(json.dumps({"ok": True, "summary": summary, "metrics": metrics}) + "\n")
             return 0
         finally:
             auth_store.close()
             state_store.close()
 
-    stop_event = threading.Event()
+    stop_event = stop_event_override if stop_event_override is not None else threading.Event()
 
     def _handle_sig(_signum: int, _frame: object) -> None:
         stop_event.set()
@@ -84,10 +116,24 @@ def main(
 
     stdout.write(json.dumps({"ok": True, "status": "worker_started", "poll_seconds": poll_interval}) + "\n")
     stdout.flush()
+    cycle_count = 0
     try:
         while not stop_event.is_set():
             try:
-                worker.run_once()
+                summary = worker.run_once()
+                cycle_count += 1
+                if (
+                    int(summary.get("failed", 0) or 0) > 0
+                    or int(summary.get("recovered_leases", 0) or 0) > 0
+                    or cycle_count % 12 == 0
+                ):
+                    _evaluate_worker_alerts(
+                        obs,
+                        state_store,
+                        worker,
+                        artifact_store=artifact_store,
+                        webhook_url=alert_webhook,
+                    )
             except Exception as exc:
                 stderr.write(json.dumps({"ok": False, "error": str(exc)[:200]}) + "\n")
                 stderr.flush()
