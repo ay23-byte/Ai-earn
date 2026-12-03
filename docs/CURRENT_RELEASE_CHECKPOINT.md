@@ -1,7 +1,7 @@
 # Current Release Checkpoint
 
 **Checkpoint date:** 2026-12-03
-**Audited code baseline:** `main` at PR #109 merge commit `59af3001285d3e8d18ee9b321d0ad71f033d8996` (PR #109 head `13bb3835cdd94ca8d1d3f1adc4789cb092a992f2`) plus Phase 5 Closure & Release Gate (PR #110)
+**Audited code baseline:** `main` at PR #112 merge commit `1e2a0e82b1a3a12a5a46123f62e8fd57fc48733d` plus Pre-Launch Security & Pentest Readiness (PR #113)
 **State schema:** v33 (`LATEST_SCHEMA_VERSION = 33`, 32 pre-migration SQLite backups `before-v2..before-v33`, 82-table SQLite/PostgreSQL parity)
 **Release candidate:** Offline local-first mode and Cloud Staging soak are technically verified; **public hosted production cutover and live-money payments remain blocked (`live_blocked: true`)** pending independent external pentest (`docs/PENTEST_HANDOFF.md`), production infrastructure provisioning, and M11 human sign-off (`docs/PRODUCTION_READINESS.md`).
 
@@ -17,7 +17,7 @@ Ai-earn is a local-first and optional hybrid-cloud workflow and small-business m
 
 ---
 
-## 2. Phase 5 Delivered Increments (PRs #103–#110)
+## 2. Phase 5 & Phase 6 Delivered Increments (PRs #103–#113)
 
 | PR | Scope | Merge Commit / Status |
 |---|---|---|
@@ -28,7 +28,10 @@ Ai-earn is a local-first and optional hybrid-cloud workflow and small-business m
 | **PR #107** | Multi-stage non-root `Dockerfile`, `docker-compose.staging.yml` (Postgres 16 + Chainguard MinIO + API + Worker), `/healthz`/`/readyz` probes, `SECURITY DEFINER` worker functions, staging CI/CD, and `tools/postgres_backup_drill.py` | `561334ec` (merged) |
 | **PR #108** | Optional outbound-only Local Agent (`ai_earn agent {pair\|run\|status}`), 5-min single-use pairing -> hashed revocable Bearer tokens, canonical path/reparse/SQLite sandboxing, loopback Ollama, and `AI_EARN_LOCAL_AGENTS_ENABLED` kill switch | `762bf717` (merged) |
 | **PR #109** | Worker crash/expired-lease recovery (`requeue_expired_leases` + `ai_earn_claim_next_worker_job`), PostgreSQL `bool`→`BIGINT` & `GROUP BY` fixes, `tools/phase5_rehearsal.py`, MinIO S3 versioning recovery, full `pg_dump`/restore parity (`--require-archive-mode`), and `docs/PHASE_5_ACCEPTANCE_REPORT.md` | `59af3001285d3e8d18ee9b321d0ad71f033d8996` (merged) |
-| **PR #110** | Phase 5 Closure & Release Gate (`tools/phase5_release_gate.py`, `tests/test_pr110_phase5_closure.py`), updated Windows focus gate, and recorded CI/rehearsal evidence | Current branch |
+| **PR #110** | Phase 5 Closure & Release Gate (`tools/phase5_release_gate.py`, `tests/test_pr110_phase5_closure.py`), updated Windows focus gate, and recorded CI/rehearsal evidence | `a6abaf58` (merged) |
+| **PR #111** | Production Deployment Foundation (`validate_cloud_production`, `deploy/production/*`, `cloud_production.yml`, `tools/production_deploy_gate.py`, S3 KMS/policy, PG app-role verifier, `AI_EARN_TRUST_PROXY_TLS`) | `02735b4c` (merged) |
+| **PR #112** | Observability & Operations (`ai_earn/observability.py`, redacted HTTP/worker logs, `/api/v1/ops/*`, `tools/ops_status.py`, Runbook 12) | `1e2a0e82` (merged) |
+| **PR #113** | Security Audit, Pentest Readiness & Pre-Launch Verification (`tools/security_verification.py`, Trust Zone 0–4 regression & pentest suite, updated `docs/PENTEST_HANDOFF.md`) | Current branch |
 
 ---
 
@@ -51,16 +54,19 @@ Run on any candidate checkout:
 
 ```sh
 python -m tools.phase5_release_gate --json
+python -m tools.production_deploy_gate --json
+python -m tools.security_verification --json
+python -m tools.ops_status --json
 # With GitHub CLI authenticated to verify all 8 CI jobs for a commit SHA:
 python -m tools.phase5_release_gate --verify-ci-sha <commit_sha> --json
 ```
 
 | Gate | Status | Required Action Before Production / Live Payments |
 |---|---|---|
-| **Phase 5 technical & staging gates** | Verified via automated CI + `tools/phase5_release_gate.py` | Confirm green 8-job CI on PR #110 merge SHA before Phase 6 (`PR #111`) |
+| **Phase 5/6 automated security, staging & ops gates** | Verified via automated CI + `tools/phase5_release_gate.py`, `tools/production_deploy_gate.py`, `tools/security_verification.py`, `tools/ops_status.py` | Confirm green CI on candidate SHA before cutover |
 | **Live payments / verified settlement** | **Blocked (`live_blocked: true`)** | Keep disabled until M11 manual review & `docs/PRODUCTION_READINESS.md` sign-off |
-| **Independent security review / pentest** | Pending external engagement | Run scoped external pentest per `docs/PENTEST_HANDOFF.md` & `docs/CLOUD_SECURITY_MODEL.md` |
+| **Independent security review / pentest** | Pending external engagement (`external_pentest_completed: false`) | Run scoped external pentest per `docs/PENTEST_HANDOFF.md` & `docs/CLOUD_SECURITY_MODEL.md` |
 | **Manual browser contrast & AT check** | Pending human walkthrough | Confirm theme contrast and keyboard/screen-reader flow per `docs/LOCAL_OPERATOR_ACCEPTANCE_DRILL.md` |
-| **Production hosting & secrets** | Not yet provisioned (Phase 6 PR #111) | Provision managed PG (PITR >= 30d), KMS-encrypted private S3, TLS, and secrets injection |
+| **Production hosting & secrets** | Not yet provisioned (`infra_provisioned: false`) | Provision managed PG (PITR >= 30d), KMS-encrypted private S3, TLS, and secrets injection per `docs/PRODUCTION_DEPLOYMENT.md` |
 
 This checkpoint is an evidence log, not a security certification, deployment authorization, payment authorization, or income guarantee.
