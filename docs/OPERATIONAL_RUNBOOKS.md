@@ -186,3 +186,26 @@ docker compose -f docker-compose.staging.yml down -v
 - `/readyz` returns HTTP `503` whenever PostgreSQL or S3/MinIO is unreachable (never falls back to SQLite).
 - `AI_EARN_ENV=production` requires `AI_EARN_ALLOWED_HOSTS`, HTTPS `AI_EARN_ALLOWED_ORIGINS`, and refuses `AI_EARN_ALLOW_INSECURE_HTTP_COOKIES=1`.
 - `ProviderConfig(mode="live")` / `live_blocked: true` remains blocked until M11 sign-off.
+
+---
+
+## Runbook 10 — Optional Local Agent (`ai_earn agent`, PR #108)
+
+The Optional Local Agent is strictly outbound-only (zero listening ports), stdlib-only on the workstation, and never required for cloud workflows to complete.
+
+```sh
+# 1. Create a 5-minute single-use pairing code from an authenticated Cloud Dashboard session:
+#    POST /api/v1/agents/pairing-codes -> {"pairing_code": "aep_..."}
+
+# 2. Pair on workstation (stores private 0600 JSON credentials, never touches SQLite DBs)
+python -m ai_earn agent pair --server https://api.example.com --code aep_...
+
+# 3. Run outbound-only polling loop scoped to explicit directories + loopback Ollama
+python -m ai_earn agent run --allow-dir ~/work-notes --ollama-url http://127.0.0.1:11434
+
+# 4. Revoke an agent token immediately from Cloud Dashboard (next heartbeat/poll returns 401):
+#    POST /api/v1/agents/<agent_id>/revoke
+```
+
+**Rollback / Kill Switch:**
+- Set `AI_EARN_LOCAL_AGENTS_ENABLED=0` on the Cloud API and stop local `python -m ai_earn agent run` processes. Cloud API (`/api/v1/agents/*`, `/api/v1/agent/*`) fails closed with HTTP `503` while all Cloud Worker and Workspace routes continue operating normally.

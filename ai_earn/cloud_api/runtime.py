@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from typing import Any, Mapping
 
+from ..agent.agent_hub import LocalAgentHub, ensure_agent_schema
 from ..auth import AuthService
 from ..storage.artifact_store import resolve_artifact_store
 from ..storage.backend import StorageBackendError, create_storage_stores, resolve_storage_backend, validate_sql_identifier
@@ -41,6 +42,7 @@ def run_cloud_migrations(environ: Mapping[str, str] | None = None) -> dict[str, 
         auth_schema = auth_admin.ensure_schema()
         state_schema = state_admin.ensure_schema(apply_rls=True)
         ensure_worker_schema(state_admin, apply_rls=True)
+        ensure_agent_schema(state_admin, apply_rls=True)
         if app_role:
             role_ident = validate_sql_identifier(app_role)
             with state_admin.transaction() as conn:
@@ -55,6 +57,12 @@ def run_cloud_migrations(environ: Mapping[str, str] | None = None) -> dict[str, 
                 )
                 conn.execute(
                     f"GRANT EXECUTE ON FUNCTION ai_earn_claim_next_worker_job(BIGINT, TEXT, BIGINT) TO {role_ident}"
+                )
+                conn.execute(
+                    f"GRANT EXECUTE ON FUNCTION ai_earn_exchange_agent_pairing(TEXT, TEXT, TEXT, BIGINT) TO {role_ident}"
+                )
+                conn.execute(
+                    f"GRANT EXECUTE ON FUNCTION ai_earn_authenticate_local_agent(TEXT, BIGINT) TO {role_ident}"
                 )
         return {
             "ok": True,
@@ -78,11 +86,13 @@ def build_cloud_app_from_env(environ: Mapping[str, str] | None = None) -> Any:
     artifact_store = resolve_artifact_store(env)
     auth_service = AuthService(auth_store)
     worker = CloudWorker(state_store, artifact_store=artifact_store)
+    agent_hub = LocalAgentHub(state_store)
     return create_cloud_app(
         auth_service,
         state_store,
         artifact_store=artifact_store,
         worker=worker,
+        agent_hub=agent_hub,
         security_config=sec,
         environ=env,
     )

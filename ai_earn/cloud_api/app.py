@@ -7,6 +7,13 @@ from pathlib import Path
 import secrets
 from typing import TYPE_CHECKING, Any, Mapping
 
+from ..agent.agent_hub import (
+    LocalAgentApprovalError,
+    LocalAgentAuthError,
+    LocalAgentConflictError,
+    LocalAgentError,
+    LocalAgentHub,
+)
 from ..ai_api import AIWorkspaceAPI
 from ..auth import AccessDenied, AuthError
 from ..dashboard_metrics import DashboardMetrics
@@ -65,11 +72,12 @@ def create_cloud_app(
     *,
     artifact_store: ArtifactStore | None = None,
     worker: CloudWorker | None = None,
+    agent_hub: LocalAgentHub | None = None,
     security_config: CloudSecurityConfig | None = None,
     environ: Mapping[str, str] | None = None,
     static_dir: Path | None = None,
 ) -> Any:
-    """Construct the hardened FastAPI Cloud API wrapping Auth, Workspace, AI, and Worker."""
+    """Construct the hardened FastAPI Cloud API wrapping Auth, Workspace, AI, Worker, and LocalAgent."""
     FastAPI, req_cls, JSONResponse, Response = _import_fastapi()
     if globals().get("FastAPIRequest") is Any:
         globals()["FastAPIRequest"] = req_cls
@@ -83,6 +91,7 @@ def create_cloud_app(
     ai_api = AIWorkspaceAPI(auth_service, state_storage)
     metrics = DashboardMetrics(auth_service, state_storage)
     cloud_worker = worker if worker is not None else CloudWorker(state_storage, artifact_store=artifact_store)
+    local_agent_hub = agent_hub if agent_hub is not None else LocalAgentHub(state_storage)
 
     app = FastAPI(title="Ai-earn Cloud API", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -616,6 +625,240 @@ def create_cloud_app(
         resp = JSONResponse(status_code=status, content=result)
         return _apply_security_headers(resp)
 
+    def _agents_enabled_guard() -> Any:
+        if not sec.local_agents_enabled:
+            return _error(503, "local_agents_disabled", "Optional local agents are disabled by server configuration.")
+        return None
+
+    def _bearer_agent_token(request: Any) -> str:
+        raw = str(request.headers.get("authorization", "") or "")
+        if not raw.lower().startswith("bearer "):
+            return ""
+        return raw[7:].strip()
+
+    async def agents_create_pairing(request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=True)
+        if guard is not None:
+            return guard
+        disabled = _agents_enabled_guard()
+        if disabled is not None:
+            return disabled
+        try:
+            owner_id = str(auth_service.profile(_session_token(request))["id"])
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in to continue.")
+        payload, err = await _read_json_body(request)
+        if err is not None or payload is None:
+            return err
+        if not set(payload).issubset({"agent_name", "allowed_capabilities", "ttl_seconds"}):
+            return _error(400, "invalid_request", "Unsupported fields in pairing request.")
+        try:
+            ttl = int(payload.get("ttl_seconds", 300))
+            pairing = local_agent_hub.create_pairing_code(
+                owner_id,
+                agent_name=str(payload.get("agent_name", "local-workstation")),
+                capabilities=payload.get("allowed_capabilities"),
+                ttl_seconds=ttl,
+            )
+            return _ok(pairing, status=201)
+        except (LocalAgentError, TypeError, ValueError) as exc:
+            return _error(400, "invalid_request", str(exc))
+
+    async def agents_list(request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=False)
+        if guard is not None:
+            return guard
+        disabled = _agents_enabled_guard()
+        if disabled is not None:
+            return disabled
+        try:
+            owner_id = str(auth_service.profile(_session_token(request))["id"])
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in to continue.")
+        return _ok({"items": local_agent_hub.list_agents(owner_id)})
+
+    async def agents_revoke(agent_id: str, request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=True)
+        if guard is not None:
+            return guard
+        disabled = _agents_enabled_guard()
+        if disabled is not None:
+            return disabled
+        try:
+            owner_id = str(auth_service.profile(_session_token(request))["id"])
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in to continue.")
+        payload, err = await _read_json_body(request)
+        if err is not None or payload is None:
+            return err
+        try:
+            revoked = local_agent_hub.revoke_agent(owner_id, agent_id)
+            return _ok({"agent": revoked})
+        except LocalAgentError as exc:
+            return _error(404, "not_found", str(exc))
+
+    async def agents_list_jobs(request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=False)
+        if guard is not None:
+            return guard
+        disabled = _agents_enabled_guard()
+        if disabled is not None:
+            return disabled
+        try:
+            owner_id = str(auth_service.profile(_session_token(request))["id"])
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in to continue.")
+        return _ok({"items": local_agent_hub.list_jobs(owner_id)})
+
+    async def agents_enqueue_job(request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=True)
+        if guard is not None:
+            return guard
+        disabled = _agents_enabled_guard()
+        if disabled is not None:
+            return disabled
+        try:
+            owner_id = str(auth_service.profile(_session_token(request))["id"])
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in to continue.")
+        payload, err = await _read_json_body(request)
+        if err is not None or payload is None:
+            return err
+        if (
+            not set(payload).issubset({"capability", "payload", "agent_id", "approval_id", "ttl_seconds"})
+            or "capability" not in payload
+        ):
+            return _error(400, "invalid_request", "Valid capability is required.")
+        try:
+            ttl = int(payload.get("ttl_seconds", 900))
+            job_id = local_agent_hub.enqueue_job(
+                owner_id,
+                str(payload["capability"]),
+                payload=payload.get("payload"),
+                agent_id=payload.get("agent_id"),
+                approval_id=payload.get("approval_id"),
+                ttl_seconds=ttl,
+            )
+            return _ok({"job_id": job_id}, status=201)
+        except LocalAgentApprovalError as exc:
+            return _error(403, "approval_required", str(exc))
+        except (LocalAgentError, TypeError, ValueError) as exc:
+            return _error(400, "invalid_request", str(exc))
+
+    async def agents_cancel_job(job_id: str, request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=True)
+        if guard is not None:
+            return guard
+        disabled = _agents_enabled_guard()
+        if disabled is not None:
+            return disabled
+        try:
+            owner_id = str(auth_service.profile(_session_token(request))["id"])
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in to continue.")
+        payload, err = await _read_json_body(request)
+        if err is not None or payload is None:
+            return err
+        try:
+            job = local_agent_hub.cancel_job(owner_id, job_id)
+            return _ok({"job": job})
+        except LocalAgentError as exc:
+            return _error(404, "not_found", str(exc))
+
+    async def agent_pair_exchange(request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=False)
+        if guard is not None:
+            return guard
+        disabled = _agents_enabled_guard()
+        if disabled is not None:
+            return disabled
+        payload, err = await _read_json_body(request)
+        if err is not None or payload is None:
+            return err
+        if set(payload) != {"pairing_code"}:
+            return _error(400, "invalid_request", "pairing_code is required.")
+        try:
+            paired = local_agent_hub.exchange_pairing_code(str(payload["pairing_code"]))
+            return _ok(paired)
+        except LocalAgentAuthError as exc:
+            return _error(401, "pairing_invalid", str(exc))
+
+    async def agent_poll_jobs(request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=False)
+        if guard is not None:
+            return guard
+        disabled = _agents_enabled_guard()
+        if disabled is not None:
+            return disabled
+        payload, err = await _read_json_body(request)
+        if err is not None or payload is None:
+            return err
+        try:
+            job = local_agent_hub.poll_and_claim_job(_bearer_agent_token(request))
+            return _ok({"job": job})
+        except LocalAgentAuthError as exc:
+            return _error(401, "agent_unauthorized", str(exc))
+
+    async def agent_heartbeat_job(job_id: str, request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=False)
+        if guard is not None:
+            return guard
+        disabled = _agents_enabled_guard()
+        if disabled is not None:
+            return disabled
+        payload, err = await _read_json_body(request)
+        if err is not None or payload is None:
+            return err
+        if "lease_id" not in payload or not set(payload).issubset({"lease_id"}):
+            return _error(400, "invalid_request", "lease_id is required.")
+        try:
+            hb = local_agent_hub.heartbeat_job(
+                _bearer_agent_token(request),
+                job_id,
+                str(payload["lease_id"]),
+            )
+            return _ok(hb)
+        except LocalAgentAuthError as exc:
+            return _error(401, "agent_unauthorized", str(exc))
+        except LocalAgentConflictError as exc:
+            return _error(409, "lease_conflict", str(exc))
+        except LocalAgentError as exc:
+            return _error(400, "invalid_request", str(exc))
+
+    async def agent_complete_job(job_id: str, request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=False)
+        if guard is not None:
+            return guard
+        disabled = _agents_enabled_guard()
+        if disabled is not None:
+            return disabled
+        payload, err = await _read_json_body(request, max_bytes=80 * 1024)
+        if err is not None or payload is None:
+            return err
+        if (
+            "lease_id" not in payload
+            or not set(payload).issubset({"lease_id", "status", "result", "error_detail"})
+        ):
+            return _error(400, "invalid_request", "lease_id is required.")
+        try:
+            done = local_agent_hub.complete_job(
+                _bearer_agent_token(request),
+                job_id,
+                str(payload["lease_id"]),
+                status=str(payload.get("status", "completed")),
+                result=payload.get("result"),
+                error_detail=str(payload.get("error_detail", "")),
+            )
+            return _ok(done)
+        except LocalAgentAuthError as exc:
+            return _error(401, "agent_unauthorized", str(exc))
+        except LocalAgentApprovalError as exc:
+            return _error(403, "approval_required", str(exc))
+        except LocalAgentConflictError as exc:
+            return _error(409, "lease_conflict", str(exc))
+        except LocalAgentError as exc:
+            return _error(400, "invalid_request", str(exc))
+
     app.add_api_route("/healthz", healthz, methods=["GET"])
     app.add_api_route("/readyz", readyz, methods=["GET"])
     app.add_api_route("/api/v1/csrf", get_csrf, methods=["GET"])
@@ -632,6 +875,16 @@ def create_cloud_app(
     app.add_api_route("/api/v1/worker/schedules/{schedule_id}/resume", worker_resume_schedule, methods=["POST"])
     app.add_api_route("/api/v1/worker/jobs", worker_list_jobs, methods=["GET"])
     app.add_api_route("/api/v1/worker/jobs", worker_enqueue_job, methods=["POST"])
+    app.add_api_route("/api/v1/agents/pairing-codes", agents_create_pairing, methods=["POST"])
+    app.add_api_route("/api/v1/agents", agents_list, methods=["GET"])
+    app.add_api_route("/api/v1/agents/{agent_id}/revoke", agents_revoke, methods=["POST"])
+    app.add_api_route("/api/v1/agents/jobs", agents_list_jobs, methods=["GET"])
+    app.add_api_route("/api/v1/agents/jobs", agents_enqueue_job, methods=["POST"])
+    app.add_api_route("/api/v1/agents/jobs/{job_id}/cancel", agents_cancel_job, methods=["POST"])
+    app.add_api_route("/api/v1/agent/pair/exchange", agent_pair_exchange, methods=["POST"])
+    app.add_api_route("/api/v1/agent/jobs/poll", agent_poll_jobs, methods=["POST"])
+    app.add_api_route("/api/v1/agent/jobs/{job_id}/heartbeat", agent_heartbeat_job, methods=["POST"])
+    app.add_api_route("/api/v1/agent/jobs/{job_id}/complete", agent_complete_job, methods=["POST"])
     app.add_api_route("/api/v1/ai/{subpath:path}", ai_dispatch, methods=["GET", "POST"])
     app.add_api_route("/api/v1/workspace/factory/jobs/{job_id}/download", workspace_factory_download, methods=["GET"])
     app.add_api_route("/api/v1/workspace/invoices/{invoice_id}/pdf", workspace_invoice_pdf, methods=["GET"])
