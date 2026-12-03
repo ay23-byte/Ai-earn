@@ -35,21 +35,35 @@ services:
       retries: 12
 
   minio-init:
-    image: minio/mc:latest
+    build:
+      context: .
+      target: runtime
     depends_on:
       minio:
         condition: service_healthy
     environment:
-      MINIO_ROOT_USER: ${STAGING_S3_ACCESS_KEY:-minio_staging_user}
-      MINIO_ROOT_PASSWORD: ${STAGING_S3_SECRET_KEY:-minio_staging_secret_pw}
+      AWS_ACCESS_KEY_ID: ${STAGING_S3_ACCESS_KEY:-minio_staging_user}
+      AWS_SECRET_ACCESS_KEY: ${STAGING_S3_SECRET_KEY:-minio_staging_secret_pw}
+      AWS_DEFAULT_REGION: us-east-1
+      AI_EARN_S3_ENDPOINT_URL: http://minio:9000
       AI_EARN_S3_BUCKET: ${AI_EARN_S3_BUCKET:-ai-earn-staging}
-    entrypoint:
-      - /bin/sh
+    command:
+      - python
       - -c
       - |
-        mc alias set staging http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" &&
-        mc mb --ignore-existing "staging/$$AI_EARN_S3_BUCKET" &&
-        mc anonymous set none "staging/$$AI_EARN_S3_BUCKET"
+        import os, boto3
+        from botocore.config import Config
+        from botocore.exceptions import ClientError
+        s3 = boto3.client(
+            "s3",
+            endpoint_url=os.environ["AI_EARN_S3_ENDPOINT_URL"],
+            config=Config(s3={"addressing_style": "path"}),
+        )
+        bucket = os.environ["AI_EARN_S3_BUCKET"]
+        try:
+            s3.head_bucket(Bucket=bucket)
+        except ClientError:
+            s3.create_bucket(Bucket=bucket)
     restart: "no"
 
   migrate:
