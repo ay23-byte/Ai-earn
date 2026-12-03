@@ -591,6 +591,73 @@ class TestCloudAPIFastAPI(unittest.TestCase):
             )
             self.assertEqual(with_tls.status_code, 200)
 
+    @unittest.skipUnless(_HAS_FASTAPI, "FastAPI/httpx not installed")
+    def test_cloud_api_observability_endpoints_and_request_id(self) -> None:
+        from fastapi.testclient import TestClient
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            priv = Path(tmp) / "priv"
+            if os.name == "nt":
+                from ai_earn.windows_security import create_private_directory
+
+                create_private_directory(priv)
+            else:
+                priv.mkdir(mode=0o700)
+            auth_store = AuthStorage(priv / "auth.sqlite3")
+            state_store = StateStorage(priv / "state.sqlite3", create=True, confirmed=True)
+            for ver in range(2, LATEST_SCHEMA_VERSION + 1):
+                migrate = getattr(state_store, f"migrate_to_v{ver}")
+                backup_path = priv / f"before-v{ver}.sqlite3"
+                migrate(backup_path, confirmed=True)
+            auth_service = AuthService(auth_store)
+            ops_token = "ops-telemetry-token-0123456789abcdef0123"
+            sec = CloudSecurityConfig(
+                allowed_hosts=frozenset({"testserver"}),
+                allowed_origins=frozenset({"http://testserver"}),
+                require_https_cookies=False,
+            )
+            app = create_cloud_app(
+                auth_service,
+                state_store,
+                artifact_store=InMemoryArtifactStore(),
+                security_config=sec,
+                environ={"AI_EARN_OPS_TOKEN": ops_token},
+            )
+            client = TestClient(app)
+
+            ready = client.get("/readyz")
+            self.assertEqual(ready.status_code, 200)
+            self.assertIn("X-Request-Id", ready.headers)
+            self.assertIn("db_latency_ms", ready.json()["data"])
+            self.assertTrue(ready.json()["data"]["storage_ok"])
+
+            # Fail closed without auth or ops token
+            self.assertEqual(client.get("/api/v1/ops/metrics").status_code, 401)
+            self.assertEqual(client.get("/api/v1/ops/metrics.prom").status_code, 401)
+            self.assertEqual(client.get("/api/v1/ops/alerts").status_code, 401)
+            self.assertEqual(
+                client.get("/api/v1/ops/metrics", headers={"Authorization": "Bearer wrong"}).status_code,
+                401,
+            )
+
+            # Authorized via Bearer ops token
+            ops_headers = {"Authorization": f"Bearer {ops_token}"}
+            snap_resp = client.get("/api/v1/ops/metrics", headers=ops_headers)
+            self.assertEqual(snap_resp.status_code, 200)
+            snap = snap_resp.json()["data"]
+            self.assertTrue(snap["live_blocked"])
+            self.assertTrue(snap["health"]["db_ok"])
+            self.assertGreaterEqual(snap["http"]["total_requests"], 1)
+
+            prom_resp = client.get("/api/v1/ops/metrics.prom", headers=ops_headers)
+            self.assertEqual(prom_resp.status_code, 200)
+            self.assertIn("ai_earn_db_up 1", prom_resp.text)
+            self.assertIn("ai_earn_http_requests_total", prom_resp.text)
+
+            alerts_resp = client.get("/api/v1/ops/alerts", headers=ops_headers)
+            self.assertEqual(alerts_resp.status_code, 200)
+            self.assertEqual(alerts_resp.json()["data"]["summary"]["critical"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sys
 import time
 from dataclasses import dataclass, field
@@ -18,6 +19,7 @@ from typing import Any, TextIO
 
 _LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
 _REDACTED = "[REDACTED]"
+_HEX_OR_UUID_SEG = re.compile(r"^[0-9a-fA-F]{16,}$|^[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}$|^\d+$")
 
 
 class LogLevel(str, Enum):
@@ -56,12 +58,53 @@ ALLOWED_EVENTS = {
     "deletion_succeeded",
     "auth_success",
     "auth_failure",
+    "http_request",
+    "http_error",
+    "worker_job_claimed",
+    "worker_job_completed",
+    "worker_job_failed",
+    "worker_lease_recovered",
+    "alert_triggered",
+    "ops_snapshot",
+    "cost_recorded",
 }
+
+
+def sanitize_route_label(path: str) -> str:
+    """Normalize dynamic IDs in HTTP paths for low-cardinality logs and metrics."""
+    if not isinstance(path, str) or not path:
+        return "/"
+    clean = path.split("?", 1)[0].strip()
+    if not clean.startswith("/"):
+        clean = "/" + clean
+    parts: list[str] = []
+    for seg in clean.split("/"):
+        if not seg:
+            continue
+        if _HEX_OR_UUID_SEG.fullmatch(seg) or seg.startswith(("aep_", "aea_", "aej_")):
+            parts.append(":id")
+        else:
+            parts.append(seg[:48])
+    return "/" + "/".join(parts)
 
 
 def _redact_value(key: str, value: Any) -> Any:
     """Redact sensitive keys without leaking value."""
-    sensitive = {"password", "token", "secret", "hash", "recovery", "api_key", "webhook_secret", "db", "path"}
+    sensitive = {
+        "password",
+        "token",
+        "secret",
+        "hash",
+        "recovery",
+        "api_key",
+        "webhook_secret",
+        "db",
+        "path",
+        "dsn",
+        "authorization",
+        "cookie",
+        "session",
+    }
     lk = key.lower()
     if any(s in lk for s in sensitive):
         if isinstance(value, (str, bytes)):

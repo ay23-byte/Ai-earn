@@ -32,4 +32,6 @@ Production configuration is fail-closed: missing or insecure values fail validat
 | `AI_EARN_ALLOW_INSECURE_HTTP_COOKIES` | Must NOT be `1` in production (`__Host-ai_earn_session` enforced) | Disallowed |
 | `AI_EARN_LOCAL_AGENTS_ENABLED` | Set to `0` to globally disable outbound local-agent pairing/polling | Optional (`1`) |
 | `AI_EARN_LIVE_PAYMENTS_ENABLED` | Must remain disabled (`live_blocked: true` until M11 sign-off) | Blocked |
+| `AI_EARN_OPS_TOKEN` | Optional `>=32`-char Bearer token for headless Prometheus/ops scraping (`/api/v1/ops/*`) | Optional |
+| `AI_EARN_ALERT_WEBHOOK_URL` | Optional `https://` alert webhook used by `tools.ops_status --dispatch-alerts` | Optional |
 | `AI_EARN_GOOGLE_CLIENT_ID` / `AI_EARN_GITHUB_TOKEN` | Optional connector credentials via process env only | Optional |

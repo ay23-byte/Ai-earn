@@ -232,3 +232,45 @@ docker compose -f docker-compose.staging.yml run --rm --no-deps \
 - `CloudWorker.claim_next_job()` (and PostgreSQL `SECURITY DEFINER` `ai_earn_claim_next_worker_job`) automatically re-queues expired `status='leased'` jobs (`lease_until <= now` with `attempts < max_attempts`) and fails exhausted leases (`attempts >= max_attempts`).
 - Stale workers attempting to heartbeat or finish a job with an expired `lease_id` are rejected (`False`) via fenced `WHERE id=? AND owner_id=? AND lease_id=?`.
 - For S3 accidental delete/overwrite recovery, verify `get_bucket_versioning` is `Enabled`, locate the clean `VersionId` via `list_object_versions`, and restore via `get_object(VersionId=...)` -> `put_object` with SHA-256 verification.
+
+---
+
+## Runbook 12 — Cloud Observability, Alerts, Cost Visibility & Incident Response (PR #112)
+
+### 1. Telemetry & Endpoints
+- **Structured JSON Logs (`stderr`):** `ai_earn/structured_logging.py` enforces an explicit `ALLOWED_EVENTS` allowlist (`http_request`, `http_error`, `worker_job_completed`, `worker_job_failed`, `worker_lease_recovered`, `alert_triggered`, etc.), attaches `X-Request-Id` correlation IDs across Cloud API responses, collapses dynamic path IDs (`:id`), and SHA-redacts secrets, tokens, cookies, DSNs, and raw database paths.
+- **Readiness & Health:**
+  - `GET /healthz` — process liveness probe.
+  - `GET /readyz` — fail-closed PostgreSQL + Auth + S3 readiness probe returning `schema_version`, `db_latency_ms`, `storage_ok`, and `storage_latency_ms` (`503` if degraded).
+- **Protected Ops Metrics & Alerts** (require Host allowlist + TLS + either an authenticated session cookie or `Authorization: Bearer <AI_EARN_OPS_TOKEN>` with length `>= 32`):
+  - `GET /api/v1/ops/metrics` — full JSON snapshot (HTTP p50/p95/p99 latency & 4xx/5xx error rate, worker cycle & queue depth/age/expired-lease counts, DB/S3 health & latency, local cost/usage telemetry, active alerts).
+  - `GET /api/v1/ops/metrics.prom` — Prometheus text exposition (`ai_earn_db_up`, `ai_earn_db_probe_latency_ms`, `ai_earn_storage_up`, `ai_earn_http_requests_total`, `ai_earn_http_errors_5xx_total`, `ai_earn_http_latency_ms_p95`, `ai_earn_worker_queue_depth`, `ai_earn_worker_expired_leases`, `ai_earn_estimated_cost_paise`, `ai_earn_alerts_active`).
+  - `GET /api/v1/ops/alerts` — active threshold alerts and severity summary.
+
+### 2. Operator CLI (`tools.ops_status`)
+```sh
+# Print one-line operational status
+python -m tools.ops_status
+
+# Full JSON operational + cost visibility snapshot
+python -m tools.ops_status --json
+
+# Prometheus text output or CI/cron alert check (exits 1 if any critical alert is active)
+python -m tools.ops_status --prometheus
+python -m tools.ops_status --check-alerts --dispatch-alerts
+```
+
+### 3. Alert Thresholds & Incident Response Matrix
+
+| Alert ID | Severity | Default Threshold | Immediate Triage & Remediation |
+|---|---|---|---|
+| `db_unavailable` | `critical` (P1) | `health.db_ok == False` | Check managed PostgreSQL connectivity, TLS `sslmode=verify-full`, `ai_earn_app` role grants, and connection limits. Run `python -m ai_earn.cloud_api preflight --check-live`. |
+| `storage_unavailable` | `critical` (P1) | `health.storage_ok == False` | Verify S3 bucket reachability, IAM role credentials, KMS key policy, and `AI_EARN_S3_*` env vars. |
+| `http_5xx_rate_high` | `critical` (P1) | `> 5%` (`>= 20` reqs) | Inspect redacted `http_error` logs by `request_id`; check recent deploy SHA, DB readiness, and roll back via `cloud_production.yml` (`action=rollback`) if persistent. |
+| `http_p95_latency_high` | `warning` (P2) | `p95 > 1500ms` | Compare `db_latency_ms` vs `storage_latency_ms` in `/readyz` and `/api/v1/ops/metrics` (`routes` breakdown) to isolate slow query vs S3 latency. |
+| `worker_queue_backlog` / `worker_queue_stale` | `warning` (P2) | `> 100` queued or `> 300s` old | Verify `worker` container liveness (`docker compose ps`), check `worker_job_failed` logs, and scale worker replica or pause noisy schedule (`POST /api/v1/worker/schedules/{id}/pause`). |
+| `worker_expired_leases_detected` / `worker_failed_jobs_high` | `warning` (P2) | `>= 1` expired / `>= 5` failed | Confirm automatic lease recovery in next `CloudWorker.claim_next_job()` cycle; inspect failed job `failure_class` (`transient` vs `permanent`). See Runbook 11. |
+
+### 4. Cost & Usage Visibility
+- `costs` telemetry in `/api/v1/ops/metrics` and `tools.ops_status --json` summarizes tracked runtime units (`worker_job_runs`, `s3_put_bytes`, `connector_calls`, `ai_tokens_*`) and database `ai_token_usage` totals (`cost_basis: "local_telemetry"`, `estimated_only: true`, `currency: "INR"`).
+- Reconcile estimated telemetry against cloud provider billing consoles (managed PostgreSQL, S3 storage/KMS requests, and AI provider dashboards) weekly; never treat `local_telemetry` estimates as authoritative invoices.
