@@ -157,6 +157,12 @@ _POSTGRES_WORKER_RLS = (
         "LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$ "
         "DECLARE v_id TEXT; v_owner_id TEXT; "
         "BEGIN "
+        "UPDATE worker_jobs SET status = 'failed', lease_id = NULL, lease_until = NULL, "
+        "failure_class = 'transient', error_detail = 'worker lease expired after max attempts', updated_at = p_ts "
+        "WHERE status = 'leased' AND lease_until IS NOT NULL AND lease_until <= p_ts AND attempts >= max_attempts; "
+        "UPDATE worker_jobs SET status = 'queued', lease_id = NULL, lease_until = NULL, "
+        "available_at = p_ts, failure_class = 'transient', error_detail = 'worker lease expired; recovered', updated_at = p_ts "
+        "WHERE status = 'leased' AND lease_until IS NOT NULL AND lease_until <= p_ts AND attempts < max_attempts; "
         "SELECT w.id, w.owner_id INTO v_id, v_owner_id FROM worker_jobs w "
         "WHERE w.status = 'queued' AND w.available_at <= p_ts AND w.attempts < w.max_attempts "
         "ORDER BY w.available_at ASC, w.created_at ASC, w.id ASC "
@@ -200,7 +206,7 @@ class _SqliteWorkerStore:
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self._path, isolation_level="IMMEDIATE")
+        conn = sqlite3.connect(self._path, timeout=30.0, isolation_level="IMMEDIATE")
         conn.row_factory = sqlite3.Row
         try:
             yield conn
@@ -486,6 +492,47 @@ class CloudWorker:
                 created_jobs.append(job_id)
         return created_jobs
 
+    def requeue_expired_leases(
+        self,
+        *,
+        now: int | None = None,
+        owner_id: str | None = None,
+    ) -> int:
+        """Recover expired worker leases by re-queuing retryable jobs or failing exhausted ones."""
+        ts = int(self._clock()) if now is None else int(now)
+        if owner_id is not None:
+            _validate_owner_id(owner_id)
+        if _is_postgres_store(self._state) and owner_id is None:
+            return 0
+        with self._worker_tx(owner_id) as conn:
+            if owner_id is not None:
+                conn.execute(
+                    "UPDATE worker_jobs SET status='failed', lease_id=NULL, lease_until=NULL, "
+                    "failure_class='transient', error_detail='worker lease expired after max attempts', updated_at=? "
+                    "WHERE owner_id=? AND status='leased' AND lease_until IS NOT NULL AND lease_until <= ? AND attempts >= max_attempts",
+                    (ts, owner_id, ts),
+                )
+                cur = conn.execute(
+                    "UPDATE worker_jobs SET status='queued', lease_id=NULL, lease_until=NULL, "
+                    "available_at=?, failure_class='transient', error_detail='worker lease expired; recovered', updated_at=? "
+                    "WHERE owner_id=? AND status='leased' AND lease_until IS NOT NULL AND lease_until <= ? AND attempts < max_attempts",
+                    (ts, ts, owner_id, ts),
+                )
+            else:
+                conn.execute(
+                    "UPDATE worker_jobs SET status='failed', lease_id=NULL, lease_until=NULL, "
+                    "failure_class='transient', error_detail='worker lease expired after max attempts', updated_at=? "
+                    "WHERE status='leased' AND lease_until IS NOT NULL AND lease_until <= ? AND attempts >= max_attempts",
+                    (ts, ts),
+                )
+                cur = conn.execute(
+                    "UPDATE worker_jobs SET status='queued', lease_id=NULL, lease_until=NULL, "
+                    "available_at=?, failure_class='transient', error_detail='worker lease expired; recovered', updated_at=? "
+                    "WHERE status='leased' AND lease_until IS NOT NULL AND lease_until <= ? AND attempts < max_attempts",
+                    (ts, ts, ts),
+                )
+            return int(cur.rowcount)
+
     def claim_next_job(
         self,
         *,
@@ -508,6 +555,32 @@ class CloudWorker:
                 ).fetchone()
             return dict(row) if row is not None else None
         with self._worker_tx(owner_id) as conn:
+            if owner_id is not None:
+                conn.execute(
+                    "UPDATE worker_jobs SET status='failed', lease_id=NULL, lease_until=NULL, "
+                    "failure_class='transient', error_detail='worker lease expired after max attempts', updated_at=? "
+                    "WHERE owner_id=? AND status='leased' AND lease_until IS NOT NULL AND lease_until <= ? AND attempts >= max_attempts",
+                    (ts, owner_id, ts),
+                )
+                conn.execute(
+                    "UPDATE worker_jobs SET status='queued', lease_id=NULL, lease_until=NULL, "
+                    "available_at=?, failure_class='transient', error_detail='worker lease expired; recovered', updated_at=? "
+                    "WHERE owner_id=? AND status='leased' AND lease_until IS NOT NULL AND lease_until <= ? AND attempts < max_attempts",
+                    (ts, ts, owner_id, ts),
+                )
+            else:
+                conn.execute(
+                    "UPDATE worker_jobs SET status='failed', lease_id=NULL, lease_until=NULL, "
+                    "failure_class='transient', error_detail='worker lease expired after max attempts', updated_at=? "
+                    "WHERE status='leased' AND lease_until IS NOT NULL AND lease_until <= ? AND attempts >= max_attempts",
+                    (ts, ts),
+                )
+                conn.execute(
+                    "UPDATE worker_jobs SET status='queued', lease_id=NULL, lease_until=NULL, "
+                    "available_at=?, failure_class='transient', error_detail='worker lease expired; recovered', updated_at=? "
+                    "WHERE status='leased' AND lease_until IS NOT NULL AND lease_until <= ? AND attempts < max_attempts",
+                    (ts, ts, ts),
+                )
             lock_clause = " FOR UPDATE OF worker_jobs SKIP LOCKED" if is_pg else ""
             if owner_id is not None:
                 row = conn.execute(

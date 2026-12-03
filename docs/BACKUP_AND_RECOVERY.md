@@ -134,6 +134,9 @@ When running in cloud/staging mode (`AI_EARN_STORAGE_BACKEND=postgres`, `AI_EARN
 
   # Full disposable pg_dump -> fresh DB restore -> parity & RLS verification -> drop
   AI_EARN_POSTGRES_ADMIN_DSN="postgresql://postgres:...@host:5432/ai_earn_staging" \
-    python -m tools.postgres_backup_drill --full-restore-drill --json
+    python -m tools.postgres_backup_drill --full-restore-drill --require-archive-mode --json
   ```
+- **S3 Versioned Artifact Recovery Drill (`tools/phase5_rehearsal.py`):**
+  - Staging (`docker-compose.staging.yml`) configures MinIO bucket versioning (`Status: Enabled`) and `postgresql-client` inside the `runtime` image.
+  - `verify_s3_artifact_recovery()` confirms versioning is enabled, writes a ZIP artifact (`PK` + SHA-256), simulates accidental overwrite + delete (`DeleteMarker`), confirms `head_object` fails closed, recovers the prior `VersionId` via `list_object_versions` + `get_object(VersionId=...)`, restores the head object, and validates byte-for-byte SHA-256 parity.
 - **Stale Restore Guard:** Just like SQLite restores, restoring PostgreSQL to an earlier PITR timestamp must be followed by revoking active rows in `sessions` and alerting affected accounts if recovery codes rotated after the restore point.

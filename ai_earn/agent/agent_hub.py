@@ -234,7 +234,7 @@ class _SqliteAgentStore:
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self._path, isolation_level="IMMEDIATE")
+        conn = sqlite3.connect(self._path, timeout=30.0, isolation_level="IMMEDIATE")
         conn.row_factory = sqlite3.Row
         try:
             yield conn

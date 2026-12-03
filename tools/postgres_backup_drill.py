@@ -56,6 +56,15 @@ def verify_postgres_backup_readiness(
     active_rls = {
         str(r[0]) for r in rls_rows if bool(r[1]) and bool(r[2])
     }
+    present_tables = {str(r[0]) for r in rls_rows}
+    extra_rls_tables = {
+        "worker_jobs",
+        "agent_schedules",
+        "local_agent_pairing_codes",
+        "local_agents",
+        "local_agent_jobs",
+    } & present_tables
+    expected_rls = expected_rls | extra_rls_tables
     missing_rls = sorted(expected_rls - active_rls)
 
     issues: list[str] = []
@@ -81,6 +90,27 @@ def verify_postgres_backup_readiness(
     }
 
 
+def _collect_table_counts(conn: Any) -> dict[str, int]:
+    tables = [
+        "accounts",
+        "sessions",
+        "products",
+        "factory_jobs",
+        "worker_jobs",
+        "state_audit",
+        "state_operations",
+        "local_agents",
+        "local_agent_jobs",
+    ]
+    counts: dict[str, int] = {}
+    for tbl in tables:
+        safe_tbl = validate_sql_identifier(tbl)
+        exists = conn.execute("SELECT to_regclass(%s)", (f"public.{safe_tbl}",)).fetchone()
+        if exists and exists[0] is not None:
+            counts[safe_tbl] = int(conn.execute(f"SELECT COUNT(*) FROM {safe_tbl}").fetchone()[0])
+    return counts
+
+
 def run_disposable_pg_restore_drill(
     admin_dsn: str,
     *,
@@ -99,11 +129,8 @@ def run_disposable_pg_restore_drill(
         primary_report = verify_postgres_backup_readiness(
             admin_conn, require_archive_mode=require_archive_mode
         )
-        primary_counts = {
-            "accounts": int(admin_conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]),
-            "products": int(admin_conn.execute("SELECT COUNT(*) FROM products").fetchone()[0]),
-            "state_audit": int(admin_conn.execute("SELECT COUNT(*) FROM state_audit").fetchone()[0]),
-        }
+        primary_counts = _collect_table_counts(admin_conn)
+        server_ver = int(getattr(getattr(admin_conn, "info", None), "server_version", 160000) or 160000)
         admin_conn.execute(f"CREATE DATABASE {drill_db}")
 
     try:
@@ -113,9 +140,15 @@ def run_disposable_pg_restore_drill(
             check=True,
             timeout=120,
         )
+        dump_sql = dump.stdout
+        if server_ver < 170000:
+            dump_sql = b"\n".join(
+                line for line in dump_sql.splitlines()
+                if not line.strip().startswith(b"SET transaction_timeout =")
+            ) + b"\n"
         subprocess.run(
             ["psql", "-v", "ON_ERROR_STOP=1", drill_dsn],
-            input=dump.stdout,
+            input=dump_sql,
             capture_output=True,
             check=True,
             timeout=120,
@@ -124,11 +157,7 @@ def run_disposable_pg_restore_drill(
             restored_report = verify_postgres_backup_readiness(
                 restored_conn, require_archive_mode=require_archive_mode
             )
-            restored_counts = {
-                "accounts": int(restored_conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]),
-                "products": int(restored_conn.execute("SELECT COUNT(*) FROM products").fetchone()[0]),
-                "state_audit": int(restored_conn.execute("SELECT COUNT(*) FROM state_audit").fetchone()[0]),
-            }
+            restored_counts = _collect_table_counts(restored_conn)
     finally:
         with psycopg.connect(admin_dsn, autocommit=True) as cleanup_conn:
             cleanup_conn.execute(
@@ -172,8 +201,15 @@ def main(argv: list[str] | None = None, environ: Mapping[str, str] | None = None
                 report = verify_postgres_backup_readiness(
                     conn, require_archive_mode=args.require_archive_mode
                 )
+    except subprocess.CalledProcessError as exc:
+        stderr_txt = (exc.stderr or b"").decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else str(exc.stderr or "")
+        safe_detail = stderr_txt.strip().splitlines()[-1][:240] if stderr_txt.strip() else ""
+        if "://" in safe_detail:
+            safe_detail = "<redacted>"
+        print(json.dumps({"ok": False, "error": type(exc).__name__, "detail": safe_detail}), file=sys.stderr)
+        return 1
     except Exception as exc:
-        print(json.dumps({"ok": False, "error": type(exc).__name__}), file=sys.stderr)
+        print(json.dumps({"ok": False, "error": type(exc).__name__, "detail": str(exc)[:200]}), file=sys.stderr)
         return 1
 
     if args.json:
