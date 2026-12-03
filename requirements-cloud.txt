@@ -1,0 +1,8 @@
+# Optional Cloud API, S3 object storage, and HTTP test client dependencies
+# (Phase 5 PR #106). NOT installed by default and NOT part of the stdlib-only
+# local desktop runtime. Install explicitly for cloud API / S3 / worker roles:
+#   python -m pip install -r requirements-cloud.txt
+fastapi==0.165.0
+uvicorn==0.55.0
+boto3==1.44.18
+httpx==0.29.0

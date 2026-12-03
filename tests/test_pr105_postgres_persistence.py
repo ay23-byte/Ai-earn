@@ -110,16 +110,28 @@ class _FakeRawConnection:
         return None
 
 
+def _private_dir(tmp: str) -> Path:
+    priv = Path(tmp) / "private"
+    if os.name == "nt":
+        from ai_earn.windows_security import create_private_directory
+
+        create_private_directory(priv)
+    else:
+        priv.mkdir(mode=0o700)
+    return priv
+
+
 class PostgresSchemaParityTests(unittest.TestCase):
     def test_postgres_schema_parity_with_sqlite_v33(self) -> None:
         pg_schema = build_postgres_schema()
-        with tempfile.TemporaryDirectory() as tmp:
-            auth_db = Path(tmp) / "auth.db"
-            state_db = Path(tmp) / "state.db"
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            priv = _private_dir(tmp)
+            auth_db = priv / "auth.db"
+            state_db = priv / "state.db"
             AuthStorage(auth_db, create=True)
             state_store = StateStorage(state_db, create=True, confirmed=True)
             for v in range(2, LATEST_SCHEMA_VERSION + 1):
-                getattr(state_store, f"migrate_to_v{v}")(Path(tmp) / f"bak_v{v}.sqlite3", confirmed=True)
+                getattr(state_store, f"migrate_to_v{v}")(priv / f"bak_v{v}.sqlite3", confirmed=True)
 
             with sqlite3.connect(auth_db) as ac:
                 sqlite_auth_tables = {
@@ -293,11 +305,12 @@ class PostgresAdapterUnitTests(unittest.TestCase):
                     }
                 )
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            priv = _private_dir(tmp)
             auth_store, state_store = create_storage_stores(
                 {},
-                auth_db=Path(tmp) / "auth.db",
-                state_db=Path(tmp) / "state.db",
+                auth_db=priv / "auth.db",
+                state_db=priv / "state.db",
                 create=True,
                 confirmed=True,
             )

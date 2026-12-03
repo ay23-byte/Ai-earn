@@ -1,0 +1,598 @@
+"""FastAPI Cloud API modular monolith preserving all Phase 4 web security invariants."""
+
+import json
+import os
+import secrets
+from typing import TYPE_CHECKING, Any, Mapping
+
+from ..ai_api import AIWorkspaceAPI
+from ..auth import AccessDenied, AuthError
+from ..dashboard_metrics import DashboardMetrics
+from ..storage.artifact_store import ArtifactStore
+from ..storage.backend import check_integrity, schema_version
+from ..worker.cloud_worker import CloudWorker, CloudWorkerError
+from ..workspace_api import WorkspaceAPI
+from .security import (
+    CSRF_COOKIE,
+    MAX_BODY,
+    MAX_IMPORT_BODY,
+    SECURITY_HEADERS,
+    SESSION_COOKIE,
+    SESSION_MAX_AGE,
+    CloudSecurityConfig,
+    load_cloud_security_config,
+)
+
+if TYPE_CHECKING:
+    from typing import Any as FastAPIRequest
+else:
+    try:
+        from fastapi import Request as FastAPIRequest
+    except ImportError:
+        FastAPIRequest = Any
+
+
+class CloudAPIUnavailable(RuntimeError):
+    """Raised when optional FastAPI dependencies are not installed."""
+
+
+def _import_fastapi() -> tuple[Any, Any, Any, Any]:
+    try:
+        fastapi = __import__("fastapi")
+        responses = __import__("fastapi.responses", fromlist=["JSONResponse", "Response"])
+        return fastapi.FastAPI, fastapi.Request, responses.JSONResponse, responses.Response
+    except ImportError as exc:
+        raise CloudAPIUnavailable(
+            "FastAPI is not installed; install requirements-cloud.txt to run the Cloud API."
+        ) from exc
+
+
+def create_cloud_app(
+    auth_service: Any,
+    state_storage: Any,
+    *,
+    artifact_store: ArtifactStore | None = None,
+    worker: CloudWorker | None = None,
+    security_config: CloudSecurityConfig | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> Any:
+    """Construct the hardened FastAPI Cloud API wrapping Auth, Workspace, AI, and Worker."""
+    FastAPI, req_cls, JSONResponse, Response = _import_fastapi()
+    if globals().get("FastAPIRequest") is Any:
+        globals()["FastAPIRequest"] = req_cls
+    env = os.environ if environ is None else environ
+    sec = security_config if security_config is not None else load_cloud_security_config(env)
+
+    workspace_api = WorkspaceAPI(auth_service, state_storage, artifact_store=artifact_store)
+    ai_api = AIWorkspaceAPI(auth_service, state_storage)
+    metrics = DashboardMetrics(auth_service, state_storage)
+    cloud_worker = worker if worker is not None else CloudWorker(state_storage, artifact_store=artifact_store)
+
+    app = FastAPI(title="Ai-earn Cloud API", docs_url=None, redoc_url=None, openapi_url=None)
+
+    def _apply_security_headers(resp: Any) -> Any:
+        for header, value in SECURITY_HEADERS.items():
+            resp.headers[header] = value
+        return resp
+
+    def _error(status: int, code: str, message: str) -> Any:
+        resp = JSONResponse(
+            status_code=status,
+            content={"ok": False, "data": None, "error": {"code": code, "message": message}},
+        )
+        return _apply_security_headers(resp)
+
+    def _ok(data: Any, *, status: int = 200) -> Any:
+        resp = JSONResponse(status_code=status, content={"ok": True, "data": data, "error": None})
+        return _apply_security_headers(resp)
+
+    def _set_session_cookie(resp: Any, token: str) -> None:
+        resp.set_cookie(
+            key=SESSION_COOKIE,
+            value=token,
+            max_age=SESSION_MAX_AGE,
+            path="/",
+            secure=sec.require_https_cookies,
+            httponly=True,
+            samesite="strict",
+        )
+
+    def _clear_session_cookie(resp: Any) -> None:
+        resp.set_cookie(
+            key=SESSION_COOKIE,
+            value="",
+            max_age=0,
+            path="/",
+            secure=sec.require_https_cookies,
+            httponly=True,
+            samesite="strict",
+        )
+
+    def _session_token(request: Any) -> str:
+        return str(request.cookies.get(SESSION_COOKIE, "") or "")
+
+    def _check_api_guards(request: Any, *, mutating: bool) -> Any:
+        host = str(request.headers.get("host", ""))
+        if not sec.host_allowed(host):
+            return _error(403, "host_rejected", "Host is not in allowlist.")
+        if mutating:
+            origin = str(request.headers.get("origin", ""))
+            if not sec.origin_allowed(origin):
+                return _error(403, "origin_rejected", "Cross-origin requests are not allowed.")
+            csrf_cookie = str(request.cookies.get(CSRF_COOKIE, "") or "")
+            csrf_header = str(request.headers.get("x-csrf-token", "") or "")
+            if not sec.csrf_valid(csrf_cookie, csrf_header):
+                return _error(403, "csrf_rejected", "Refresh the page and try again.")
+        return None
+
+    async def _read_json_body(request: Any, *, max_bytes: int = MAX_BODY) -> tuple[Any, Any]:
+        raw_cl = request.headers.get("content-length")
+        if raw_cl is not None:
+            if not str(raw_cl).isdigit() or int(raw_cl) > max_bytes:
+                return None, _error(413, "payload_too_large", "Request body exceeds maximum allowed size.")
+        raw = await request.body()
+        if len(raw) > max_bytes:
+            return None, _error(413, "payload_too_large", "Request body exceeds maximum allowed size.")
+        if not raw:
+            return None, _error(400, "invalid_request", "A valid JSON object is required.")
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return None, _error(400, "invalid_request", "A valid JSON object is required.")
+        if not isinstance(parsed, dict):
+            return None, _error(400, "invalid_request", "A valid JSON object is required.")
+        return parsed, None
+
+    async def healthz() -> Any:
+        return _ok({"status": "alive", "service": "ai-earn-cloud-api"})
+
+    async def readyz() -> Any:
+        try:
+            with state_storage.transaction() as conn:
+                ver = schema_version(conn)
+                integ = check_integrity(conn)
+            if ver < 2 or integ != "ok":
+                return _error(503, "not_ready", "Database schema is not ready.")
+            if artifact_store is not None:
+                hc = getattr(artifact_store, "healthcheck", None)
+                if callable(hc) and not hc():
+                    return _error(503, "not_ready", "Artifact storage is unreachable.")
+            return _ok({"status": "ready", "schema_version": ver})
+        except Exception:
+            return _error(503, "not_ready", "Database connectivity check failed.")
+
+    async def get_csrf(request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=False)
+        if guard is not None:
+            return guard
+        token = secrets.token_urlsafe(32)
+        resp = _ok({"csrf_token": token})
+        resp.set_cookie(
+            key=CSRF_COOKIE,
+            value=token,
+            path="/",
+            secure=sec.require_https_cookies,
+            httponly=False,
+            samesite="strict",
+        )
+        return resp
+
+    async def get_me(request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=False)
+        if guard is not None:
+            return guard
+        try:
+            profile = auth_service.profile(_session_token(request))
+            return _ok({"account": profile})
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in to continue.")
+
+    async def get_metrics(request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=False)
+        if guard is not None:
+            return guard
+        token = _session_token(request)
+        try:
+            auth_service.profile(token)
+            data = metrics.get(token)
+            return _ok(
+                {
+                    "format": "ai-earn-dashboard-snapshot",
+                    "version": 1,
+                    "exported_at": data.get("generated_at"),
+                    "metrics": data,
+                }
+            )
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in to continue.")
+        except Exception:
+            return _error(503, "metrics_unavailable", "Dashboard metrics are temporarily unavailable.")
+
+    async def auth_register(request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=True)
+        if guard is not None:
+            return guard
+        payload, err = await _read_json_body(request)
+        if err is not None or payload is None:
+            return err
+        if (
+            not set(payload).issubset({"username", "password", "display_name"})
+            or "username" not in payload
+            or "password" not in payload
+        ):
+            return _error(400, "invalid_request", "Username and password are required.")
+        try:
+            recovery_code = auth_service.register(
+                payload["username"],
+                payload["password"],
+                payload.get("display_name") or None,
+            )
+            token = auth_service.login(payload["username"], payload["password"])
+            profile = auth_service.profile(token)
+            resp = _ok({"account": profile, "recovery_code": recovery_code}, status=201)
+            _set_session_cookie(resp, token)
+            return resp
+        except AuthError as exc:
+            return _error(400, "registration_failed", str(exc))
+        except Exception:
+            return _error(503, "authentication_unavailable", "Registration is temporarily unavailable.")
+
+    async def auth_login(request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=True)
+        if guard is not None:
+            return guard
+        payload, err = await _read_json_body(request)
+        if err is not None or payload is None:
+            return err
+        if set(payload) != {"username", "password"}:
+            return _error(400, "invalid_request", "Username and password are required.")
+        try:
+            token = auth_service.login(payload["username"], payload["password"])
+            profile = auth_service.profile(token)
+            resp = _ok({"account": profile})
+            _set_session_cookie(resp, token)
+            return resp
+        except AuthError:
+            return _error(401, "invalid_credentials", "Invalid username or password, or sign-in temporarily limited.")
+        except Exception:
+            return _error(503, "authentication_unavailable", "Sign-in is temporarily unavailable.")
+
+    async def auth_logout(request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=True)
+        if guard is not None:
+            return guard
+        payload, err = await _read_json_body(request)
+        if err is not None or payload is None:
+            return err
+        if payload:
+            return _error(400, "invalid_request", "Logout does not accept a request body.")
+        token = _session_token(request)
+        try:
+            if token:
+                auth_service.logout(token)
+        except Exception:
+            pass
+        resp = _ok({"signed_out": True})
+        _clear_session_cookie(resp)
+        return resp
+
+    async def auth_recover(request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=True)
+        if guard is not None:
+            return guard
+        payload, err = await _read_json_body(request)
+        if err is not None or payload is None:
+            return err
+        if set(payload) != {"username", "recovery_code", "new_password"}:
+            return _error(400, "invalid_request", "Username, recovery code, and new password are required.")
+        try:
+            new_code = auth_service.recover(
+                payload["username"], payload["recovery_code"], payload["new_password"]
+            )
+            return _ok({"recovered": True, "recovery_code": new_code})
+        except AuthError as exc:
+            return _error(400, "recovery_failed", str(exc))
+        except Exception:
+            return _error(503, "authentication_unavailable", "Account recovery is temporarily unavailable.")
+
+    async def auth_profile(request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=True)
+        if guard is not None:
+            return guard
+        token = _session_token(request)
+        try:
+            auth_service.profile(token)
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in to continue.")
+        payload, err = await _read_json_body(request)
+        if err is not None or payload is None:
+            return err
+        if set(payload) != {"display_name"}:
+            return _error(400, "invalid_request", "display_name is required.")
+        try:
+            auth_service.set_display_name(token, payload["display_name"], confirmed=True)
+            profile = auth_service.profile(token)
+            return _ok({"account": profile})
+        except AuthError as exc:
+            return _error(400, "invalid_request", str(exc))
+        except Exception:
+            return _error(503, "authentication_unavailable", "Profile update is temporarily unavailable.")
+
+    async def worker_list_schedules(request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=False)
+        if guard is not None:
+            return guard
+        try:
+            owner_id = str(auth_service.profile(_session_token(request))["id"])
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in to continue.")
+        return _ok({"items": cloud_worker.list_schedules(owner_id)})
+
+    async def worker_create_schedule(request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=True)
+        if guard is not None:
+            return guard
+        try:
+            owner_id = str(auth_service.profile(_session_token(request))["id"])
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in to continue.")
+        payload, err = await _read_json_body(request)
+        if err is not None or payload is None:
+            return err
+        if not set(payload).issubset({"job_type", "interval_seconds", "payload"}) or "job_type" not in payload:
+            return _error(400, "invalid_request", "Valid job_type is required.")
+        try:
+            sched_id = cloud_worker.create_schedule(
+                owner_id,
+                str(payload["job_type"]),
+                interval_seconds=int(payload.get("interval_seconds", 300)),
+                payload=payload.get("payload"),
+            )
+            return _ok({"schedule_id": sched_id}, status=201)
+        except (CloudWorkerError, TypeError, ValueError) as exc:
+            return _error(400, "invalid_request", str(exc))
+
+    async def worker_pause_schedule(schedule_id: str, request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=True)
+        if guard is not None:
+            return guard
+        try:
+            owner_id = str(auth_service.profile(_session_token(request))["id"])
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in to continue.")
+        payload, err = await _read_json_body(request)
+        if err is not None or payload is None:
+            return err
+        try:
+            sched = cloud_worker.set_schedule_paused(owner_id, schedule_id, paused=True)
+            return _ok({"schedule": sched})
+        except CloudWorkerError as exc:
+            return _error(404, "not_found", str(exc))
+
+    async def worker_resume_schedule(schedule_id: str, request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=True)
+        if guard is not None:
+            return guard
+        try:
+            owner_id = str(auth_service.profile(_session_token(request))["id"])
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in to continue.")
+        payload, err = await _read_json_body(request)
+        if err is not None or payload is None:
+            return err
+        try:
+            sched = cloud_worker.set_schedule_paused(owner_id, schedule_id, paused=False)
+            return _ok({"schedule": sched})
+        except CloudWorkerError as exc:
+            return _error(404, "not_found", str(exc))
+
+    async def worker_list_jobs(request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=False)
+        if guard is not None:
+            return guard
+        try:
+            owner_id = str(auth_service.profile(_session_token(request))["id"])
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in to continue.")
+        return _ok({"items": cloud_worker.list_jobs(owner_id)})
+
+    async def worker_enqueue_job(request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=True)
+        if guard is not None:
+            return guard
+        try:
+            owner_id = str(auth_service.profile(_session_token(request))["id"])
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in to continue.")
+        payload, err = await _read_json_body(request)
+        if err is not None or payload is None:
+            return err
+        if not set(payload).issubset({"job_type", "payload", "approval_id"}) or "job_type" not in payload:
+            return _error(400, "invalid_request", "Valid job_type is required.")
+        try:
+            job_id = cloud_worker.enqueue_job(
+                owner_id,
+                str(payload["job_type"]),
+                payload=payload.get("payload"),
+                approval_id=payload.get("approval_id"),
+            )
+            return _ok({"job_id": job_id}, status=201)
+        except (CloudWorkerError, TypeError, ValueError) as exc:
+            return _error(400, "invalid_request", str(exc))
+
+    async def ai_dispatch(subpath: str, request: FastAPIRequest) -> Any:
+        mutating = request.method != "GET"
+        guard = _check_api_guards(request, mutating=mutating)
+        if guard is not None:
+            return guard
+        token = _session_token(request)
+        try:
+            auth_service.profile(token)
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in to continue.")
+        payload: dict[str, Any] = {}
+        if mutating:
+            parsed, err = await _read_json_body(request)
+            if err is not None or parsed is None:
+                return err
+            payload = parsed
+        status, result = ai_api.dispatch(
+            request.method,
+            request.url.path,
+            token,
+            payload,
+            query=request.url.query,
+            operation_key=request.headers.get("idempotency-key"),
+        )
+        resp = JSONResponse(status_code=status, content=result)
+        return _apply_security_headers(resp)
+
+    async def workspace_factory_download(job_id: str, request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=False)
+        if guard is not None:
+            return guard
+        token = _session_token(request)
+        try:
+            auth_service.profile(token)
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in to continue.")
+        if request.query_params.get("presign") == "1":
+            status, body = workspace_api.factory_package_download_url(token, job_id)
+            resp = JSONResponse(status_code=status, content=body)
+            return _apply_security_headers(resp)
+        status, zip_or_err, filename = workspace_api.factory_package_zip(token, job_id)
+        if status == 200 and isinstance(zip_or_err, bytes):
+            resp = Response(
+                content=zip_or_err,
+                status_code=200,
+                media_type="application/zip",
+                headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            )
+            return _apply_security_headers(resp)
+        resp = JSONResponse(status_code=status, content=zip_or_err)
+        return _apply_security_headers(resp)
+
+    async def workspace_invoice_pdf(invoice_id: str, request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=False)
+        if guard is not None:
+            return guard
+        token = _session_token(request)
+        try:
+            auth_service.profile(token)
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in to continue.")
+        status, payload_or_err, filename = workspace_api.invoice_pdf(token, invoice_id)
+        if status == 200 and isinstance(payload_or_err, bytes):
+            resp = Response(
+                content=payload_or_err,
+                status_code=200,
+                media_type="application/pdf",
+                headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            )
+            return _apply_security_headers(resp)
+        resp = JSONResponse(status_code=status, content=payload_or_err)
+        return _apply_security_headers(resp)
+
+    async def workspace_customers_csv(request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=False)
+        if guard is not None:
+            return guard
+        token = _session_token(request)
+        try:
+            auth_service.profile(token)
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in to continue.")
+        status, csv_or_err = workspace_api.customers_csv(token)
+        if status == 200 and isinstance(csv_or_err, bytes):
+            resp = Response(
+                content=csv_or_err,
+                status_code=200,
+                media_type="text/csv; charset=utf-8",
+                headers={"Content-Disposition": 'attachment; filename="customers.csv"'},
+            )
+            return _apply_security_headers(resp)
+        resp = JSONResponse(status_code=status, content=csv_or_err)
+        return _apply_security_headers(resp)
+
+    async def workspace_analytics_csv(request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=False)
+        if guard is not None:
+            return guard
+        token = _session_token(request)
+        try:
+            auth_service.profile(token)
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in to continue.")
+        try:
+            from_ts = int(request.query_params.get("from_ts", "0"))
+            to_ts = int(request.query_params.get("to_ts", "4102444800"))
+        except ValueError:
+            return _error(400, "invalid_request", "Invalid timestamp filter.")
+        status, csv_or_err = workspace_api.analytics_csv(token, from_ts=from_ts, to_ts=to_ts)
+        if status == 200 and isinstance(csv_or_err, bytes):
+            resp = Response(
+                content=csv_or_err,
+                status_code=200,
+                media_type="text/csv; charset=utf-8",
+                headers={"Content-Disposition": 'attachment; filename="analytics-report.csv"'},
+            )
+            return _apply_security_headers(resp)
+        resp = JSONResponse(status_code=status, content=csv_or_err)
+        return _apply_security_headers(resp)
+
+    async def workspace_dispatch(subpath: str, request: FastAPIRequest) -> Any:
+        mutating = request.method in {"POST", "PATCH"}
+        guard = _check_api_guards(request, mutating=mutating)
+        if guard is not None:
+            return guard
+        token = _session_token(request)
+        try:
+            auth_service.profile(token)
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in to continue.")
+        payload: dict[str, Any] = {}
+        if mutating:
+            max_bytes = (
+                MAX_IMPORT_BODY
+                if request.url.path in {"/api/v1/workspace/settlement/reconcile", "/api/v1/workspace/customers/import"}
+                else MAX_BODY
+            )
+            parsed, err = await _read_json_body(request, max_bytes=max_bytes)
+            if err is not None or parsed is None:
+                return err
+            payload = parsed
+        status, result = workspace_api.dispatch(
+            request.method,
+            request.url.path,
+            token,
+            payload,
+            query=request.url.query,
+            operation_key=request.headers.get("idempotency-key"),
+        )
+        resp = JSONResponse(status_code=status, content=result)
+        return _apply_security_headers(resp)
+
+    app.add_api_route("/healthz", healthz, methods=["GET"])
+    app.add_api_route("/readyz", readyz, methods=["GET"])
+    app.add_api_route("/api/v1/csrf", get_csrf, methods=["GET"])
+    app.add_api_route("/api/v1/me", get_me, methods=["GET"])
+    app.add_api_route("/api/v1/dashboard/metrics", get_metrics, methods=["GET"])
+    app.add_api_route("/api/v1/auth/register", auth_register, methods=["POST"])
+    app.add_api_route("/api/v1/auth/login", auth_login, methods=["POST"])
+    app.add_api_route("/api/v1/auth/logout", auth_logout, methods=["POST"])
+    app.add_api_route("/api/v1/auth/recover", auth_recover, methods=["POST"])
+    app.add_api_route("/api/v1/auth/profile", auth_profile, methods=["POST"])
+    app.add_api_route("/api/v1/worker/schedules", worker_list_schedules, methods=["GET"])
+    app.add_api_route("/api/v1/worker/schedules", worker_create_schedule, methods=["POST"])
+    app.add_api_route("/api/v1/worker/schedules/{schedule_id}/pause", worker_pause_schedule, methods=["POST"])
+    app.add_api_route("/api/v1/worker/schedules/{schedule_id}/resume", worker_resume_schedule, methods=["POST"])
+    app.add_api_route("/api/v1/worker/jobs", worker_list_jobs, methods=["GET"])
+    app.add_api_route("/api/v1/worker/jobs", worker_enqueue_job, methods=["POST"])
+    app.add_api_route("/api/v1/ai/{subpath:path}", ai_dispatch, methods=["GET", "POST"])
+    app.add_api_route("/api/v1/workspace/factory/jobs/{job_id}/download", workspace_factory_download, methods=["GET"])
+    app.add_api_route("/api/v1/workspace/invoices/{invoice_id}/pdf", workspace_invoice_pdf, methods=["GET"])
+    app.add_api_route("/api/v1/workspace/customers/export.csv", workspace_customers_csv, methods=["GET"])
+    app.add_api_route("/api/v1/workspace/analytics/export.csv", workspace_analytics_csv, methods=["GET"])
+    app.add_api_route("/api/v1/workspace/{subpath:path}", workspace_dispatch, methods=["GET", "POST", "PATCH"])
+
+    return app

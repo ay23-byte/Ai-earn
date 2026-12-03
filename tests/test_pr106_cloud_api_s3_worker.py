@@ -1,0 +1,553 @@
+"""PR #106 tests: S3ArtifactStore, CloudWorker durability/approvals, and FastAPI Cloud API."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from ai_earn.account_deletion import purge_owner_artifacts
+from ai_earn.ai_assistant import ApprovalQueue
+from ai_earn.auth import AuthService
+from ai_earn.auth_storage import AuthStorage
+from ai_earn.cloud_api import (
+    CSRF_COOKIE,
+    MAX_BODY,
+    SECURITY_HEADERS,
+    SESSION_COOKIE,
+    CloudAPIUnavailable,
+    CloudSecurityError,
+    create_cloud_app,
+    load_cloud_security_config,
+)
+from ai_earn.local_server import EarnOSHTTPServer, EarnOSHandler
+from ai_earn.opportunities import Opportunities
+from ai_earn.payment_providers import ProviderConfig, ProviderError
+from ai_earn.product_factory import ProductFactory
+from ai_earn.products import Products
+from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage
+from ai_earn.storage import ArtifactStoreError, S3ArtifactStore, resolve_artifact_store
+from ai_earn.worker import CloudWorker, CloudWorkerError
+
+try:
+    import fastapi  # noqa: F401
+    import httpx  # noqa: F401
+    from fastapi.testclient import TestClient
+
+    _HAS_FASTAPI = True
+except ImportError:
+    _HAS_FASTAPI = False
+
+
+class _FakeClock:
+    def __init__(self, now: int = 1_800_000_000) -> None:
+        self.now = now
+
+    def __call__(self) -> int:
+        return self.now
+
+
+class _FakeS3Client:
+    """In-memory boto3 S3 client double supporting put/get/head/delete/list/presign."""
+
+    def __init__(self) -> None:
+        self.objects: dict[tuple[str, str], dict[str, object]] = {}
+        self.healthy = True
+
+    def head_bucket(self, *, Bucket: str) -> dict[str, object]:
+        if not self.healthy:
+            raise RuntimeError("S3 bucket unreachable")
+        return {"Bucket": Bucket}
+
+    def put_object(self, *, Bucket: str, Key: str, Body: bytes, **kwargs: object) -> dict[str, object]:
+        assert "ACL" not in kwargs or kwargs["ACL"] == "private"
+        self.objects[(Bucket, Key)] = {"Body": bytes(Body), "Meta": dict(kwargs)}
+        return {"ETag": "fake-etag"}
+
+    def get_object(self, *, Bucket: str, Key: str) -> dict[str, object]:
+        item = self.objects.get((Bucket, Key))
+        if item is None:
+            raise KeyError(Key)
+        return {"Body": io.BytesIO(item["Body"])}  # type: ignore[arg-type]
+
+    def head_object(self, *, Bucket: str, Key: str) -> dict[str, object]:
+        if (Bucket, Key) not in self.objects:
+            raise KeyError(Key)
+        return {"ContentLength": len(self.objects[(Bucket, Key)]["Body"])}  # type: ignore[arg-type]
+
+    def delete_object(self, *, Bucket: str, Key: str) -> dict[str, object]:
+        self.objects.pop((Bucket, Key), None)
+        return {}
+
+    def list_objects_v2(self, *, Bucket: str, Prefix: str, ContinuationToken: str | None = None) -> dict[str, object]:
+        matched = [
+            {"Key": key}
+            for (b, key) in sorted(self.objects)
+            if b == Bucket and key.startswith(Prefix)
+        ]
+        return {"Contents": matched, "IsTruncated": False}
+
+    def delete_objects(self, *, Bucket: str, Delete: dict[str, object]) -> dict[str, object]:
+        for entry in Delete.get("Objects", []):  # type: ignore[attr-defined]
+            self.objects.pop((Bucket, str(entry["Key"])), None)
+        return {"Deleted": Delete.get("Objects", [])}
+
+    def generate_presigned_url(
+        self,
+        operation: str,
+        *,
+        Params: dict[str, object],
+        ExpiresIn: int,
+    ) -> str:
+        assert operation == "get_object"
+        bucket = Params["Bucket"]
+        key = Params["Key"]
+        disp = Params.get("ResponseContentDisposition", "")
+        return f"https://s3.example.test/{bucket}/{key}?X-Amz-Expires={ExpiresIn}&disp={disp}"
+
+
+def _setup_private_stores(tmp: str):
+    priv = Path(tmp) / "private"
+    if os.name == "nt":
+        from ai_earn.windows_security import create_private_directory
+
+        create_private_directory(priv)
+    else:
+        priv.mkdir(mode=0o700)
+    clock = _FakeClock()
+    auth_store = AuthStorage(priv / "auth.sqlite3")
+    with patch("ai_earn.auth.PASSWORD_ITERATIONS", 1000):
+        auth = AuthService(auth_store, clock)
+        auth.register("owner_a", "StrongPass!123456")
+        auth.register("owner_b", "StrongPass!123456")
+        tok_a = auth.login("owner_a", "StrongPass!123456")
+        tok_b = auth.login("owner_b", "StrongPass!123456")
+    state = StateStorage(priv / "state.sqlite3", create=True, confirmed=True)
+    for ver in range(2, LATEST_SCHEMA_VERSION + 1):
+        getattr(state, f"migrate_to_v{ver}")(priv / f"before-v{ver}.sqlite3", confirmed=True)
+    return priv, clock, auth, state, tok_a, tok_b
+
+
+class TestS3ArtifactStore(unittest.TestCase):
+    def test_s3_store_owner_isolation_presign_and_purge(self) -> None:
+        client = _FakeS3Client()
+        store = resolve_artifact_store(
+            {
+                "AI_EARN_ARTIFACT_BACKEND": "s3",
+                "AI_EARN_S3_BUCKET": "ai-earn-private",
+                "AI_EARN_S3_PREFIX": "staging",
+            },
+            client=client,
+        )
+        assert isinstance(store, S3ArtifactStore)
+        owner_a = "a" * 32
+        owner_b = "b" * 32
+
+        ref_a = store.put_bytes(owner_a, "factory/job1", "bundle.zip", b"PK\x03\x04hello")
+        ref_b = store.put_bytes(owner_b, "factory/job2", "other.zip", b"PK\x03\x04other")
+        self.assertEqual(ref_a, f"s3://ai-earn-private/staging/tenants/{owner_a}/factory/job1/bundle.zip")
+        self.assertTrue(store.exists(owner_a, ref_a))
+        self.assertEqual(store.get_bytes(owner_a, ref_a), b"PK\x03\x04hello")
+        self.assertEqual(store.display_name(ref_a), "bundle.zip")
+        self.assertTrue(store.healthcheck())
+
+        # Cross-tenant access and traversal are blocked
+        self.assertFalse(store.exists(owner_b, ref_a))
+        with self.assertRaises(ArtifactStoreError):
+            store.get_bytes(owner_b, ref_a)
+        with self.assertRaises(ArtifactStoreError):
+            store.presigned_get_url(owner_b, ref_a)
+        with self.assertRaises(ArtifactStoreError):
+            store.put_bytes(owner_a, "../escape", "bundle.zip", b"bad")
+        with self.assertRaises(ArtifactStoreError):
+            store.presigned_get_url(owner_a, ref_a, expires_in=3600)
+
+        url = store.presigned_get_url(owner_a, ref_a, expires_in=120)
+        self.assertIn("X-Amz-Expires=120", url)
+        self.assertIn('attachment; filename="bundle.zip"', url)
+
+        # Account deletion object purge removes only owner_a objects
+        purged = purge_owner_artifacts(owner_a, store)
+        self.assertEqual(purged, 1)
+        self.assertFalse(store.exists(owner_a, ref_a))
+        self.assertTrue(store.exists(owner_b, ref_b))
+
+    def test_s3_store_fails_closed_without_bucket_or_boto3(self) -> None:
+        with self.assertRaises(ArtifactStoreError):
+            resolve_artifact_store({"AI_EARN_ARTIFACT_BACKEND": "s3"})
+        with patch.dict(sys.modules, {"boto3": None}):
+            with self.assertRaises(ArtifactStoreError):
+                resolve_artifact_store({"AI_EARN_ARTIFACT_BACKEND": "s3", "AI_EARN_S3_BUCKET": "bucket"})
+
+
+class TestCloudSecurityConfigAndLoopbackGuard(unittest.TestCase):
+    def test_cloud_security_config_rejects_wildcards_and_insecure_prod_origins(self) -> None:
+        with self.assertRaises(CloudSecurityError):
+            load_cloud_security_config({"AI_EARN_ENV": "production"})
+        with self.assertRaises(CloudSecurityError):
+            load_cloud_security_config(
+                {
+                    "AI_EARN_ENV": "production",
+                    "AI_EARN_ALLOWED_HOSTS": "*",
+                    "AI_EARN_ALLOWED_ORIGINS": "https://app.example.com",
+                }
+            )
+        with self.assertRaises(CloudSecurityError):
+            load_cloud_security_config(
+                {
+                    "AI_EARN_ENV": "production",
+                    "AI_EARN_ALLOWED_HOSTS": "api.example.com",
+                    "AI_EARN_ALLOWED_ORIGINS": "http://app.example.com",
+                }
+            )
+        cfg = load_cloud_security_config(
+            {
+                "AI_EARN_ENV": "production",
+                "AI_EARN_ALLOWED_HOSTS": "api.example.com",
+                "AI_EARN_ALLOWED_ORIGINS": "https://app.example.com",
+            }
+        )
+        self.assertTrue(cfg.host_allowed("api.example.com:443"))
+        self.assertFalse(cfg.host_allowed("evil.example.com"))
+        self.assertTrue(cfg.origin_allowed("https://app.example.com"))
+        self.assertFalse(cfg.origin_allowed("https://evil.example.com"))
+        self.assertTrue(cfg.csrf_valid("tok-1", "tok-1"))
+        self.assertFalse(cfg.csrf_valid("tok-1", "tok-2"))
+
+    def test_local_server_remains_strictly_loopback_only_and_live_payments_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                EarnOSHTTPServer(("0.0.0.0", 0), EarnOSHandler, object(), object(), object(), Path(tmp))
+        with self.assertRaises(ProviderError):
+            ProviderConfig(provider="razorpay", mode="live", webhook_secret=b"s" * 32)
+
+    def test_cloud_api_fails_closed_without_fastapi(self) -> None:
+        with patch.dict(sys.modules, {"fastapi": None}):
+            with self.assertRaises(CloudAPIUnavailable):
+                create_cloud_app(object(), object())
+
+
+class TestCloudWorker(unittest.TestCase):
+    def test_cloud_worker_autonomous_cycle_retries_and_approval_gates(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            _priv, clock, auth, state, tok_a, _tok_b = _setup_private_stores(tmp)
+            owner_a = str(auth.profile(tok_a)["id"])
+            s3_client = _FakeS3Client()
+            s3_store = S3ArtifactStore(bucket="ai-earn-worker-bucket", client=s3_client)
+
+            worker = CloudWorker(state, artifact_store=s3_store, clock=clock, lease_seconds=120)
+            worker.ensure_schema()
+
+            # 1. Schedule + autonomous opportunity_sync + financial_reconciliation (no browser token or local_server)
+            Opportunities(auth, state).create(
+                tok_a,
+                "Cloud Migration Project",
+                "https://example.com/jobs/1",
+                85000,
+                operation_key="opp-w-1",
+            )
+            sched_id = worker.create_schedule(owner_a, "opportunity_sync", interval_seconds=60)
+            recon_job_id = worker.enqueue_job(owner_a, "financial_reconciliation")
+            summary = worker.run_once(owner_id=owner_a)
+            self.assertEqual(len(summary["enqueued_from_schedules"]), 1)
+            self.assertEqual(len(summary["processed"]), 2)
+            self.assertTrue(all(item["status"] == "completed" for item in summary["processed"]))
+
+            # Verify schedule advanced next_run_at
+            scheds = worker.list_schedules(owner_a)
+            self.assertEqual(scheds[0]["id"], sched_id)
+            self.assertGreater(scheds[0]["next_run_at"], clock())
+
+            # 2. Lease fencing: stale lease cannot heartbeat or overwrite
+            self.assertFalse(worker.heartbeat(recon_job_id, owner_a, "0" * 32))
+
+            # 3. Consequential product_build pauses at approval_required without approved ai_approvals row
+            prod_id = Products(auth, state).create(
+                tok_a,
+                "Cloud Ops Guide",
+                "Operational handbook",
+                "1.0.0",
+                9900,
+                operation_key="prod-w-1",
+            )
+            factory = ProductFactory(auth, state, artifact_store=s3_store)
+            fjob = factory.create_job(
+                tok_a,
+                product_id=prod_id,
+                product_type="pdf_ebook",
+                spec={"target_customer": "SREs", "problem": "On-call toil"},
+            )
+            unapproved_wjob = worker.enqueue_job(
+                owner_a,
+                "product_build",
+                payload={"factory_job_id": fjob["id"]},
+            )
+            res_unapproved = worker.run_once(owner_id=owner_a)
+            self.assertEqual(res_unapproved["processed"][0]["status"], "approval_required")
+            self.assertFalse(factory.get_job(tok_a, fjob["id"])["package_path"])
+
+            # 4. After explicit human approval, CloudWorker builds package directly into S3ArtifactStore
+            q = ApprovalQueue(auth, state)
+            appr = q.request(
+                tok_a,
+                "publish_service",
+                {"service_id": fjob["id"]},
+                operation_key="appr-w-1",
+            )
+            q.decide(tok_a, appr, "approved", confirmed=True, operation_key="appr-w-1-ok")
+
+            approved_wjob = worker.enqueue_job(
+                owner_a,
+                "product_build",
+                payload={"factory_job_id": fjob["id"]},
+                approval_id=appr,
+            )
+            res_approved = worker.run_once(owner_id=owner_a)
+            self.assertEqual(res_approved["processed"][0]["status"], "completed")
+            built = factory.get_job(tok_a, fjob["id"])
+            self.assertTrue(str(built["package_path"]).startswith(f"s3://ai-earn-worker-bucket/tenants/{owner_a}/"))
+            self.assertTrue(s3_store.exists(owner_a, str(built["package_path"])))
+
+            # 5. Emergency stop halts worker jobs cleanly
+            q.emergency_stop(tok_a, confirmed=True, reason="Pause automation", operation_key="emg-w-1")
+            blocked_wjob = worker.enqueue_job(owner_a, "financial_reconciliation")
+            res_blocked = worker.run_once(owner_id=owner_a)
+            self.assertEqual(res_blocked["processed"][0]["status"], "blocked_emergency")
+            jobs_map = {j["id"]: j for j in worker.list_jobs(owner_a)}
+            self.assertEqual(jobs_map[unapproved_wjob]["status"], "approval_required")
+            self.assertEqual(jobs_map[approved_wjob]["status"], "completed")
+            self.assertEqual(jobs_map[blocked_wjob]["status"], "blocked_emergency")
+
+            # 6. Clear emergency stop, then verify transient vs permanent failure retry classification
+            q.emergency_clear(tok_a, confirmed=True, operation_key="emg-clr-1")
+            bad_wjob = worker.enqueue_job(owner_a, "product_build", payload={}, approval_id=appr)
+            with patch.object(worker, "_run_job_action", side_effect=RuntimeError("503 temporary timeout")):
+                r1 = worker.run_once(owner_id=owner_a)
+                self.assertEqual(r1["processed"][0]["status"], "requeued")
+            # Permanent error fails immediately without requeue
+            perm_wjob = worker.enqueue_job(owner_a, "financial_reconciliation")
+            with patch.object(worker, "_run_job_action", side_effect=CloudWorkerError("invalid payload")):
+                r2 = worker.run_once(owner_id=owner_a)
+                self.assertEqual(r2["processed"][0]["status"], "failed")
+            jobs_map2 = {j["id"]: j for j in worker.list_jobs(owner_a)}
+            self.assertEqual(jobs_map2[bad_wjob]["status"], "queued")
+            self.assertEqual(jobs_map2[perm_wjob]["status"], "failed")
+
+
+@unittest.skipUnless(_HAS_FASTAPI, "requires optional FastAPI/httpx from requirements-cloud.txt")
+class TestCloudAPIFastAPI(unittest.TestCase):
+    def _build_client(self, tmp: str):
+        _priv, clock, auth, state, _tok_a, _tok_b = _setup_private_stores(tmp)
+        s3_client = _FakeS3Client()
+        s3_store = S3ArtifactStore(bucket="ai-earn-cloud-artifacts", client=s3_client)
+        worker = CloudWorker(state, artifact_store=s3_store, clock=clock)
+        worker.ensure_schema()
+        sec = load_cloud_security_config(
+            {
+                "AI_EARN_ENV": "production",
+                "AI_EARN_ALLOWED_HOSTS": "testserver",
+                "AI_EARN_ALLOWED_ORIGINS": "https://testserver",
+            }
+        )
+        app = create_cloud_app(
+            auth,
+            state,
+            artifact_store=s3_store,
+            worker=worker,
+            security_config=sec,
+        )
+        client = TestClient(app, base_url="https://testserver")
+        return client, auth, state, s3_client, s3_store, worker
+
+    def _login_session(self, client: "TestClient", username: str, password: str) -> str:
+        csrf_resp = client.get("/api/v1/csrf")
+        self.assertEqual(csrf_resp.status_code, 200)
+        self.assertIn(f"{CSRF_COOKIE}=", csrf_resp.headers.get("set-cookie", ""))
+        csrf = csrf_resp.json()["data"]["csrf_token"]
+        resp = client.post(
+            "/api/v1/auth/login",
+            json={"username": username, "password": password},
+            headers={"Origin": "https://testserver", "X-CSRF-Token": csrf},
+        )
+        self.assertEqual(resp.status_code, 200)
+        set_cookie = resp.headers.get("set-cookie", "")
+        self.assertIn(f"{SESSION_COOKIE}=", set_cookie)
+        self.assertIn("httponly", set_cookie.lower())
+        self.assertIn("secure", set_cookie.lower())
+        self.assertIn("samesite=strict", set_cookie.lower())
+        self.assertNotIn("token", json.dumps(resp.json()))
+        return csrf
+
+    def test_security_headers_host_origin_csrf_body_limits_and_probes(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            client, _auth, _state, s3_client, _s3_store, _worker = self._build_client(tmp)
+
+            hz = client.get("/healthz")
+            self.assertEqual(hz.status_code, 200)
+            for hdr, expected in SECURITY_HEADERS.items():
+                self.assertEqual(hz.headers.get(hdr), expected)
+
+            rz = client.get("/readyz")
+            self.assertEqual(rz.status_code, 200)
+            self.assertEqual(rz.json()["data"]["schema_version"], LATEST_SCHEMA_VERSION)
+
+            # Fail closed when S3 dependency is unreachable (503)
+            s3_client.healthy = False
+            rz_fail = client.get("/readyz")
+            self.assertEqual(rz_fail.status_code, 503)
+            s3_client.healthy = True
+
+            # Reject bad Host
+            bad_host = client.get("/api/v1/csrf", headers={"Host": "evil.attacker.test"})
+            self.assertEqual(bad_host.status_code, 403)
+            self.assertEqual(bad_host.json()["error"]["code"], "host_rejected")
+
+            # Reject missing/cross-origin Origin and missing CSRF
+            csrf = client.get("/api/v1/csrf").json()["data"]["csrf_token"]
+            bad_origin = client.post(
+                "/api/v1/auth/login",
+                json={"username": "owner_a", "password": "StrongPass!123456"},
+                headers={"Origin": "https://attacker.example", "X-CSRF-Token": csrf},
+            )
+            self.assertEqual(bad_origin.status_code, 403)
+            self.assertEqual(bad_origin.json()["error"]["code"], "origin_rejected")
+
+            bad_csrf = client.post(
+                "/api/v1/auth/login",
+                json={"username": "owner_a", "password": "StrongPass!123456"},
+                headers={"Origin": "https://testserver", "X-CSRF-Token": "wrong-csrf"},
+            )
+            self.assertEqual(bad_csrf.status_code, 403)
+            self.assertEqual(bad_csrf.json()["error"]["code"], "csrf_rejected")
+
+            # Reject oversized >16 KB JSON body
+            csrf2 = self._login_session(client, "owner_a", "StrongPass!123456")
+            oversized = json.dumps({"title": "x" * (MAX_BODY + 512)})
+            too_big = client.post(
+                "/api/v1/workspace/products",
+                content=oversized,
+                headers={
+                    "Origin": "https://testserver",
+                    "X-CSRF-Token": csrf2,
+                    "Content-Type": "application/json",
+                },
+            )
+            self.assertEqual(too_big.status_code, 413)
+
+            # Logout clears cookie and invalidates session
+            out = client.post(
+                "/api/v1/auth/logout",
+                json={},
+                headers={"Origin": "https://testserver", "X-CSRF-Token": csrf2},
+            )
+            self.assertEqual(out.status_code, 200)
+            self.assertEqual(client.get("/api/v1/me").status_code, 401)
+
+    def test_cloud_api_end_to_end_s3_presign_worker_and_cross_tenant_isolation(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            client_a, auth, state, _s3c, s3_store, worker = self._build_client(tmp)
+            # Separate TestClient for tenant B
+            client_b = TestClient(client_a.app, base_url="https://testserver")
+
+            csrf_a = self._login_session(client_a, "owner_a", "StrongPass!123456")
+            csrf_b = self._login_session(client_b, "owner_b", "StrongPass!123456")
+
+            headers_a = {"Origin": "https://testserver", "X-CSRF-Token": csrf_a}
+            headers_b = {"Origin": "https://testserver", "X-CSRF-Token": csrf_b}
+
+            # Tenant A creates product and factory job via Cloud API
+            prod_resp = client_a.post(
+                "/api/v1/workspace/products",
+                json={
+                    "title": "S3 SaaS Kit",
+                    "description": "Cloud product pack",
+                    "version": "1.0.0",
+                    "price_paise": 14900,
+                    "operation_key": "cprod-a-1",
+                },
+                headers=headers_a,
+            )
+            self.assertEqual(prod_resp.status_code, 201)
+            prod_id = prod_resp.json()["data"]["id"]
+
+            fjob_resp = client_a.post(
+                "/api/v1/workspace/factory/jobs",
+                json={
+                    "product_id": prod_id,
+                    "product_type": "pdf_ebook",
+                    "spec": {"target_customer": "Teams", "problem": "Slow onboarding"},
+                    "operation_key": "fjob-a-1",
+                },
+                headers=headers_a,
+            )
+            self.assertEqual(fjob_resp.status_code, 201)
+            fjob_id = fjob_resp.json()["data"]["job"]["id"]
+
+            # Create proposal + approve via AI Cloud API routes
+            prop_resp = client_a.post(
+                "/api/v1/ai/proposals",
+                json={
+                    "tool_name": "publish_service",
+                    "args": {"service_id": fjob_id},
+                },
+                headers={**headers_a, "Idempotency-Key": "cappr-a-1"},
+            )
+            self.assertEqual(prop_resp.status_code, 201)
+            appr_id = prop_resp.json()["data"]["proposal"]["approval_id"]
+            dec_resp = client_a.post(
+                f"/api/v1/ai/approvals/{appr_id}/decision",
+                json={"decision": "approved", "confirmed": True},
+                headers={**headers_a, "Idempotency-Key": "cappr-a-1-ok"},
+            )
+            self.assertEqual(dec_resp.status_code, 200)
+
+            wjob_resp = client_a.post(
+                "/api/v1/worker/jobs",
+                json={
+                    "job_type": "product_build",
+                    "payload": {"factory_job_id": fjob_id},
+                    "approval_id": appr_id,
+                },
+                headers=headers_a,
+            )
+            self.assertEqual(wjob_resp.status_code, 201)
+
+            # Worker executes build directly into S3
+            run_res = worker.run_once()
+            self.assertEqual(run_res["processed"][0]["status"], "completed")
+
+            # Tenant A gets presigned S3 GET URL and streamed ZIP download
+            presign_resp = client_a.get(f"/api/v1/workspace/factory/jobs/{fjob_id}/download?presign=1")
+            self.assertEqual(presign_resp.status_code, 200)
+            self.assertIn("https://s3.example.test/ai-earn-cloud-artifacts/tenants/", presign_resp.json()["data"]["download_url"])
+
+            dl_resp = client_a.get(f"/api/v1/workspace/factory/jobs/{fjob_id}/download")
+            self.assertEqual(dl_resp.status_code, 200)
+            self.assertTrue(dl_resp.content.startswith(b"PK"))
+
+            # Cross-tenant isolation: Tenant B cannot read Tenant A's product, factory job, presigned URL, or worker jobs
+            self.assertEqual(client_b.get(f"/api/v1/workspace/products/{prod_id}").status_code, 404)
+            self.assertEqual(client_b.get(f"/api/v1/workspace/factory/jobs/{fjob_id}/download?presign=1").status_code, 404)
+            self.assertEqual(client_b.get("/api/v1/worker/jobs").json()["data"]["items"], [])
+
+            # Schedule creation + pause/resume check
+            s_resp = client_a.post(
+                "/api/v1/worker/schedules",
+                json={"job_type": "opportunity_sync", "interval_seconds": 120},
+                headers=headers_a,
+            )
+            self.assertEqual(s_resp.status_code, 201)
+            sid = s_resp.json()["data"]["schedule_id"]
+            self.assertEqual(client_b.post(f"/api/v1/worker/schedules/{sid}/pause", json={}, headers=headers_b).status_code, 404)
+            p_resp = client_a.post(f"/api/v1/worker/schedules/{sid}/pause", json={}, headers=headers_a)
+            self.assertEqual(p_resp.status_code, 200)
+            self.assertEqual(p_resp.json()["data"]["schedule"]["paused"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -321,3 +321,24 @@ def confirm_deletion(
         "backup_path": str(backup_path),
         "note": "Deletion preserved backup. To restore, copy backup to a new private path and re-register. This action is audited.",
     }
+
+
+def purge_owner_artifacts(owner_id: str, artifact_store: object) -> int:
+    """Purge all owner-scoped artifacts from S3 or local/in-memory stores."""
+    if not isinstance(owner_id, str) or len(owner_id) != 32 or any(c not in "0123456789abcdef" for c in owner_id):
+        raise ValueError("Invalid owner_id.")
+    prefix_deleter = getattr(artifact_store, "delete_owner_prefix", None)
+    if callable(prefix_deleter):
+        return int(prefix_deleter(owner_id))
+    root_dir_fn = getattr(artifact_store, "root_dir", None)
+    if callable(root_dir_fn):
+        import shutil
+
+        root = Path(root_dir_fn()).resolve()
+        owner_dir = (root / owner_id).resolve()
+        owner_dir.relative_to(root)
+        if owner_dir.exists() and owner_dir.is_dir():
+            count = sum(1 for p in owner_dir.rglob("*") if p.is_file())
+            shutil.rmtree(owner_dir)
+            return count
+    return 0
