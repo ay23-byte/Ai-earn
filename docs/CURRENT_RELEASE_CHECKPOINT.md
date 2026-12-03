@@ -1,7 +1,7 @@
 # Current Release Checkpoint
 
 **Checkpoint date:** 2026-12-03
-**Audited code baseline:** `main` at PR #115 merge commit `80010e6469b609a347e67864e8f3cc67163b860d` plus Cloud Runtime Resilience & Shared Observability (PR #116)
+**Audited code baseline:** `main` at PR #116 merge commit `07a44ee83fd4c826de4993b9ed817bfe89607644` plus Production Secrets & Alert Webhook SSRF Hardening (PR #117)
 **State schema:** v33 (`LATEST_SCHEMA_VERSION = 33`, 32 pre-migration SQLite backups `before-v2..before-v33`, 82-table SQLite/PostgreSQL parity)
 **Release candidate:** Offline local-first mode and Cloud Staging soak are technically verified; **public hosted production cutover and live-money payments remain blocked (`live_blocked: true`)** pending independent external pentest (`docs/PENTEST_HANDOFF.md`), production infrastructure provisioning, and M11 human sign-off (`docs/PRODUCTION_READINESS.md`).
 
@@ -34,7 +34,8 @@ Ai-earn is a local-first and optional hybrid-cloud workflow and small-business m
 | **PR #113** | Security Audit, Pentest Readiness & Pre-Launch Verification (`tools/security_verification.py`, Trust Zone 0–4 regression & pentest suite, updated `docs/PENTEST_HANDOFF.md`) | `dd54ad0e` (merged) |
 | **PR #114** | Performance, Load Resilience & Unified Launch Readiness Gate (`tools/launch_readiness.py`, `run_load_benchmark`, `docs/LAUNCH_READINESS.md`) | `fe8a2a79` (merged) |
 | **PR #115** | Release Evidence Manifest & Production Promotion Hardening (`tools/release_bundle.py`, hardened `cloud_production.yml` gates & artifact upload) | `80010e64` (merged) |
-| **PR #116** | Cloud Runtime Resilience, Shared Observability & Graceful Shutdown (`runtime.py` lifespan/shared collector, `worker/__main__.py` metrics & alert dispatch, `docker-compose.prod.yml` env forwarding) | Current branch |
+| **PR #116** | Cloud Runtime Resilience, Shared Observability & Graceful Shutdown (`runtime.py` lifespan/shared collector, `worker/__main__.py` metrics & alert dispatch, `docker-compose.prod.yml` env forwarding) | `07a44ee8` (merged) |
+| **PR #117** | Production Secrets & Alert Webhook SSRF Hardening (`validate_alert_webhook_url` SSRF + no-redirect protection, `AI_EARN_OPS_TOKEN`/`AI_EARN_ALERT_WEBHOOK_URL` production validation) | Current branch |
 
 ---
 

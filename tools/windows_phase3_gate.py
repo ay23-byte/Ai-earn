@@ -81,6 +81,7 @@ _FOCUS = (
     "tests.test_pr114_launch_readiness",
     "tests.test_pr115_release_bundle",
     "tests.test_pr116_cloud_runtime_resilience",
+    "tests.test_pr117_webhook_secrets_hardening",
 )
 _WINDOWS_AUTH = "tests.test_windows_auth.WindowsAuthenticationTests."
 # Explicitly POSIX-specific tests; any newly skipped required test fails closed.

@@ -24,6 +24,7 @@ from ai_earn.cloud_api.security import (
 )
 from ai_earn.connectors import ConnectorError
 from ai_earn.connectors.sources import validate_public_fetch_url
+from ai_earn.observability import validate_alert_webhook_url
 from ai_earn.opportunity_agent import sanitize_external_text
 from ai_earn.payment_providers import ProviderConfig, ProviderError
 from ai_earn.production_config import cloud_production_summary
@@ -206,7 +207,32 @@ def _check_ssrf_guard() -> dict[str, Any]:
         except (ConnectorError, ValueError):
             pass
     allowed_ok = validate_public_fetch_url("https://example.com/public") == "https://example.com/public"
-    return {"ok": blocked_ok and allowed_ok, "blocked_probes": len(blocked_targets)}
+
+    webhook_targets = [
+        "http://alerts.example.com/hook",
+        "https://user:pass@alerts.example.com/hook",
+        "https://localhost/hook",
+        "https://127.0.0.1/hook",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://10.0.0.1/hook",
+        "https://metadata.google.internal/computeMetadata/v1/",
+    ]
+    webhook_ok = True
+    for wurl in webhook_targets:
+        try:
+            validate_alert_webhook_url(wurl, allow_insecure_http_for_test=False)
+            webhook_ok = False
+        except ValueError:
+            pass
+    webhook_allowed_ok = (
+        validate_alert_webhook_url("https://alerts.example.com/hook", allow_insecure_http_for_test=False)
+        == "https://alerts.example.com/hook"
+    )
+    return {
+        "ok": blocked_ok and allowed_ok and webhook_ok and webhook_allowed_ok,
+        "blocked_probes": len(blocked_targets),
+        "alert_webhook_ssrf_blocked": len(webhook_targets),
+    }
 
 
 def _check_prompt_and_log_sanitization() -> dict[str, Any]:

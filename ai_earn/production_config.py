@@ -481,7 +481,7 @@ def validate_cloud_production(environ: Mapping[str, str]) -> list[ProductionChec
         secret_issues.append("AI_EARN_LOG_LEVEL=DEBUG disallowed")
     if bind == "0.0.0.0":
         secret_issues.append("AI_EARN_BIND=0.0.0.0 disallowed")
-    for var_name in ("AI_EARN_WEBHOOK_SECRET", "AI_EARN_BACKUP_KEY"):
+    for var_name in ("AI_EARN_WEBHOOK_SECRET", "AI_EARN_BACKUP_KEY", "AI_EARN_OPS_TOKEN"):
         val = environ.get(var_name, "").strip()
         if val:
             if any(s in val for s in _STAGING_FORBIDDEN_SNIPPETS):
@@ -491,6 +491,14 @@ def validate_cloud_production(environ: Mapping[str, str]) -> list[ProductionChec
                     validate_secret(var_name, val)
                 except ValueError:
                     secret_issues.append(f"{var_name} fails length/character policy")
+    alert_webhook_url = environ.get("AI_EARN_ALERT_WEBHOOK_URL", "").strip()
+    if alert_webhook_url:
+        from .observability import validate_alert_webhook_url
+
+        try:
+            validate_alert_webhook_url(alert_webhook_url, allow_insecure_http_for_test=False)
+        except ValueError as exc:
+            secret_issues.append(f"AI_EARN_ALERT_WEBHOOK_URL invalid ({exc})")
     if secret_issues:
         checks.append(
             ProductionCheck("secrets_hygiene", False, "; ".join(secret_issues) + ".")
