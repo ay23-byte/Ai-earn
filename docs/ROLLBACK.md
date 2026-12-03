@@ -64,3 +64,9 @@ If rollback still reports `incompatible_schema`, restore an earlier `before-v*.s
 ## Retention
 
 Keep `before-v*.sqlite3` chain forever until explicit user deletion. They are gitignored and are the only downgrade path. See `docs/BACKUP_AND_RECOVERY.md`.
+
+## Cloud Production & Managed PostgreSQL Rollback (PR #111)
+
+1. **Application Image Rollback (Fast Path):** Trigger `.github/workflows/cloud_production.yml` (`workflow_dispatch`) with `action: rollback`, `release_sha` set to the prior verified `main` commit SHA, and `confirm_staging_passed: true` (or redeploy the pinned prior `AI_EARN_IMAGE` digest in `deploy/production/docker-compose.prod.yml`). Because Cloud migrations (`ai_earn/storage/postgres_schema.py`) are additive/idempotent, rolling back to a compatible prior app container requires no destructive down-migration.
+2. **Managed PostgreSQL PITR Restore (Data Incident):** Never overwrite the primary cluster in-place; restore via managed PostgreSQL Point-In-Time Recovery to a **new** cluster/database instance, validate with `python -m tools.postgres_backup_drill --require-archive-mode --json` and `python -m ai_earn.cloud_api preflight --check-infra`, and update `AI_EARN_POSTGRES_DSN` / `AI_EARN_POSTGRES_ADMIN_DSN` only after verification.
+3. **S3 Versioned Artifact Recovery:** Restore prior object `VersionId` per `docs/OPERATIONAL_RUNBOOKS.md` Runbook 11 (`verify_s3_artifact_recovery`), never disabling bucket versioning or `PublicAccessBlock`.

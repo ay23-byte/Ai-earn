@@ -1,0 +1,113 @@
+name: Cloud Production Promotion & Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: "Exact main commit SHA to promote (or previous known-good SHA to rollback)"
+        required: true
+        type: string
+      action:
+        description: "Promotion action"
+        required: true
+        default: "deploy"
+        type: choice
+        options:
+          - deploy
+          - rollback
+      confirm_staging_passed:
+        description: "Confirm staging soak, PostgreSQL restore drill, and Windows CI passed on release_sha"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  verify-promotion-gates:
+    name: Verify Staging & Production Foundation Gates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out exact release SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_sha }}
+
+      - name: Validate explicit promotion confirmation
+        run: |
+          if [ "${{ inputs.confirm_staging_passed }}" != "true" ]; then
+            echo "Refusing promotion: confirm_staging_passed must be true."
+            exit 1
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Run security scan, dependency audit, and release gates
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python -m tools.security_check
+          python -m tools.phase5_release_gate --verify-ci-sha "${{ inputs.release_sha }}" --repo "${{ github.repository }}" --json
+          python -m tools.production_deploy_gate --json
+          python -m venv /tmp/audit-venv
+          /tmp/audit-venv/bin/pip install -q pip-audit -r requirements-postgres.txt -r requirements-cloud.txt
+          /tmp/audit-venv/bin/python -m pip_audit --strict
+
+  verify-release-container:
+    name: Build & verify immutable non-root production image
+    runs-on: ubuntu-latest
+    needs: [verify-promotion-gates]
+    steps:
+      - name: Check out exact release SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_sha }}
+
+      - name: Build production runtime image and verify hygiene
+        run: |
+          docker build --target runtime -t "ai-earn-cloud:${{ inputs.release_sha }}" .
+          uid="$(docker run --rm --entrypoint id "ai-earn-cloud:${{ inputs.release_sha }}" -u)"
+          test "$uid" = "10001"
+          leaks="$(docker run --rm --entrypoint find "ai-earn-cloud:${{ inputs.release_sha }}" /app \( -name '.env*' -o -name '*.sqlite3*' -o -name '.git' \))"
+          test -z "$leaks"
+
+  promote-or-rollback-production:
+    name: Production Promotion / Rollback (Requires Provisioned Infra & Approval)
+    runs-on: ubuntu-latest
+    needs: [verify-release-container]
+    environment: production
+    steps:
+      - name: Check out exact release SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Verify provisioned infrastructure or pause truthfully
+        env:
+          PRODUCTION_DEPLOY_WEBHOOK: ${{ secrets.PRODUCTION_DEPLOY_WEBHOOK }}
+          PRODUCTION_POSTGRES_ADMIN_DSN: ${{ secrets.PRODUCTION_POSTGRES_ADMIN_DSN }}
+        run: |
+          if [ -z "$PRODUCTION_DEPLOY_WEBHOOK" ] && [ -z "$PRODUCTION_POSTGRES_ADMIN_DSN" ]; then
+            echo "Production infrastructure secrets (PRODUCTION_DEPLOY_WEBHOOK / PRODUCTION_POSTGRES_ADMIN_DSN) are not provisioned."
+            echo "infra_provisioned=false — skipping live cutover cleanly without claiming production is live."
+            exit 0
+          fi
+          if [ -n "$PRODUCTION_POSTGRES_ADMIN_DSN" ] && [ "${{ inputs.action }}" = "deploy" ]; then
+            pip install -q -r requirements-postgres.txt
+            AI_EARN_POSTGRES_ADMIN_DSN="$PRODUCTION_POSTGRES_ADMIN_DSN" \
+              python -m tools.postgres_backup_drill --require-archive-mode --json
+          fi
+          if [ -n "$PRODUCTION_DEPLOY_WEBHOOK" ]; then
+            curl -fsS -X POST "$PRODUCTION_DEPLOY_WEBHOOK" \
+              -H "Content-Type: application/json" \
+              -d "{\"repository\":\"${{ github.repository }}\",\"sha\":\"${{ inputs.release_sha }}\",\"action\":\"${{ inputs.action }}\"}"
+          fi

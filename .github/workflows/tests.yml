@@ -97,6 +97,7 @@ jobs:
           python -m ai_earn doctor --json || true
           python -c "from ai_earn.production_config import production_summary; import json, os; print(json.dumps(production_summary(), indent=2))" || true
           python -m tools.phase5_release_gate --json
+          python -m tools.production_deploy_gate --json
 
       - name: Run unit tests
         if: runner.os != 'Windows' || matrix.python-version != '3.13'
@@ -213,4 +214,4 @@ jobs:
         run: python -m pip install -r requirements-cloud.txt
 
       - name: Run Cloud API, S3ArtifactStore & CloudWorker suite
-        run: python -m unittest -v tests.test_pr106_cloud_api_s3_worker tests.test_pr107_deployment_staging tests.test_pr108_local_agent tests.test_pr109_production_rehearsal tests.test_pr110_phase5_closure tests.test_pr104_storage_abstraction tests.test_local_server
+        run: python -m unittest -v tests.test_pr106_cloud_api_s3_worker tests.test_pr107_deployment_staging tests.test_pr108_local_agent tests.test_pr109_production_rehearsal tests.test_pr110_phase5_closure tests.test_pr111_production_deployment tests.test_pr104_storage_abstraction tests.test_local_server

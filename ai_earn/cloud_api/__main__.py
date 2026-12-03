@@ -7,7 +7,7 @@ import os
 import sys
 from typing import Mapping, Sequence, TextIO
 
-from .runtime import build_cloud_app_from_env, run_cloud_migrations
+from .runtime import build_cloud_app_from_env, run_cloud_migrations, run_cloud_preflight
 
 
 def main(
@@ -22,6 +22,16 @@ def main(
     stderr = sys.stderr if err is None else err
 
     cmd = argv[0] if argv else "serve"
+    if cmd == "preflight":
+        check_infra = "--check-infra" in argv[1:]
+        try:
+            summary = run_cloud_preflight(env, check_live_infra=check_infra)
+        except Exception as exc:
+            stderr.write(json.dumps({"ok": False, "error": str(exc)}) + "\n")
+            return 2
+        stdout.write(json.dumps(summary, sort_keys=True) + "\n")
+        return 0 if summary.get("ok") else 2
+
     if cmd == "migrate":
         try:
             summary = run_cloud_migrations(env)
@@ -46,7 +56,7 @@ def main(
         uvicorn.run(app, host=host, port=int(port_raw), log_level=env.get("AI_EARN_LOG_LEVEL", "info").lower())
         return 0
 
-    stderr.write('{"ok":false,"error":"Usage: python -m ai_earn.cloud_api {serve|migrate}"}\n')
+    stderr.write('{"ok":false,"error":"Usage: python -m ai_earn.cloud_api {serve|migrate|preflight}"}\n')
     return 2
 
 

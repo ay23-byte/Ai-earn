@@ -181,5 +181,13 @@ Client → TLS → Load Balancer (private) → App tier (127.0.0.1) → SQLite-p
 
 Do not invent `Dockerfile`/`fly.toml`/`k8s` before independent security, recovery, and legal reviews sign off. Preserve `live_blocked:true` until M11 sign-off; offline ready does not imply live.
 
+## 18. Cloud Production Deployment Foundation (PR #111)
+
+For hosted multi-tenant deployment (`AI_EARN_STORAGE_BACKEND=postgres`, `AI_EARN_ARTIFACT_BACKEND=s3`), use the foundation artifacts rather than local SQLite:
+- **Compose & Container Hardening:** `deploy/production/docker-compose.prod.yml` runs pinned immutable non-root images (`UID 10001`), read-only rootfs, dropped capabilities (`ALL`), `no-new-privileges:true`, loopback port `127.0.0.1:8000:8000` behind TLS ingress, and **no bundled PostgreSQL or MinIO**.
+- **TLS Termination & Proxy:** `deploy/production/nginx-tls.conf.example` terminates TLS 1.2/1.3, enforces HSTS, blocks `.env`/`.git`/`*.sqlite3`, and sets `X-Forwarded-Proto: https` (verified by `AI_EARN_TRUST_PROXY_TLS=1` in `ai_earn/cloud_api/app.py`).
+- **Managed PostgreSQL & Private S3:** `validate_cloud_production()` enforces `sslmode=require|verify-ca|verify-full`, non-superuser `NOBYPASSRLS` runtime role separation, non-staging private S3 bucket with `AES256` or `aws:kms`, and `build_private_s3_bucket_policy()` / `verify_bucket_security()` (`deploy/production/s3-private-policy.json.template`).
+- **Staging-to-Production Promotion:** `.github/workflows/cloud_production.yml` (`workflow_dispatch`) verifies `tools.phase5_release_gate --verify-ci-sha`, `tools.production_deploy_gate`, `pip-audit --strict`, and non-root image hygiene before touching production (`environment: production`), and pauses cleanly if production webhooks/DSNs are not yet provisioned (`infra_provisioned: false`).
+
 ---
 **Never expose the local SQLite database directly over the network.** Any `python -m http.server` must be `--bind 127.0.0.1`; never `0.0.0.0` and never serve `AI_EARN_*_DB` files.

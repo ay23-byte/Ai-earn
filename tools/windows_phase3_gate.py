@@ -75,6 +75,7 @@ _FOCUS = (
     "tests.test_pr103_hybrid_architecture_docs",
     "tests.test_pr104_storage_abstraction",
     "tests.test_pr110_phase5_closure",
+    "tests.test_pr111_production_deployment",
 )
 _WINDOWS_AUTH = "tests.test_windows_auth.WindowsAuthenticationTests."
 # Explicitly POSIX-specific tests; any newly skipped required test fails closed.

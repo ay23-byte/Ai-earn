@@ -1,22 +1,42 @@
-# Production Deployment (shipped architecture: local-first, no HTTP server)
+# Production Deployment Foundation (Local-First & Hybrid Cloud)
 
-Ai-earn v1.0 ships a local-first Python application + read-only dashboard
-snapshot. There is no bundled web server, so HTTPS/cookies/CORS are
-NOT APPLICABLE to the shipped artifact; do not expose SQLite or the
-dashboard directory on 0.0.0.0.
+Ai-earn supports two strictly isolated deployment modes:
+1. **Local-First Desktop Mode** (`python -m ai_earn serve`, `127.0.0.1` loopback-only, Python 3.11+ stdlib only, private SQLite auth + state v33). Never expose SQLite or `dashboard/` over `0.0.0.0`.
+2. **Hybrid Cloud Production Foundation** (`deploy/production/docker-compose.prod.yml`, external Managed PostgreSQL with `sslmode=verify-full` + `FORCE ROW LEVEL SECURITY` + PITR, Private KMS/SSE-encrypted versioned S3, TLS 1.2/1.3 reverse proxy `nginx-tls.conf.example`, and manual staging-to-prod promotion `.github/workflows/cloud_production.yml`).
 
-## Deploy steps (operator)
+> **Truthful Infrastructure Status:** This repository provides the validated production deployment foundation, fail-closed config guards, policies, and promotion/rollback automation. It does **not** pretend unprovisioned external cloud infrastructure is live (`infra_provisioned: false` until operator credentials/endpoints are provisioned), and **live payments remain blocked (`live_blocked: true`)** pending M11 sign-off.
 
-1. Python 3.11+; clone at the release commit; `pip install -r requirements-dev.txt` only for gates (runtime is stdlib-only).
-2. Create a private data directory (POSIX 0700 / Windows ACL helper
-   `ai_earn.windows_security.create_private_directory`).
-3. Set env per `docs/PRODUCTION_ENVIRONMENT.md`; run migrations (checked
-   backup is taken first automatically).
-4. Run `python -m unittest discover`, `tools.security_check`, and the
-   production-readiness drill; all must pass before use.
-5. Schedule checked backups per `docs/BACKUP_RECOVERY_RELEASE_VALIDATION.md`.
-6. Optional Postgres: `pip install -r requirements-postgres.txt` + DSNs.
+---
 
-Graceful shutdown = process exit; SQLite WAL + checked backups cover
-interruption. Remaining operator actions: hosting, OS patching, backup
-retention, and (blocked) M11-gated live payments.
+## 1. Local-First Operator Steps
+
+1. Python 3.11+; clone at the release commit; `pip install -r requirements-dev.txt` only for CI/dev gates (local runtime is stdlib-only).
+2. Create a private data directory (POSIX `0700` / Windows ACL helper `ai_earn.windows_security.create_private_directory`).
+3. Set local env per `docs/PRODUCTION_ENVIRONMENT.md`; run migrations (`before-v*.sqlite3` checked backup is taken automatically).
+4. Run `python -m unittest discover -s tests`, `python -m tools.security_check`, and `python -m ai_earn health --json --with-backups`.
+5. Schedule checked backups per `docs/BACKUP_AND_RECOVERY.md` and `docs/BACKUP_RECOVERY_RELEASE_VALIDATION.md`.
+
+---
+
+## 2. Cloud Production Deployment Steps (PR #111 Foundation)
+
+1. **Provision Managed Infrastructure:**
+   - Managed PostgreSQL 16+ with continuous WAL archiving / PITR (`>= 30 days`), TLS enforced (`sslmode=verify-full`), non-superuser runtime role `ai_earn_app` (`NOSUPERUSER NOBYPASSRLS`), and distinct owner/migration role for `AI_EARN_POSTGRES_ADMIN_DSN`.
+   - Private S3 bucket with all 4 `PublicAccessBlock` flags enabled, bucket versioning `Enabled`, default `aws:kms` (or `AES256`) encryption, and bucket policy matching `deploy/production/s3-private-policy.json.template` (`build_private_s3_bucket_policy`).
+   - TLS 1.2/1.3 reverse proxy / load balancer (`deploy/production/nginx-tls.conf.example`) terminating HTTPS and forwarding `Host` and `X-Forwarded-Proto: https` to `127.0.0.1:8000`.
+2. **Validate Production Environment & Infrastructure (Fail-Closed):**
+   ```sh
+   python -m ai_earn.cloud_api preflight --check-infra
+   python -m tools.production_deploy_gate --check-env --verify-ci-sha <release_sha> --json
+   ```
+3. **Run Idempotent Managed PostgreSQL Migration & Verify Role Isolation:**
+   ```sh
+   python -m ai_earn.cloud_api migrate
+   AI_EARN_POSTGRES_ADMIN_DSN="$AI_EARN_POSTGRES_ADMIN_DSN" \
+     python -m tools.postgres_backup_drill --require-archive-mode --json
+   ```
+4. **Promote Immutable Non-Root Image (`UID/GID 10001`):**
+   - Trigger `.github/workflows/cloud_production.yml` (`workflow_dispatch`, `action: deploy`, `confirm_staging_passed: true`) with the exact staging-verified `release_sha`.
+   - Or run `docker compose -f deploy/production/docker-compose.prod.yml up -d` with pinned `AI_EARN_IMAGE` digest.
+5. **Rollback:**
+   - Re-run `.github/workflows/cloud_production.yml` with `action: rollback` and the prior known-good `release_sha` (see `docs/ROLLBACK.md`).

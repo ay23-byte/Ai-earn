@@ -2,11 +2,81 @@
 
 from __future__ import annotations
 
+import json
 import mimetypes
 from pathlib import PurePosixPath
 from typing import Any
 
 from .artifact_store import ArtifactStoreError, _validate_namespace, _validate_segment
+
+
+def build_private_s3_bucket_policy(
+    bucket: str,
+    *,
+    require_kms: bool = False,
+    kms_key_arn: str | None = None,
+) -> dict[str, Any]:
+    """Build a canonical private S3 bucket policy enforcing TLS and server-side encryption."""
+    if not isinstance(bucket, str) or not bucket.strip() or "/" in bucket:
+        raise ArtifactStoreError("Invalid S3 bucket name for bucket policy.")
+    clean_bucket = bucket.strip()
+    bucket_arn = f"arn:aws:s3:::{clean_bucket}"
+    object_arn = f"{bucket_arn}/*"
+
+    statements: list[dict[str, Any]] = [
+        {
+            "Sid": "DenyInsecureTransport",
+            "Effect": "Deny",
+            "Principal": "*",
+            "Action": "s3:*",
+            "Resource": [bucket_arn, object_arn],
+            "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+        },
+        {
+            "Sid": "DenyUnencryptedObjectUploads",
+            "Effect": "Deny",
+            "Principal": "*",
+            "Action": "s3:PutObject",
+            "Resource": object_arn,
+            "Condition": (
+                {"StringNotEquals": {"s3:x-amz-server-side-encryption": "aws:kms"}}
+                if require_kms
+                else {"Null": {"s3:x-amz-server-side-encryption": "true"}}
+            ),
+        },
+        {
+            "Sid": "DenyPublicAclGrants",
+            "Effect": "Deny",
+            "Principal": "*",
+            "Action": "s3:PutObject*",
+            "Resource": object_arn,
+            "Condition": {
+                "StringEqualsIfExists": {
+                    "s3:x-amz-acl": [
+                        "public-read",
+                        "public-read-write",
+                        "authenticated-read",
+                    ]
+                }
+            },
+        },
+    ]
+    if require_kms and kms_key_arn:
+        statements.append(
+            {
+                "Sid": "DenyWrongKmsKey",
+                "Effect": "Deny",
+                "Principal": "*",
+                "Action": "s3:PutObject",
+                "Resource": object_arn,
+                "Condition": {
+                    "StringNotEquals": {
+                        "s3:x-amz-server-side-encryption-aws-kms-key-id": kms_key_arn
+                    }
+                },
+            }
+        )
+    return {"Version": "2012-10-17", "Statement": statements}
 
 
 class S3ArtifactStore:
@@ -25,6 +95,7 @@ class S3ArtifactStore:
         endpoint_url: str | None = None,
         client: Any = None,
         server_side_encryption: str | None = "AES256",
+        kms_key_id: str | None = None,
         addressing_style: str | None = None,
     ) -> None:
         if not isinstance(bucket, str) or not bucket.strip() or "/" in bucket:
@@ -32,6 +103,7 @@ class S3ArtifactStore:
         self._bucket = bucket.strip()
         self._prefix_parts = _validate_namespace(prefix) if prefix else ()
         self._sse = server_side_encryption
+        self._kms_key_id = kms_key_id.strip() if isinstance(kms_key_id, str) and kms_key_id.strip() else None
         if client is not None:
             self._client = client
         else:
@@ -94,6 +166,8 @@ class S3ArtifactStore:
         }
         if self._sse:
             put_kwargs["ServerSideEncryption"] = self._sse
+            if self._sse == "aws:kms" and self._kms_key_id:
+                put_kwargs["SSEKMSKeyId"] = self._kms_key_id
         try:
             self._client.put_object(**put_kwargs)
         except Exception as exc:
@@ -183,3 +257,86 @@ class S3ArtifactStore:
             return True
         except Exception:
             return False
+
+    def verify_bucket_security(
+        self,
+        *,
+        require_versioning: bool = True,
+        require_public_access_block: bool = True,
+        require_encryption: bool = True,
+        require_tls_policy: bool = True,
+    ) -> dict[str, Any]:
+        """Verify private S3 bucket security controls (PublicAccessBlock, SSE, versioning, TLS policy)."""
+        issues: list[str] = []
+        pab_ok = False
+        versioning_status = "Unknown"
+        sse_algorithms: list[str] = []
+        tls_policy_ok = False
+
+        if require_public_access_block:
+            try:
+                pab = self._client.get_public_access_block(Bucket=self._bucket)
+                cfg = pab.get("PublicAccessBlockConfiguration") or {}
+                pab_ok = all(
+                    bool(cfg.get(flag))
+                    for flag in (
+                        "BlockPublicAcls",
+                        "IgnorePublicAcls",
+                        "BlockPublicPolicy",
+                        "RestrictPublicBuckets",
+                    )
+                )
+                if not pab_ok:
+                    issues.append("S3 PublicAccessBlock is incomplete; all 4 block/restrict flags must be True.")
+            except Exception:
+                issues.append("S3 PublicAccessBlock configuration is missing or unreadable.")
+
+        if require_versioning:
+            try:
+                ver = self._client.get_bucket_versioning(Bucket=self._bucket)
+                versioning_status = str(ver.get("Status") or "Disabled")
+                if versioning_status != "Enabled":
+                    issues.append(f"S3 bucket versioning is '{versioning_status}'; expected 'Enabled'.")
+            except Exception:
+                issues.append("S3 bucket versioning configuration is missing or unreadable.")
+
+        if require_encryption:
+            try:
+                enc = self._client.get_bucket_encryption(Bucket=self._bucket)
+                rules = (enc.get("ServerSideEncryptionConfiguration") or {}).get("Rules") or []
+                for rule in rules:
+                    algo = ((rule.get("ApplyServerSideEncryptionByDefault") or {}).get("SSEAlgorithm"))
+                    if algo:
+                        sse_algorithms.append(str(algo))
+                if not any(a in {"AES256", "aws:kms"} for a in sse_algorithms):
+                    issues.append("S3 default bucket encryption (AES256 or aws:kms) is not enabled.")
+            except Exception:
+                issues.append("S3 default bucket encryption is missing or unreadable.")
+
+        if require_tls_policy:
+            try:
+                pol_resp = self._client.get_bucket_policy(Bucket=self._bucket)
+                raw_pol = pol_resp.get("Policy", "")
+                pol_doc = json.loads(raw_pol) if isinstance(raw_pol, str) else dict(raw_pol)
+                for stmt in pol_doc.get("Statement") or []:
+                    if not isinstance(stmt, dict):
+                        continue
+                    cond = stmt.get("Condition") or {}
+                    secure_cond = (cond.get("Bool") or {}).get("aws:SecureTransport")
+                    if str(stmt.get("Effect", "")).lower() == "deny" and str(secure_cond).lower() == "false":
+                        tls_policy_ok = True
+                        break
+                if not tls_policy_ok:
+                    issues.append("S3 bucket policy is missing Deny statement for aws:SecureTransport=false.")
+            except Exception:
+                issues.append("S3 bucket TLS-only policy is missing or unreadable.")
+
+        return {
+            "ok": not issues,
+            "bucket": self._bucket,
+            "public_access_block_ok": pab_ok,
+            "versioning_status": versioning_status,
+            "sse_algorithms": sse_algorithms,
+            "tls_policy_ok": tls_policy_ok,
+            "issues": issues,
+        }
