@@ -1,0 +1,107 @@
+"""PR #115 Release Evidence Bundle & Cloud Production Promotion Hardening tests."""
+
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+
+from ai_earn.state_storage import LATEST_SCHEMA_VERSION
+from tools.release_bundle import (
+    CRITICAL_RELEASE_ARTIFACTS,
+    build_release_manifest,
+    main as release_bundle_main,
+    verify_release_manifest,
+)
+
+_ROOT = Path(__file__).resolve().parent.parent
+
+
+class TestReleaseBundleAndPromotionHardening(unittest.TestCase):
+    def test_build_and_verify_release_manifest_round_trip(self) -> None:
+        manifest = build_release_manifest(skip_load_benchmark=True)
+        self.assertTrue(manifest["ok"])
+        self.assertEqual(manifest["schema_version"], LATEST_SCHEMA_VERSION)
+        self.assertEqual(manifest["postgres_parity"]["auth_tables"], 4)
+        self.assertEqual(manifest["postgres_parity"]["state_tables"], 78)
+        self.assertGreaterEqual(manifest["postgres_parity"]["rls_tables"], 76)
+        self.assertTrue(manifest["live_blocked"])
+        self.assertFalse(manifest["ready_for_public_launch"])
+        self.assertEqual(manifest["missing_artifacts"], [])
+        self.assertEqual(set(manifest["artifact_digests"].keys()), set(CRITICAL_RELEASE_ARTIFACTS))
+        self.assertEqual(len(str(manifest["bundle_digest_sha256"])), 64)
+
+        verified = verify_release_manifest(manifest, expected_sha=str(manifest["git"]["commit"]))
+        self.assertTrue(verified["ok"])
+        self.assertTrue(verified["digest_match"])
+        self.assertTrue(verified["sha_match"])
+        self.assertEqual(verified["missing_artifacts"], [])
+        self.assertEqual(verified["mismatched_artifacts"], [])
+
+    def test_verify_release_manifest_fails_closed_on_tampering_or_drift(self) -> None:
+        manifest = build_release_manifest(skip_load_benchmark=True)
+
+        tampered_digest = copy.deepcopy(manifest)
+        tampered_digest["bundle_digest_sha256"] = "0" * 64
+        res_digest = verify_release_manifest(tampered_digest)
+        self.assertFalse(res_digest["ok"])
+        self.assertFalse(res_digest["digest_match"])
+
+        tampered_live = copy.deepcopy(manifest)
+        tampered_live["live_blocked"] = False
+        res_live = verify_release_manifest(tampered_live)
+        self.assertFalse(res_live["ok"])
+        self.assertFalse(res_live["live_blocked_ok"])
+
+        res_sha = verify_release_manifest(manifest, expected_sha="0000000000000000000000000000000000000000")
+        self.assertFalse(res_sha["ok"])
+        self.assertFalse(res_sha["sha_match"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            copy_root = Path(tmp) / "repo"
+            for rel in CRITICAL_RELEASE_ARTIFACTS:
+                src = _ROOT / rel
+                dst = copy_root / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+            (copy_root / "Dockerfile").write_text("# drifted\n", encoding="utf-8")
+            res_drift = verify_release_manifest(manifest, root=copy_root)
+            self.assertFalse(res_drift["ok"])
+            self.assertEqual(res_drift["mismatched_artifacts"], ["Dockerfile"])
+
+    def test_cli_output_verify_and_production_workflow_hardening(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_file = Path(tmp) / "release-evidence.json"
+            rc = release_bundle_main(
+                ["--skip-load-benchmark", "--output", str(out_file), "--json"]
+            )
+            self.assertEqual(rc, 0)
+            self.assertTrue(out_file.is_file())
+            payload = json.loads(out_file.read_text(encoding="utf-8"))
+            self.assertTrue(payload["live_blocked"])
+
+            rc_verify = release_bundle_main(
+                ["--verify", str(out_file), "--expected-sha", str(payload["git"]["commit"]), "--json"]
+            )
+            self.assertEqual(rc_verify, 0)
+
+            payload["artifact_digests"]["Dockerfile"] = "f" * 64
+            out_file.write_text(json.dumps(payload), encoding="utf-8")
+            rc_bad = release_bundle_main(["--verify", str(out_file), "--json"])
+            self.assertEqual(rc_bad, 1)
+
+        wf_txt = (_ROOT / ".github/workflows/cloud_production.yml").read_text(encoding="utf-8")
+        for needle in (
+            "tools.security_verification",
+            "tools.launch_readiness",
+            "tools.release_bundle",
+            "upload-artifact@v4",
+        ):
+            self.assertIn(needle, wf_txt)
+
+
+if __name__ == "__main__":
+    unittest.main()

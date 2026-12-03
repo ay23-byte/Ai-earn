@@ -1,7 +1,7 @@
 # Current Release Checkpoint
 
 **Checkpoint date:** 2026-12-03
-**Audited code baseline:** `main` at PR #113 merge commit `dd54ad0eea8c6fe08d5e2cc978b9941d8de27187` plus Launch Readiness & Load Verification (PR #114)
+**Audited code baseline:** `main` at PR #114 merge commit `fe8a2a79f16216277496c1b65b5e15319b3a5075` plus Release Evidence Bundle & Promotion Hardening (PR #115)
 **State schema:** v33 (`LATEST_SCHEMA_VERSION = 33`, 32 pre-migration SQLite backups `before-v2..before-v33`, 82-table SQLite/PostgreSQL parity)
 **Release candidate:** Offline local-first mode and Cloud Staging soak are technically verified; **public hosted production cutover and live-money payments remain blocked (`live_blocked: true`)** pending independent external pentest (`docs/PENTEST_HANDOFF.md`), production infrastructure provisioning, and M11 human sign-off (`docs/PRODUCTION_READINESS.md`).
 
@@ -32,7 +32,8 @@ Ai-earn is a local-first and optional hybrid-cloud workflow and small-business m
 | **PR #111** | Production Deployment Foundation (`validate_cloud_production`, `deploy/production/*`, `cloud_production.yml`, `tools/production_deploy_gate.py`, S3 KMS/policy, PG app-role verifier, `AI_EARN_TRUST_PROXY_TLS`) | `02735b4c` (merged) |
 | **PR #112** | Observability & Operations (`ai_earn/observability.py`, redacted HTTP/worker logs, `/api/v1/ops/*`, `tools/ops_status.py`, Runbook 12) | `1e2a0e82` (merged) |
 | **PR #113** | Security Audit, Pentest Readiness & Pre-Launch Verification (`tools/security_verification.py`, Trust Zone 0–4 regression & pentest suite, updated `docs/PENTEST_HANDOFF.md`) | `dd54ad0e` (merged) |
-| **PR #114** | Performance, Load Resilience & Unified Launch Readiness Gate (`tools/launch_readiness.py`, `run_load_benchmark`, `docs/LAUNCH_READINESS.md`) | Current branch |
+| **PR #114** | Performance, Load Resilience & Unified Launch Readiness Gate (`tools/launch_readiness.py`, `run_load_benchmark`, `docs/LAUNCH_READINESS.md`) | `fe8a2a79` (merged) |
+| **PR #115** | Release Evidence Manifest & Production Promotion Hardening (`tools/release_bundle.py`, hardened `cloud_production.yml` gates & artifact upload) | Current branch |
 
 ---
 
@@ -58,6 +59,8 @@ python -m tools.phase5_release_gate --json
 python -m tools.production_deploy_gate --json
 python -m tools.security_verification --json
 python -m tools.launch_readiness --json
+python -m tools.release_bundle --skip-load-benchmark --output /tmp/release-evidence.json --json
+python -m tools.release_bundle --verify /tmp/release-evidence.json --json
 python -m tools.ops_status --json
 # With GitHub CLI authenticated to verify all 8 CI jobs for a commit SHA:
 python -m tools.phase5_release_gate --verify-ci-sha <commit_sha> --json

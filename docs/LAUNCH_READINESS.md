@@ -18,7 +18,11 @@ python -m tools.launch_readiness --json
 # 2. Verify live production environment variables + GitHub Actions CI parity
 python -m tools.launch_readiness --check-env --verify-ci-sha <release_sha> --json
 
-# 3. Inspect operational telemetry, queue metrics, costs, and alerts
+# 3. Generate & verify a tamper-evident release evidence manifest (PR #115)
+python -m tools.release_bundle --skip-load-benchmark --verify-ci-sha <release_sha> --output /tmp/release-evidence.json --json
+python -m tools.release_bundle --verify /tmp/release-evidence.json --expected-sha <release_sha> --json
+
+# 4. Inspect operational telemetry, queue metrics, costs, and alerts
 python -m tools.ops_status --json --check-alerts
 ```
 
