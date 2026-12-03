@@ -10,9 +10,11 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping
+from typing import Any, Mapping
+from urllib.parse import parse_qs, urlsplit
 
 from .config import ConfigurationError, load_settings, load_database_paths, load_storage_config
+from .secrets import validate_secret
 
 # Production allowlist — change requires security review
 PRODUCTION_ALLOWED_ENV = "production"
@@ -20,6 +22,17 @@ PRODUCTION_REQUIRED_VARS = ("AI_EARN_AUTH_DB", "AI_EARN_STATE_DB")
 # Secrets must be env-only, never committed, length validated per service
 WEBHOOK_SECRET_MIN = 32
 WEBHOOK_SECRET_MAX = 128
+
+_STAGING_FORBIDDEN_SNIPPETS: tuple[str, ...] = (
+    "staging_pg_app_pw",
+    "staging_pg_admin_pw",
+    "minio_staging_user",
+    "minio_staging_secret_pw",
+    "tracker-demo-sandbox",
+)
+_LOCAL_PG_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1", "postgres"})
+_REQUIRED_PG_SSLMODES: frozenset[str] = frozenset({"require", "verify-ca", "verify-full"})
+_ALLOWED_CLOUD_SSE: frozenset[str] = frozenset({"AES256", "aws:kms"})
 
 
 @dataclass(frozen=True)
@@ -211,4 +224,341 @@ def production_summary(environ: Mapping[str, str] | None = None) -> dict:
         "checks": [{"id": c.id, "passed": c.passed, "detail": c.detail} for c in checks],
         "guidance": "Local SQLite is not network-exposed. Bind any HTTP to 127.0.0.1, never 0.0.0.0. See docs/DEPLOYMENT.md (Windows local first) and docs/PRODUCTION_READINESS.md (11-item gate). Offline production ready when automated checks PASS; live still blocked.",
         "note": "Never expose *.sqlite3, *.sqlite3-wal, or dashboard-snapshot-*.json over the network. Live payments blocked until M11.",
+    }
+
+
+def _parse_pg_dsn_meta(dsn: str) -> dict[str, Any]:
+    """Parse PostgreSQL DSN structure without retaining passwords or credentials."""
+    parts = urlsplit(dsn.strip())
+    scheme_ok = parts.scheme in {"postgresql", "postgres"}
+    host = (parts.hostname or "").strip().lower()
+    user = (parts.username or "").strip()
+    password = parts.password or ""
+    qs = parse_qs(parts.query)
+    sslmode = (qs.get("sslmode", [""])[0] or "").strip().lower()
+    return {
+        "scheme_ok": scheme_ok,
+        "host": host,
+        "user": user,
+        "has_password": bool(password),
+        "uses_staging_pw": any(s in dsn for s in _STAGING_FORBIDDEN_SNIPPETS)
+        or password.lower() in {"postgres", "password", "changeme", "admin", "secret"},
+        "sslmode": sslmode,
+        "normalized_target": f"{parts.scheme}://{host}:{parts.port or 5432}{parts.path}",
+    }
+
+
+def _valid_s3_bucket_name(bucket: str) -> bool:
+    if not 3 <= len(bucket) <= 63:
+        return False
+    if bucket.startswith(".") or bucket.endswith(".") or bucket.startswith("-") or bucket.endswith("-"):
+        return False
+    return all(ch.islower() or ch.isdigit() or ch in ".-" for ch in bucket) and ".." not in bucket
+
+
+def validate_cloud_production(environ: Mapping[str, str]) -> list[ProductionCheck]:
+    """Validate Cloud API / Worker production deployment config (fail-closed, no secrets echoed)."""
+    checks: list[ProductionCheck] = []
+
+    # 1. Explicit production environment
+    try:
+        settings = load_settings(environ)
+        env_ok = settings.environment == PRODUCTION_ALLOWED_ENV
+        checks.append(
+            ProductionCheck(
+                "environment",
+                env_ok,
+                "Environment is production." if env_ok else f"Environment is {settings.environment}, expected production.",
+            )
+        )
+    except ConfigurationError as exc:
+        checks.append(ProductionCheck("environment", False, f"Invalid {exc.variable}."))
+
+    # 2. Managed PostgreSQL backend & TLS
+    storage_backend = environ.get("AI_EARN_STORAGE_BACKEND", "sqlite").strip()
+    app_dsn = environ.get("AI_EARN_POSTGRES_DSN", "").strip()
+    admin_dsn = environ.get("AI_EARN_POSTGRES_ADMIN_DSN", "").strip()
+    allow_local_pg = environ.get("AI_EARN_ALLOW_LOCAL_PG_FOR_TEST", "").strip() == "1"
+
+    if storage_backend != "postgres":
+        checks.append(
+            ProductionCheck(
+                "storage_backend",
+                False,
+                "Cloud production requires AI_EARN_STORAGE_BACKEND=postgres; SQLite is not permitted for hosted production.",
+            )
+        )
+        checks.append(ProductionCheck("postgres_tls", False, "PostgreSQL DSN not configured."))
+        checks.append(ProductionCheck("postgres_role_separation", False, "PostgreSQL DSN not configured."))
+        pg_provisioned = False
+    elif not app_dsn:
+        checks.append(
+            ProductionCheck("storage_backend", False, "Missing AI_EARN_POSTGRES_DSN for managed PostgreSQL.")
+        )
+        checks.append(ProductionCheck("postgres_tls", False, "AI_EARN_POSTGRES_DSN is missing."))
+        checks.append(ProductionCheck("postgres_role_separation", False, "AI_EARN_POSTGRES_DSN is missing."))
+        pg_provisioned = False
+    else:
+        meta = _parse_pg_dsn_meta(app_dsn)
+        pg_provisioned = bool(meta["scheme_ok"] and meta["host"])
+        host_ok = bool(meta["host"]) and (allow_local_pg or meta["host"] not in _LOCAL_PG_HOSTS)
+        creds_ok = bool(meta["user"]) and meta["has_password"] and not meta["uses_staging_pw"]
+        if not meta["scheme_ok"] or not host_ok:
+            checks.append(
+                ProductionCheck(
+                    "storage_backend",
+                    False,
+                    "AI_EARN_POSTGRES_DSN must point to an external managed PostgreSQL host (postgresql://...).",
+                )
+            )
+        elif not creds_ok:
+            checks.append(
+                ProductionCheck(
+                    "storage_backend",
+                    False,
+                    "AI_EARN_POSTGRES_DSN must use provisioned non-default credentials.",
+                )
+            )
+        else:
+            checks.append(
+                ProductionCheck("storage_backend", True, "Managed PostgreSQL backend DSN validated.")
+            )
+
+        env_ssl = environ.get("AI_EARN_POSTGRES_SSLMODE", "").strip().lower()
+        effective_ssl = meta["sslmode"] or env_ssl
+        if effective_ssl in _REQUIRED_PG_SSLMODES:
+            checks.append(
+                ProductionCheck(
+                    "postgres_tls",
+                    True,
+                    f"PostgreSQL TLS enforcement active (sslmode={effective_ssl}).",
+                )
+            )
+        else:
+            checks.append(
+                ProductionCheck(
+                    "postgres_tls",
+                    False,
+                    "PostgreSQL TLS is required in production (sslmode=require, verify-ca, or verify-full).",
+                )
+            )
+
+        if meta["user"].lower() in {"postgres", "rdsadmin", "azure_superuser"}:
+            checks.append(
+                ProductionCheck(
+                    "postgres_role_separation",
+                    False,
+                    "Runtime AI_EARN_POSTGRES_DSN must use a non-superuser app role (e.g., ai_earn_app with NOBYPASSRLS).",
+                )
+            )
+        elif admin_dsn:
+            admin_meta = _parse_pg_dsn_meta(admin_dsn)
+            admin_ssl = admin_meta["sslmode"] or env_ssl
+            if admin_dsn == app_dsn or (admin_meta["user"] and admin_meta["user"] == meta["user"]):
+                checks.append(
+                    ProductionCheck(
+                        "postgres_role_separation",
+                        False,
+                        "AI_EARN_POSTGRES_ADMIN_DSN must be distinct from runtime AI_EARN_POSTGRES_DSN.",
+                    )
+                )
+            elif admin_meta["uses_staging_pw"] or admin_ssl not in _REQUIRED_PG_SSLMODES:
+                checks.append(
+                    ProductionCheck(
+                        "postgres_role_separation",
+                        False,
+                        "AI_EARN_POSTGRES_ADMIN_DSN must use non-default credentials and TLS sslmode.",
+                    )
+                )
+            else:
+                checks.append(
+                    ProductionCheck(
+                        "postgres_role_separation",
+                        True,
+                        "Distinct least-privilege runtime role and TLS admin migration DSN verified.",
+                    )
+                )
+        else:
+            checks.append(
+                ProductionCheck(
+                    "postgres_role_separation",
+                    True,
+                    "Runtime PostgreSQL DSN uses non-superuser app role.",
+                )
+            )
+
+    # 3. Private S3 bucket, SSE/KMS encryption & TLS endpoint
+    artifact_backend = environ.get("AI_EARN_ARTIFACT_BACKEND", "local").strip()
+    bucket = environ.get("AI_EARN_S3_BUCKET", "").strip()
+    s3_endpoint = environ.get("AI_EARN_S3_ENDPOINT_URL", "").strip()
+    s3_sse = environ.get("AI_EARN_S3_SSE", "AES256").strip()
+    kms_key_id = environ.get("AI_EARN_S3_KMS_KEY_ID", "").strip()
+
+    s3_provisioned = artifact_backend == "s3" and bool(bucket)
+    if artifact_backend != "s3":
+        checks.append(
+            ProductionCheck(
+                "artifact_backend",
+                False,
+                "Cloud production requires AI_EARN_ARTIFACT_BACKEND=s3; local disk artifact storage is disallowed.",
+            )
+        )
+    elif not _valid_s3_bucket_name(bucket) or bucket == "ai-earn-staging":
+        checks.append(
+            ProductionCheck(
+                "artifact_backend",
+                False,
+                "AI_EARN_S3_BUCKET must be a valid non-staging private bucket name.",
+            )
+        )
+    else:
+        checks.append(ProductionCheck("artifact_backend", True, "Private S3 artifact bucket validated."))
+
+    s3_endpoint_ok = (not s3_endpoint) or s3_endpoint.lower().startswith("https://")
+    s3_sse_ok = s3_sse in _ALLOWED_CLOUD_SSE
+    kms_ok = (s3_sse != "aws:kms") or (not kms_key_id) or (len(kms_key_id) >= 8 and not any(c.isspace() for c in kms_key_id))
+    aws_key = environ.get("AWS_ACCESS_KEY_ID", "")
+    aws_secret = environ.get("AWS_SECRET_ACCESS_KEY", "")
+    s3_creds_ok = not any(s in f"{aws_key}:{aws_secret}" for s in _STAGING_FORBIDDEN_SNIPPETS)
+    if not s3_endpoint_ok:
+        checks.append(
+            ProductionCheck(
+                "s3_encryption_and_tls",
+                False,
+                "AI_EARN_S3_ENDPOINT_URL must use https:// in production.",
+            )
+        )
+    elif not s3_sse_ok or not kms_ok:
+        checks.append(
+            ProductionCheck(
+                "s3_encryption_and_tls",
+                False,
+                "Production S3 requires AI_EARN_S3_SSE=AES256 or aws:kms (with valid AI_EARN_S3_KMS_KEY_ID if provided).",
+            )
+        )
+    elif not s3_creds_ok:
+        checks.append(
+            ProductionCheck(
+                "s3_encryption_and_tls",
+                False,
+                "Staging MinIO/S3 credentials are not permitted in production.",
+            )
+        )
+    else:
+        checks.append(
+            ProductionCheck(
+                "s3_encryption_and_tls",
+                True,
+                f"Private S3 TLS transport and server-side encryption ({s3_sse}) validated.",
+            )
+        )
+
+    # 4. Cloud HTTP Host/Origin/Cookie TLS security
+    try:
+        from .cloud_api.security import CloudSecurityError, load_cloud_security_config
+
+        sec_cfg = load_cloud_security_config(environ)
+        hosts_provisioned = bool(sec_cfg.allowed_hosts)
+        checks.append(
+            ProductionCheck(
+                "cloud_http_tls_security",
+                True,
+                "Strict Host allowlist, HTTPS-only Origins, and __Host- session cookies validated.",
+            )
+        )
+    except CloudSecurityError as exc:
+        hosts_provisioned = False
+        checks.append(ProductionCheck("cloud_http_tls_security", False, str(exc)))
+
+    # 5. Secrets hygiene, logging & proxy binding
+    level = environ.get("AI_EARN_LOG_LEVEL", "INFO").strip()
+    bind = environ.get("AI_EARN_BIND", "127.0.0.1").strip()
+    dotenv_present = Path(".env").exists() or Path("dashboard/.env").exists()
+    secret_issues: list[str] = []
+    if dotenv_present:
+        secret_issues.append(".env file present on disk")
+    if level == "DEBUG":
+        secret_issues.append("AI_EARN_LOG_LEVEL=DEBUG disallowed")
+    if bind == "0.0.0.0":
+        secret_issues.append("AI_EARN_BIND=0.0.0.0 disallowed")
+    for var_name in ("AI_EARN_WEBHOOK_SECRET", "AI_EARN_BACKUP_KEY"):
+        val = environ.get(var_name, "").strip()
+        if val:
+            if any(s in val for s in _STAGING_FORBIDDEN_SNIPPETS):
+                secret_issues.append(f"{var_name} uses staging default")
+            else:
+                try:
+                    validate_secret(var_name, val)
+                except ValueError:
+                    secret_issues.append(f"{var_name} fails length/character policy")
+    if secret_issues:
+        checks.append(
+            ProductionCheck("secrets_hygiene", False, "; ".join(secret_issues) + ".")
+        )
+    else:
+        checks.append(
+            ProductionCheck(
+                "secrets_hygiene",
+                True,
+                "Process-env-only secrets, non-DEBUG logging, and secret hygiene validated.",
+            )
+        )
+
+    # 6. Live payments remain blocked until M11
+    live_flag = environ.get("AI_EARN_LIVE_PAYMENTS_ENABLED", "").strip().lower() in {"1", "true", "yes"}
+    live_provider_blocked = False
+    try:
+        from .payment_providers import ProviderConfig, ProviderError
+
+        try:
+            ProviderConfig(provider="razorpay", mode="live", webhook_secret=b"x" * 32)
+        except ProviderError:
+            live_provider_blocked = True
+    except Exception:
+        live_provider_blocked = False
+
+    if live_flag or not live_provider_blocked:
+        checks.append(
+            ProductionCheck(
+                "live_payments_blocked",
+                False,
+                "Live payments cannot be enabled before M11 sign-off.",
+            )
+        )
+    else:
+        checks.append(
+            ProductionCheck(
+                "live_payments_blocked",
+                True,
+                "Live payments remain blocked in code (live_blocked: true) pending M11 sign-off.",
+            )
+        )
+
+    # 7. Truthful infrastructure provisioning check (never claim unprovisioned infra is live)
+    infra_provisioned = pg_provisioned and s3_provisioned and hosts_provisioned
+    checks.append(
+        ProductionCheck(
+            "infra_provisioned",
+            infra_provisioned,
+            (
+                "External managed PostgreSQL, private S3 bucket, and production HTTPS hosts are configured."
+                if infra_provisioned
+                else "Production cloud infrastructure is not yet provisioned in this environment."
+            ),
+        )
+    )
+
+    return checks
+
+
+def cloud_production_summary(environ: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Return redacted Cloud Production deployment validation summary."""
+    env = dict(os.environ) if environ is None else environ
+    checks = validate_cloud_production(env)
+    by_id = {c.id: c for c in checks}
+    return {
+        "ok": all(c.passed for c in checks),
+        "infra_provisioned": bool(by_id.get("infra_provisioned") and by_id["infra_provisioned"].passed),
+        "live_blocked": True,
+        "checks": [{"id": c.id, "passed": c.passed, "detail": c.detail} for c in checks],
     }

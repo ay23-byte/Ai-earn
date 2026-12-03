@@ -10,9 +10,25 @@ import threading
 from typing import Mapping, Sequence, TextIO
 
 from ..cloud_api.runtime import require_postgres_backend
+from ..production_config import validate_cloud_production
 from ..storage.artifact_store import resolve_artifact_store
 from ..storage.backend import create_storage_stores
 from .cloud_worker import CloudWorker
+
+
+def _require_worker_production_env(environ: Mapping[str, str]) -> None:
+    if environ.get("AI_EARN_ENV", "").strip() != "production":
+        return
+    checks = validate_cloud_production(environ)
+    failed = [
+        c.id
+        for c in checks
+        if not c.passed and c.id not in {"cloud_http_tls_security", "infra_provisioned"}
+    ]
+    if failed:
+        raise ValueError(
+            f"Worker production environment validation failed closed ({', '.join(failed)})."
+        )
 
 
 def main(
@@ -28,6 +44,7 @@ def main(
 
     run_once_only = "--once" in argv
     try:
+        _require_worker_production_env(env)
         require_postgres_backend(env)
         auth_store, state_store = create_storage_stores(env, use_pool=True)
         artifact_store = resolve_artifact_store(env)

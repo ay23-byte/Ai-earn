@@ -1,0 +1,135 @@
+# Production deployment foundation for Ai-earn Cloud API + Cloud Worker (PR #111).
+# Uses external Managed PostgreSQL (TLS + PITR + NOBYPASSRLS) and Private S3 (SSE/KMS + Versioning).
+# Do NOT add bundled postgres or minio services here; provision managed services and inject secrets at runtime.
+
+services:
+  preflight:
+    image: ${AI_EARN_IMAGE:?Set pinned immutable AI_EARN_IMAGE digest or release tag}
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      AI_EARN_ENV: production
+      AI_EARN_LOG_LEVEL: ${AI_EARN_LOG_LEVEL:-INFO}
+      AI_EARN_TRUST_PROXY_TLS: "1"
+      AI_EARN_ALLOWED_HOSTS: ${AI_EARN_ALLOWED_HOSTS:?Set explicit production allowed hosts}
+      AI_EARN_ALLOWED_ORIGINS: ${AI_EARN_ALLOWED_ORIGINS:?Set explicit https:// production allowed origins}
+      AI_EARN_STORAGE_BACKEND: postgres
+      AI_EARN_POSTGRES_DSN: ${AI_EARN_POSTGRES_DSN:?Set managed PostgreSQL app-role DSN with sslmode=verify-full}
+      AI_EARN_POSTGRES_ADMIN_DSN: ${AI_EARN_POSTGRES_ADMIN_DSN:?Set distinct managed PostgreSQL admin migration DSN}
+      AI_EARN_POSTGRES_APP_ROLE: ${AI_EARN_POSTGRES_APP_ROLE:-ai_earn_app}
+      AI_EARN_ARTIFACT_BACKEND: s3
+      AI_EARN_S3_BUCKET: ${AI_EARN_S3_BUCKET:?Set private production S3 bucket}
+      AI_EARN_S3_REGION: ${AI_EARN_S3_REGION:?Set S3 region}
+      AI_EARN_S3_SSE: ${AI_EARN_S3_SSE:-aws:kms}
+      AI_EARN_S3_KMS_KEY_ID: ${AI_EARN_S3_KMS_KEY_ID:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_DEFAULT_REGION: ${AI_EARN_S3_REGION:?Set S3 region}
+    command: ["python", "-m", "ai_earn.cloud_api", "preflight"]
+    restart: "no"
+
+  migrate:
+    image: ${AI_EARN_IMAGE:?Set pinned immutable AI_EARN_IMAGE digest or release tag}
+    depends_on:
+      preflight:
+        condition: service_completed_successfully
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      AI_EARN_ENV: production
+      AI_EARN_LOG_LEVEL: ${AI_EARN_LOG_LEVEL:-INFO}
+      AI_EARN_ALLOWED_HOSTS: ${AI_EARN_ALLOWED_HOSTS:?Set explicit production allowed hosts}
+      AI_EARN_ALLOWED_ORIGINS: ${AI_EARN_ALLOWED_ORIGINS:?Set explicit https:// production allowed origins}
+      AI_EARN_STORAGE_BACKEND: postgres
+      AI_EARN_POSTGRES_DSN: ${AI_EARN_POSTGRES_DSN:?Set managed PostgreSQL app-role DSN with sslmode=verify-full}
+      AI_EARN_POSTGRES_ADMIN_DSN: ${AI_EARN_POSTGRES_ADMIN_DSN:?Set distinct managed PostgreSQL admin migration DSN}
+      AI_EARN_POSTGRES_APP_ROLE: ${AI_EARN_POSTGRES_APP_ROLE:-ai_earn_app}
+      AI_EARN_ARTIFACT_BACKEND: s3
+      AI_EARN_S3_BUCKET: ${AI_EARN_S3_BUCKET:?Set private production S3 bucket}
+      AI_EARN_S3_SSE: ${AI_EARN_S3_SSE:-aws:kms}
+      AI_EARN_S3_KMS_KEY_ID: ${AI_EARN_S3_KMS_KEY_ID:-}
+    command: ["python", "-m", "ai_earn.cloud_api", "migrate"]
+    restart: "no"
+
+  api:
+    image: ${AI_EARN_IMAGE:?Set pinned immutable AI_EARN_IMAGE digest or release tag}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=128m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      AI_EARN_ENV: production
+      AI_EARN_LOG_LEVEL: ${AI_EARN_LOG_LEVEL:-INFO}
+      AI_EARN_TRUST_PROXY_TLS: "1"
+      AI_EARN_ALLOWED_HOSTS: ${AI_EARN_ALLOWED_HOSTS:?Set explicit production allowed hosts}
+      AI_EARN_ALLOWED_ORIGINS: ${AI_EARN_ALLOWED_ORIGINS:?Set explicit https:// production allowed origins}
+      AI_EARN_STORAGE_BACKEND: postgres
+      AI_EARN_POSTGRES_DSN: ${AI_EARN_POSTGRES_DSN:?Set managed PostgreSQL app-role DSN with sslmode=verify-full}
+      AI_EARN_ARTIFACT_BACKEND: s3
+      AI_EARN_S3_BUCKET: ${AI_EARN_S3_BUCKET:?Set private production S3 bucket}
+      AI_EARN_S3_REGION: ${AI_EARN_S3_REGION:?Set S3 region}
+      AI_EARN_S3_SSE: ${AI_EARN_S3_SSE:-aws:kms}
+      AI_EARN_S3_KMS_KEY_ID: ${AI_EARN_S3_KMS_KEY_ID:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_DEFAULT_REGION: ${AI_EARN_S3_REGION:?Set S3 region}
+      PORT: "8000"
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3); assert r.status == 200"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+
+  worker:
+    image: ${AI_EARN_IMAGE:?Set pinned immutable AI_EARN_IMAGE digest or release tag}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=128m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      AI_EARN_ENV: production
+      AI_EARN_LOG_LEVEL: ${AI_EARN_LOG_LEVEL:-INFO}
+      AI_EARN_STORAGE_BACKEND: postgres
+      AI_EARN_POSTGRES_DSN: ${AI_EARN_POSTGRES_DSN:?Set managed PostgreSQL app-role DSN with sslmode=verify-full}
+      AI_EARN_ARTIFACT_BACKEND: s3
+      AI_EARN_S3_BUCKET: ${AI_EARN_S3_BUCKET:?Set private production S3 bucket}
+      AI_EARN_S3_REGION: ${AI_EARN_S3_REGION:?Set S3 region}
+      AI_EARN_S3_SSE: ${AI_EARN_S3_SSE:-aws:kms}
+      AI_EARN_S3_KMS_KEY_ID: ${AI_EARN_S3_KMS_KEY_ID:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_DEFAULT_REGION: ${AI_EARN_S3_REGION:?Set S3 region}
+      AI_EARN_WORKER_POLL_SECONDS: ${AI_EARN_WORKER_POLL_SECONDS:-2}
+    command: ["python", "-m", "ai_earn.worker"]
+    healthcheck:
+      disable: true
+    restart: unless-stopped

@@ -136,10 +136,17 @@ def create_cloud_app(
     def _session_token(request: Any) -> str:
         return str(request.cookies.get(cookie_name, "") or "")
 
+    trust_proxy_tls = env.get("AI_EARN_TRUST_PROXY_TLS", "").strip() == "1"
+
     def _check_api_guards(request: Any, *, mutating: bool) -> Any:
         host = str(request.headers.get("host", ""))
         if not sec.host_allowed(host):
             return _error(403, "host_rejected", "Host is not in allowlist.")
+        if trust_proxy_tls:
+            fwd_proto = str(request.headers.get("x-forwarded-proto", "")).strip().lower()
+            scheme = str(getattr(request.url, "scheme", "")).strip().lower()
+            if fwd_proto != "https" and scheme != "https":
+                return _error(403, "tls_required", "HTTPS transport is required.")
         if mutating:
             origin = str(request.headers.get("origin", ""))
             if not sec.origin_allowed(origin):

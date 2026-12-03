@@ -21,6 +21,7 @@ from ai_earn.cloud_api import (
     SECURITY_HEADERS,
     SESSION_COOKIE,
     CloudAPIUnavailable,
+    CloudSecurityConfig,
     CloudSecurityError,
     create_cloud_app,
     load_cloud_security_config,
@@ -31,7 +32,7 @@ from ai_earn.payment_providers import ProviderConfig, ProviderError
 from ai_earn.product_factory import ProductFactory
 from ai_earn.products import Products
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage
-from ai_earn.storage import ArtifactStoreError, S3ArtifactStore, resolve_artifact_store
+from ai_earn.storage import ArtifactStoreError, InMemoryArtifactStore, S3ArtifactStore, resolve_artifact_store
 from ai_earn.worker import CloudWorker, CloudWorkerError
 
 try:
@@ -547,6 +548,48 @@ class TestCloudAPIFastAPI(unittest.TestCase):
             p_resp = client_a.post(f"/api/v1/worker/schedules/{sid}/pause", json={}, headers=headers_a)
             self.assertEqual(p_resp.status_code, 200)
             self.assertEqual(p_resp.json()["data"]["schedule"]["paused"], 1)
+
+    @unittest.skipUnless(_HAS_FASTAPI, "FastAPI/httpx not installed")
+    def test_cloud_api_enforces_proxy_tls_when_configured(self) -> None:
+        from fastapi.testclient import TestClient
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            priv = Path(tmp) / "priv"
+            if os.name == "nt":
+                from ai_earn.windows_security import create_private_directory
+
+                create_private_directory(priv)
+            else:
+                priv.mkdir(mode=0o700)
+            auth_store = AuthStorage(priv / "auth.sqlite3")
+            state_store = StateStorage(priv / "state.sqlite3", create=True, confirmed=True)
+            for ver in range(2, LATEST_SCHEMA_VERSION + 1):
+                migrate = getattr(state_store, f"migrate_to_v{ver}")
+                backup_path = priv / f"before-v{ver}.sqlite3"
+                migrate(backup_path, confirmed=True)
+            auth_service = AuthService(auth_store)
+            sec = CloudSecurityConfig(
+                allowed_hosts=frozenset({"app.example.com"}),
+                allowed_origins=frozenset({"https://app.example.com"}),
+                require_https_cookies=True,
+            )
+            app = create_cloud_app(
+                auth_service,
+                state_store,
+                artifact_store=InMemoryArtifactStore(),
+                security_config=sec,
+                environ={"AI_EARN_ENV": "production", "AI_EARN_TRUST_PROXY_TLS": "1"},
+            )
+            client = TestClient(app, base_url="http://app.example.com")
+            no_tls = client.get("/api/v1/csrf", headers={"Host": "app.example.com"})
+            self.assertEqual(no_tls.status_code, 403)
+            self.assertEqual(no_tls.json()["error"]["code"], "tls_required")
+
+            with_tls = client.get(
+                "/api/v1/csrf",
+                headers={"Host": "app.example.com", "X-Forwarded-Proto": "https"},
+            )
+            self.assertEqual(with_tls.status_code, 200)
 
 
 if __name__ == "__main__":

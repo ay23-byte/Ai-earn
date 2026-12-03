@@ -186,19 +186,31 @@ def resolve_artifact_store(environ: Mapping[str, str], *, client: object | None 
     if backend == "s3":
         from .s3_store import S3ArtifactStore
 
+        is_prod = environ.get("AI_EARN_ENV", "development").strip() == "production"
         bucket = environ.get("AI_EARN_S3_BUCKET", "").strip()
         if not bucket:
             raise ArtifactStoreError(
                 "AI_EARN_ARTIFACT_BACKEND=s3 requires AI_EARN_S3_BUCKET; refusing to fall back to local disk."
             )
+        endpoint_url = environ.get("AI_EARN_S3_ENDPOINT_URL", "").strip() or None
+        if is_prod and endpoint_url and not endpoint_url.lower().startswith("https://"):
+            raise ArtifactStoreError(
+                "AI_EARN_S3_ENDPOINT_URL must use https:// in production."
+            )
         sse_raw = environ.get("AI_EARN_S3_SSE", "AES256").strip()
         sse: str | None = None if sse_raw.lower() in {"", "none", "off", "false"} else sse_raw
+        if is_prod and sse not in {"AES256", "aws:kms"}:
+            raise ArtifactStoreError(
+                "Production S3 requires AI_EARN_S3_SSE=AES256 or aws:kms."
+            )
+        kms_key_id = environ.get("AI_EARN_S3_KMS_KEY_ID", "").strip() or None
         return S3ArtifactStore(
             bucket=bucket,
             prefix=environ.get("AI_EARN_S3_PREFIX", "").strip(),
             region=environ.get("AI_EARN_S3_REGION", "").strip() or None,
-            endpoint_url=environ.get("AI_EARN_S3_ENDPOINT_URL", "").strip() or None,
+            endpoint_url=endpoint_url,
             server_side_encryption=sse,
+            kms_key_id=kms_key_id,
             addressing_style=environ.get("AI_EARN_S3_ADDRESSING_STYLE", "").strip() or None,
             client=client,
         )

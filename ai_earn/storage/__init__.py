@@ -37,7 +37,7 @@ from .postgres_schema import (
     build_postgres_schema,
     translate_sqlite_ddl_to_postgres,
 )
-from .s3_store import S3ArtifactStore
+from .s3_store import S3ArtifactStore, build_private_s3_bucket_policy
 from .sqlite_backend import SqliteDatabaseBackend, UnitOfWork
 
 __all__ = [
@@ -63,6 +63,7 @@ __all__ = [
     "UnitOfWork",
     "adapt_sql",
     "build_postgres_schema",
+    "build_private_s3_bucket_policy",
     "check_integrity",
     "create_storage_stores",
     "resolve_artifact_store",
