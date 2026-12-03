@@ -52,7 +52,14 @@ jobs:
         run: |
           python -m venv /tmp/audit-venv
           /tmp/audit-venv/bin/pip install -q pip-audit -r requirements-postgres.txt -r requirements-cloud.txt
-          /tmp/audit-venv/bin/python -m pip_audit --strict
+          for attempt in 1 2 3; do
+            if /tmp/audit-venv/bin/python -m pip_audit --strict; then
+              exit 0
+            fi
+            echo "pip-audit attempt $attempt failed; retrying in 5s..."
+            sleep 5
+          done
+          exit 1
 
   staging-compose-smoke:
     name: Docker Compose staging smoke & failover probe
