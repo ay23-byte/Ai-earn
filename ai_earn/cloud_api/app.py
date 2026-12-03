@@ -1,7 +1,9 @@
 """FastAPI Cloud API modular monolith preserving all Phase 4 web security invariants."""
 
 import json
+import mimetypes
 import os
+from pathlib import Path
 import secrets
 from typing import TYPE_CHECKING, Any, Mapping
 
@@ -17,7 +19,6 @@ from .security import (
     MAX_BODY,
     MAX_IMPORT_BODY,
     SECURITY_HEADERS,
-    SESSION_COOKIE,
     SESSION_MAX_AGE,
     CloudSecurityConfig,
     load_cloud_security_config,
@@ -47,6 +48,17 @@ def _import_fastapi() -> tuple[Any, Any, Any, Any]:
         ) from exc
 
 
+_STATIC_ALLOWLIST: dict[str, str] = {
+    "/": "index.html",
+    "/index.html": "index.html",
+    "/app.html": "app.html",
+    "/connected.html": "connected.html",
+    "/app.js": "app.js",
+    "/app.css": "app.css",
+    "/snapshot.js": "snapshot.js",
+}
+
+
 def create_cloud_app(
     auth_service: Any,
     state_storage: Any,
@@ -55,6 +67,7 @@ def create_cloud_app(
     worker: CloudWorker | None = None,
     security_config: CloudSecurityConfig | None = None,
     environ: Mapping[str, str] | None = None,
+    static_dir: Path | None = None,
 ) -> Any:
     """Construct the hardened FastAPI Cloud API wrapping Auth, Workspace, AI, and Worker."""
     FastAPI, req_cls, JSONResponse, Response = _import_fastapi()
@@ -62,6 +75,9 @@ def create_cloud_app(
         globals()["FastAPIRequest"] = req_cls
     env = os.environ if environ is None else environ
     sec = security_config if security_config is not None else load_cloud_security_config(env)
+    cookie_name = sec.session_cookie_name
+    default_dash = Path(__file__).resolve().parent.parent.parent / "dashboard"
+    dash_root = static_dir.resolve() if static_dir is not None else (default_dash.resolve() if default_dash.is_dir() else None)
 
     workspace_api = WorkspaceAPI(auth_service, state_storage, artifact_store=artifact_store)
     ai_api = AIWorkspaceAPI(auth_service, state_storage)
@@ -88,7 +104,7 @@ def create_cloud_app(
 
     def _set_session_cookie(resp: Any, token: str) -> None:
         resp.set_cookie(
-            key=SESSION_COOKIE,
+            key=cookie_name,
             value=token,
             max_age=SESSION_MAX_AGE,
             path="/",
@@ -99,7 +115,7 @@ def create_cloud_app(
 
     def _clear_session_cookie(resp: Any) -> None:
         resp.set_cookie(
-            key=SESSION_COOKIE,
+            key=cookie_name,
             value="",
             max_age=0,
             path="/",
@@ -109,7 +125,7 @@ def create_cloud_app(
         )
 
     def _session_token(request: Any) -> str:
-        return str(request.cookies.get(SESSION_COOKIE, "") or "")
+        return str(request.cookies.get(cookie_name, "") or "")
 
     def _check_api_guards(request: Any, *, mutating: bool) -> Any:
         host = str(request.headers.get("host", ""))
@@ -153,6 +169,13 @@ def create_cloud_app(
                 integ = check_integrity(conn)
             if ver < 2 or integ != "ok":
                 return _error(503, "not_ready", "Database schema is not ready.")
+            auth_storage = getattr(auth_service, "storage", None)
+            auth_tx = getattr(auth_storage, "transaction", None)
+            if callable(auth_tx):
+                with auth_tx() as aconn:
+                    auth_ver = schema_version(aconn)
+                    if auth_ver < 1:
+                        return _error(503, "not_ready", "Auth schema is not ready.")
             if artifact_store is not None:
                 hc = getattr(artifact_store, "healthcheck", None)
                 if callable(hc) and not hc():
@@ -160,6 +183,27 @@ def create_cloud_app(
             return _ok({"status": "ready", "schema_version": ver})
         except Exception:
             return _error(503, "not_ready", "Database connectivity check failed.")
+
+    async def serve_static(request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=False)
+        if guard is not None:
+            return guard
+        filename = _STATIC_ALLOWLIST.get(request.url.path)
+        if filename is None or dash_root is None:
+            return _error(404, "not_found", "Resource not found.")
+        target = (dash_root / filename).resolve()
+        try:
+            target.relative_to(dash_root)
+        except ValueError:
+            return _error(404, "not_found", "Resource not found.")
+        if not target.is_file():
+            return _error(404, "not_found", "Resource not found.")
+        content_type, _ = mimetypes.guess_type(target.name)
+        media_type = content_type or "application/octet-stream"
+        if media_type.startswith("text/") or media_type in {"application/javascript", "text/javascript"}:
+            media_type = f"{media_type}; charset=utf-8"
+        resp = Response(content=target.read_bytes(), status_code=200, media_type=media_type)
+        return _apply_security_headers(resp)
 
     async def get_csrf(request: FastAPIRequest) -> Any:
         guard = _check_api_guards(request, mutating=False)
@@ -594,5 +638,7 @@ def create_cloud_app(
     app.add_api_route("/api/v1/workspace/customers/export.csv", workspace_customers_csv, methods=["GET"])
     app.add_api_route("/api/v1/workspace/analytics/export.csv", workspace_analytics_csv, methods=["GET"])
     app.add_api_route("/api/v1/workspace/{subpath:path}", workspace_dispatch, methods=["GET", "POST", "PATCH"])
+    for static_path in _STATIC_ALLOWLIST:
+        app.add_api_route(static_path, serve_static, methods=["GET"])
 
     return app

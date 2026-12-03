@@ -191,11 +191,15 @@ def resolve_artifact_store(environ: Mapping[str, str], *, client: object | None 
             raise ArtifactStoreError(
                 "AI_EARN_ARTIFACT_BACKEND=s3 requires AI_EARN_S3_BUCKET; refusing to fall back to local disk."
             )
+        sse_raw = environ.get("AI_EARN_S3_SSE", "AES256").strip()
+        sse: str | None = None if sse_raw.lower() in {"", "none", "off", "false"} else sse_raw
         return S3ArtifactStore(
             bucket=bucket,
             prefix=environ.get("AI_EARN_S3_PREFIX", "").strip(),
             region=environ.get("AI_EARN_S3_REGION", "").strip() or None,
             endpoint_url=environ.get("AI_EARN_S3_ENDPOINT_URL", "").strip() or None,
+            server_side_encryption=sse,
+            addressing_style=environ.get("AI_EARN_S3_ADDRESSING_STYLE", "").strip() or None,
             client=client,
         )
     return LocalArtifactStore()

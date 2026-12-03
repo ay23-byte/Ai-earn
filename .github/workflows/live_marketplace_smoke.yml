@@ -3,6 +3,17 @@ name: Controlled live marketplace smoke
 on:
   workflow_dispatch:
     inputs:
+      provider:
+        description: "Provider to verify (all, shopify, etsy, gumroad, lemonsqueezy)"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - shopify
+          - etsy
+          - gumroad
+          - lemonsqueezy
       allow_live_write:
         description: "Allow draft-only write verification in configured test marketplace accounts"
         required: false
@@ -35,8 +46,11 @@ jobs:
           AI_EARN_GUMROAD_TOKEN: ${{ secrets.AI_EARN_GUMROAD_TOKEN }}
           AI_EARN_LEMONSQUEEZY_API_KEY: ${{ secrets.AI_EARN_LEMONSQUEEZY_API_KEY }}
         run: |
-          if [ "${{ inputs.allow_live_write }}" = "true" ]; then
-            python -m tools.marketplace_live_harness --allow-live-write
-          else
-            python -m tools.marketplace_live_harness
+          args=()
+          if [ "${{ inputs.provider }}" != "all" ]; then
+            args+=(--provider "${{ inputs.provider }}")
           fi
+          if [ "${{ inputs.allow_live_write }}" = "true" ]; then
+            args+=(--allow-live-write)
+          fi
+          python -m tools.marketplace_live_harness "${args[@]}"

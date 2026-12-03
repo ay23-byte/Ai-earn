@@ -1,0 +1,163 @@
+# Staging stack for Ai-earn Cloud API + Cloud Worker + PostgreSQL 16 + MinIO (PR #107).
+# Uses staging-only non-production credentials; override via runtime environment in real staging.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    command: ["postgres", "-c", "wal_level=replica", "-c", "max_wal_senders=4"]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${STAGING_PG_ADMIN_PASSWORD:-staging_pg_admin_pw}
+      POSTGRES_DB: ai_earn_staging
+    volumes:
+      - pg_staging_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ai_earn_staging"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${STAGING_S3_ACCESS_KEY:-minio_staging_user}
+      MINIO_ROOT_PASSWORD: ${STAGING_S3_SECRET_KEY:-minio_staging_secret_pw}
+      MC_HOST_local: http://${STAGING_S3_ACCESS_KEY:-minio_staging_user}:${STAGING_S3_SECRET_KEY:-minio_staging_secret_pw}@127.0.0.1:9000
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - minio_staging_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  minio-init:
+    build:
+      context: .
+      target: runtime
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: ${STAGING_S3_ACCESS_KEY:-minio_staging_user}
+      AWS_SECRET_ACCESS_KEY: ${STAGING_S3_SECRET_KEY:-minio_staging_secret_pw}
+      AWS_DEFAULT_REGION: us-east-1
+      AI_EARN_S3_ENDPOINT_URL: http://minio:9000
+      AI_EARN_S3_BUCKET: ${AI_EARN_S3_BUCKET:-ai-earn-staging}
+    command:
+      - python
+      - -c
+      - |
+        import os, boto3
+        from botocore.config import Config
+        from botocore.exceptions import ClientError
+        s3 = boto3.client(
+            "s3",
+            endpoint_url=os.environ["AI_EARN_S3_ENDPOINT_URL"],
+            config=Config(s3={"addressing_style": "path"}),
+        )
+        bucket = os.environ["AI_EARN_S3_BUCKET"]
+        try:
+            s3.head_bucket(Bucket=bucket)
+        except ClientError:
+            s3.create_bucket(Bucket=bucket)
+    restart: "no"
+
+  migrate:
+    build:
+      context: .
+      target: runtime
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      AI_EARN_STORAGE_BACKEND: postgres
+      AI_EARN_POSTGRES_ADMIN_DSN: postgresql://postgres:${STAGING_PG_ADMIN_PASSWORD:-staging_pg_admin_pw}@postgres:5432/ai_earn_staging
+      AI_EARN_POSTGRES_DSN: postgresql://ai_earn_app:${STAGING_PG_APP_PASSWORD:-staging_pg_app_pw}@postgres:5432/ai_earn_staging
+      AI_EARN_POSTGRES_APP_ROLE: ai_earn_app
+      STAGING_PG_APP_PASSWORD: ${STAGING_PG_APP_PASSWORD:-staging_pg_app_pw}
+    command:
+      - /bin/sh
+      - -c
+      - |
+        python -c "
+        import os, psycopg
+        from psycopg import sql
+        pw = os.environ['STAGING_PG_APP_PASSWORD']
+        with psycopg.connect(os.environ['AI_EARN_POSTGRES_ADMIN_DSN'], autocommit=True) as conn:
+            row = conn.execute(\"SELECT 1 FROM pg_roles WHERE rolname = 'ai_earn_app'\").fetchone()
+            if row is None:
+                conn.execute(sql.SQL('CREATE ROLE ai_earn_app LOGIN PASSWORD {} NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS').format(sql.Literal(pw)))
+            conn.execute('GRANT CONNECT ON DATABASE ai_earn_staging TO ai_earn_app')
+        " &&
+        python -m ai_earn.cloud_api migrate
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      target: runtime
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      minio:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      AI_EARN_ENV: ${AI_EARN_ENV:-test}
+      AI_EARN_ALLOW_INSECURE_HTTP_COOKIES: ${AI_EARN_ALLOW_INSECURE_HTTP_COOKIES:-1}
+      AI_EARN_ALLOWED_HOSTS: ${AI_EARN_ALLOWED_HOSTS:-127.0.0.1,localhost,api}
+      AI_EARN_ALLOWED_ORIGINS: ${AI_EARN_ALLOWED_ORIGINS:-http://127.0.0.1:8000,http://localhost:8000}
+      AI_EARN_STORAGE_BACKEND: postgres
+      AI_EARN_POSTGRES_DSN: postgresql://ai_earn_app:${STAGING_PG_APP_PASSWORD:-staging_pg_app_pw}@postgres:5432/ai_earn_staging
+      AI_EARN_ARTIFACT_BACKEND: s3
+      AI_EARN_S3_BUCKET: ${AI_EARN_S3_BUCKET:-ai-earn-staging}
+      AI_EARN_S3_ENDPOINT_URL: http://minio:9000
+      AI_EARN_S3_SSE: none
+      AWS_ACCESS_KEY_ID: ${STAGING_S3_ACCESS_KEY:-minio_staging_user}
+      AWS_SECRET_ACCESS_KEY: ${STAGING_S3_SECRET_KEY:-minio_staging_secret_pw}
+      AWS_DEFAULT_REGION: us-east-1
+      PORT: "8000"
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3); assert r.status == 200"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  worker:
+    build:
+      context: .
+      target: runtime
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      minio:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      AI_EARN_ENV: ${AI_EARN_ENV:-test}
+      AI_EARN_STORAGE_BACKEND: postgres
+      AI_EARN_POSTGRES_DSN: postgresql://ai_earn_app:${STAGING_PG_APP_PASSWORD:-staging_pg_app_pw}@postgres:5432/ai_earn_staging
+      AI_EARN_ARTIFACT_BACKEND: s3
+      AI_EARN_S3_BUCKET: ${AI_EARN_S3_BUCKET:-ai-earn-staging}
+      AI_EARN_S3_ENDPOINT_URL: http://minio:9000
+      AI_EARN_S3_SSE: none
+      AWS_ACCESS_KEY_ID: ${STAGING_S3_ACCESS_KEY:-minio_staging_user}
+      AWS_SECRET_ACCESS_KEY: ${STAGING_S3_SECRET_KEY:-minio_staging_secret_pw}
+      AWS_DEFAULT_REGION: us-east-1
+      AI_EARN_WORKER_POLL_SECONDS: "2"
+    command: ["python", "-m", "ai_earn.worker"]
+    healthcheck:
+      disable: true
+
+volumes:
+  pg_staging_data:
+  minio_staging_data:
