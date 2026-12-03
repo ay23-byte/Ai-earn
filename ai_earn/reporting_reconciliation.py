@@ -142,7 +142,7 @@ class ReportingReconciliation:
             ref_pay_rows = conn.execute(
                 "SELECT r.payment_id, COALESCE(SUM(r.amount_paise),0) AS refunded, p.amount_paise AS paid "
                 "FROM refund_records r JOIN payment_records p ON p.id=r.payment_id AND p.owner_id=r.owner_id "
-                "WHERE r.owner_id=? GROUP BY r.payment_id",
+                "WHERE r.owner_id=? GROUP BY r.payment_id, p.amount_paise",
                 (owner,),
             ).fetchall()
             partial_ref_payments = sum(1 for r in ref_pay_rows if 0 < int(r["refunded"]) < int(r["paid"]))
