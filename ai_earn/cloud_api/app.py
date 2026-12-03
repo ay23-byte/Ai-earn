@@ -19,11 +19,12 @@ from ..agent.agent_hub import (
     LocalAgentHub,
 )
 from ..ai_api import AIWorkspaceAPI
-from ..auth import AccessDenied, AuthError
+from ..auth import AccessDenied, AuthError, RateLimitError
 from ..dashboard_metrics import DashboardMetrics
 from ..observability import ObservabilityCollector
 from ..storage.artifact_store import ArtifactStore
 from ..storage.backend import schema_version
+from ..structured_logging import sanitize_route_label
 from ..worker.cloud_worker import CloudWorker, CloudWorkerError
 from ..workspace_api import WorkspaceAPI
 from .security import (
@@ -33,6 +34,7 @@ from .security import (
     SECURITY_HEADERS,
     SESSION_MAX_AGE,
     CloudSecurityConfig,
+    SlidingWindowRateLimiter,
     load_cloud_security_config,
 )
 
@@ -115,6 +117,8 @@ def create_cloud_app(
     app = FastAPI(title="Ai-earn Cloud API", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
     app.state.observability = obs
     app.state.worker = cloud_worker
+    auth_limiter = SlidingWindowRateLimiter(max_requests=20, window_seconds=60.0)
+    agent_pair_limiter = SlidingWindowRateLimiter(max_requests=10, window_seconds=60.0)
 
     async def _observability_middleware(request: Any, call_next: Any) -> Any:
         raw_req_id = str(request.headers.get("x-request-id", "") or "").strip()
@@ -126,6 +130,21 @@ def create_cloud_app(
             status_code = int(getattr(response, "status_code", 200))
             response.headers["X-Request-Id"] = req_id
             return response
+        except Exception as exc:
+            status_code = 500
+            obs._log().error(
+                "internal_error",
+                message="Unhandled Cloud API exception",
+                request_id=req_id,
+                fields={
+                    "method": str(getattr(request, "method", "GET")),
+                    "route": sanitize_route_label(str(getattr(getattr(request, "url", None), "path", "/"))),
+                    "error_type": type(exc).__name__,
+                },
+            )
+            resp = _error(500, "internal_error", "An internal server error occurred.")
+            resp.headers["X-Request-Id"] = req_id
+            return resp
         finally:
             dur_ms = (time.perf_counter() - t0) * 1000.0
             obs.record_http_request(
@@ -150,6 +169,30 @@ def create_cloud_app(
             content={"ok": False, "data": None, "error": {"code": code, "message": message}},
         )
         return _apply_security_headers(resp)
+
+    def _rate_limited_error(retry_after: int = 60) -> Any:
+        resp = _error(429, "rate_limited", "Too many attempts. Try again later.")
+        resp.headers["Retry-After"] = str(max(1, int(retry_after)))
+        return resp
+
+    async def _unhandled_exception_handler(request: Any, exc: Exception) -> Any:
+        raw_req_id = str(request.headers.get("x-request-id", "") or "").strip()
+        req_id = raw_req_id if _REQUEST_ID_RE.fullmatch(raw_req_id) else secrets.token_hex(8)
+        obs._log().error(
+            "internal_error",
+            message="Unhandled Cloud API exception",
+            request_id=req_id,
+            fields={
+                "method": str(getattr(request, "method", "GET")),
+                "route": sanitize_route_label(str(getattr(getattr(request, "url", None), "path", "/"))),
+                "error_type": type(exc).__name__,
+            },
+        )
+        resp = _error(500, "internal_error", "An internal server error occurred.")
+        resp.headers["X-Request-Id"] = req_id
+        return resp
+
+    app.add_exception_handler(Exception, _unhandled_exception_handler)
 
     def _ok(data: Any, *, status: int = 200) -> Any:
         resp = JSONResponse(status_code=status, content={"ok": True, "data": data, "error": None})
@@ -181,6 +224,20 @@ def create_cloud_app(
         return str(request.cookies.get(cookie_name, "") or "")
 
     trust_proxy_tls = env.get("AI_EARN_TRUST_PROXY_TLS", "").strip() == "1"
+
+    def _client_rate_limit_key(request: Any) -> str:
+        if trust_proxy_tls:
+            real_ip = str(request.headers.get("x-real-ip", "") or "").strip()
+            if real_ip and len(real_ip) <= 64 and not any(c.isspace() for c in real_ip):
+                return real_ip
+            xff = str(request.headers.get("x-forwarded-for", "") or "").strip()
+            if xff:
+                last_hop = xff.split(",")[-1].strip()
+                if last_hop and len(last_hop) <= 64 and not any(c.isspace() for c in last_hop):
+                    return last_hop
+        client = getattr(request, "client", None)
+        host_ip = str(getattr(client, "host", "") or "").strip()
+        return host_ip or "unknown"
 
     def _check_api_guards(request: Any, *, mutating: bool) -> Any:
         host = str(request.headers.get("host", ""))
@@ -253,11 +310,13 @@ def create_cloud_app(
         if guard is not None:
             return guard
         ops_secret = str(env.get("AI_EARN_OPS_TOKEN", "") or "").strip()
-        auth_header = str(request.headers.get("authorization", "") or "").strip()
-        if len(ops_secret) >= 32 and auth_header.lower().startswith("bearer "):
-            presented = auth_header[7:].strip()
-            if hmac.compare_digest(presented.encode("utf-8"), ops_secret.encode("utf-8")):
-                return None
+        if ops_secret:
+            auth_header = str(request.headers.get("authorization", "") or "").strip()
+            if len(ops_secret) >= 32 and auth_header.lower().startswith("bearer "):
+                presented = auth_header[7:].strip()
+                if hmac.compare_digest(presented.encode("utf-8"), ops_secret.encode("utf-8")):
+                    return None
+            return _error(401, "authentication_required", "Present a valid ops token.")
         try:
             auth_service.profile(_session_token(request))
             return None
@@ -375,6 +434,9 @@ def create_cloud_app(
         guard = _check_api_guards(request, mutating=True)
         if guard is not None:
             return guard
+        allowed, retry_after = auth_limiter.allow(f"register:{_client_rate_limit_key(request)}")
+        if not allowed:
+            return _rate_limited_error(retry_after)
         payload, err = await _read_json_body(request)
         if err is not None or payload is None:
             return err
@@ -395,6 +457,8 @@ def create_cloud_app(
             resp = _ok({"account": profile, "recovery_code": recovery_code}, status=201)
             _set_session_cookie(resp, token)
             return resp
+        except RateLimitError:
+            return _rate_limited_error(60)
         except AuthError as exc:
             return _error(400, "registration_failed", str(exc))
         except Exception:
@@ -404,6 +468,9 @@ def create_cloud_app(
         guard = _check_api_guards(request, mutating=True)
         if guard is not None:
             return guard
+        allowed, retry_after = auth_limiter.allow(f"login:{_client_rate_limit_key(request)}")
+        if not allowed:
+            return _rate_limited_error(retry_after)
         payload, err = await _read_json_body(request)
         if err is not None or payload is None:
             return err
@@ -415,6 +482,8 @@ def create_cloud_app(
             resp = _ok({"account": profile})
             _set_session_cookie(resp, token)
             return resp
+        except RateLimitError:
+            return _rate_limited_error(60)
         except AuthError:
             return _error(401, "invalid_credentials", "Invalid username or password, or sign-in temporarily limited.")
         except Exception:
@@ -443,6 +512,9 @@ def create_cloud_app(
         guard = _check_api_guards(request, mutating=True)
         if guard is not None:
             return guard
+        allowed, retry_after = auth_limiter.allow(f"recover:{_client_rate_limit_key(request)}")
+        if not allowed:
+            return _rate_limited_error(retry_after)
         payload, err = await _read_json_body(request)
         if err is not None or payload is None:
             return err
@@ -453,6 +525,8 @@ def create_cloud_app(
                 payload["username"], payload["recovery_code"], payload["new_password"]
             )
             return _ok({"recovered": True, "recovery_code": new_code})
+        except RateLimitError:
+            return _rate_limited_error(60)
         except AuthError as exc:
             return _error(400, "recovery_failed", str(exc))
         except Exception:
@@ -882,6 +956,9 @@ def create_cloud_app(
         disabled = _agents_enabled_guard()
         if disabled is not None:
             return disabled
+        allowed, retry_after = agent_pair_limiter.allow(_client_rate_limit_key(request))
+        if not allowed:
+            return _rate_limited_error(retry_after)
         payload, err = await _read_json_body(request)
         if err is not None or payload is None:
             return err

@@ -20,6 +20,7 @@ from ai_earn.cloud_api.security import (
     SECURITY_HEADERS,
     SESSION_COOKIE,
     CloudSecurityError,
+    SlidingWindowRateLimiter,
     load_cloud_security_config,
 )
 from ai_earn.connectors import ConnectorError
@@ -294,6 +295,32 @@ def _check_live_payments_blocked() -> dict[str, Any]:
     return {"ok": live_blocked_exc and gate_ok, "live_blocked": True}
 
 
+def _check_cloud_rate_limiter_bounds() -> dict[str, Any]:
+    now_box = [1000.0]
+    limiter = SlidingWindowRateLimiter(
+        max_requests=2,
+        window_seconds=60.0,
+        max_keys=3,
+        clock=lambda: now_box[0],
+    )
+    ok1, _ = limiter.allow("client-a")
+    ok2, _ = limiter.allow("client-a")
+    blocked, retry_after = limiter.allow("client-a")
+    now_box[0] += 61.0
+    ok_after_window, _ = limiter.allow("client-a")
+
+    for idx in range(5):
+        limiter.allow(f"burst-{idx}")
+    bounded_keys = limiter.tracked_keys() <= 3
+    ok = ok1 and ok2 and (not blocked) and retry_after >= 1 and ok_after_window and bounded_keys
+    return {
+        "ok": ok,
+        "burst_blocked": not blocked,
+        "retry_after": retry_after,
+        "bounded_keys": bounded_keys,
+    }
+
+
 def run_security_verification() -> dict[str, Any]:
     """Run all automated Trust Zone 0-4 security and pentest-readiness checks."""
     checks: dict[str, dict[str, Any]] = {
@@ -301,6 +328,7 @@ def run_security_verification() -> dict[str, Any]:
         "dependency_boundary": _check_dependency_boundary(),
         "cloud_security_headers": _check_security_headers(),
         "cloud_host_origin_cookie_guards": _check_host_origin_cookie_guards(),
+        "cloud_rate_limiter_bounds": _check_cloud_rate_limiter_bounds(),
         "cloud_production_env_fail_closed": _check_cloud_production_fail_closed(),
         "postgres_rls_coverage": _check_postgres_rls_coverage(),
         "s3_security_bounds": _check_s3_security_bounds(),
