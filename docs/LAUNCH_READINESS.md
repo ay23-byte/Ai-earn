@@ -1,0 +1,56 @@
+# Launch Readiness & Controlled Rollout Guide (PR #114)
+
+This document defines the unified automated verification gate and remaining human/external prerequisites for moving Ai-earn from **staging soak** to **controlled beta** and **public launch**.
+
+> **Truthful Gate Posture:** Automated technical gates verify code, schema parity, security controls, observability, and local/staging concurrency resilience. **Public launch (`ready_for_public_launch`) and live payments (`live_blocked: true`) remain blocked** until external infrastructure provisioning, independent penetration testing, human browser accessibility walkthrough, and M11 sign-off are completed.
+
+---
+
+## 1. Unified Pre-Launch Verification (`tools.launch_readiness`)
+
+Run on any candidate release SHA before promoting staging to production:
+
+```sh
+# 1. Full unified launch readiness gate (includes Phase 5, Production Foundation,
+#    Trust Zone 0-4 security verification, and concurrent load benchmark)
+python -m tools.launch_readiness --json
+
+# 2. Verify live production environment variables + GitHub Actions CI parity
+python -m tools.launch_readiness --check-env --verify-ci-sha <release_sha> --json
+
+# 3. Inspect operational telemetry, queue metrics, costs, and alerts
+python -m tools.ops_status --json --check-alerts
+```
+
+### Automated Gates Included
+| Gate | Module / Tool | What It Verifies |
+|---|---|---|
+| **Phase 5 Release Gate** | `tools/phase5_release_gate.py` | 82-table SQLite/PostgreSQL v33 parity, 76 RLS tables, secret scan, workflow gates, `live_blocked: true` |
+| **Production Deploy Foundation** | `tools/production_deploy_gate.py` | `deploy/production/*` manifests, `cloud_production.yml`, S3 KMS/policy, PG TLS/role separation |
+| **Trust Zone 0–4 Security** | `tools/security_verification.py` | Security headers/CSP, Host/Origin/`__Host-` cookie guards, S3 key/TTL bounds, SSRF, prompt/log redaction, `live_blocked: true` |
+| **Load & Observability SLO** | `tools/launch_readiness.py:run_load_benchmark` | Multi-tenant concurrency, parallel `CloudWorker` exactly-once execution, `ObservabilityCollector` `p95` latency & zero critical alerts |
+
+---
+
+## 2. Rollout Stages & Exit Criteria
+
+1. **Stage A — Controlled Staging Soak (`ready_for_controlled_staging_soak: true`)**
+   - Automated `tools.launch_readiness --json` exits `0` (`ok: true`).
+   - `.github/workflows/cloud_staging.yml` passes: non-root container (`UID 10001`), `pip-audit --strict`, `tools.phase5_rehearsal`, PostgreSQL PITR `--full-restore-drill --require-archive-mode`, and `/readyz` `503` failover probe.
+2. **Stage B — Infrastructure & External Security Pre-Cutover**
+   - Managed PostgreSQL 16+ (PITR `>= 30 days`, `sslmode=verify-full`, `ai_earn_app` `NOBYPASSRLS`) and private KMS-encrypted versioned S3 provisioned per `docs/PRODUCTION_DEPLOYMENT.md` (`infra_provisioned: true`).
+   - Independent external penetration test completed against staging per `docs/PENTEST_HANDOFF.md` with all critical/high findings resolved.
+   - Human browser contrast + keyboard + screen-reader walkthrough completed per `docs/LOCAL_OPERATOR_ACCEPTANCE_DRILL.md`.
+3. **Stage C — Controlled Production Cutover (Sandbox Payments Only)**
+   - Trigger `.github/workflows/cloud_production.yml` (`action: deploy`, `confirm_staging_passed: true`) on the verified `release_sha`.
+   - Monitor `/api/v1/ops/metrics`, `/api/v1/ops/alerts`, and `tools.ops_status --check-alerts` per `docs/OPERATIONAL_RUNBOOKS.md` Runbook 12.
+   - Keep `AI_EARN_LIVE_PAYMENTS_ENABLED` disabled (`live_blocked: true`) until Stage D.
+4. **Stage D — Live Payments (`M11`, Separate Explicit Approval)**
+   - Complete all 11 items and human signatures in `docs/PRODUCTION_READINESS.md` before any code change enabling `ProviderConfig(mode="live")`.
+
+---
+
+## 3. Rollback Trigger Matrix
+
+- **5xx error rate `> 5%`, `/readyz` `503`, or critical alert after deploy:** Trigger `.github/workflows/cloud_production.yml` (`action: rollback`) with the prior verified `release_sha` (see `docs/ROLLBACK.md`).
+- **Database corruption or accidental deletion:** Restore via Managed PostgreSQL PITR to a new cluster instance and S3 `VersionId` recovery (never overwrite in-place; see `docs/ROLLBACK.md` & `docs/OPERATIONAL_RUNBOOKS.md` Runbook 11).
