@@ -1,10 +1,13 @@
 """FastAPI Cloud API modular monolith preserving all Phase 4 web security invariants."""
 
+import hmac
 import json
 import mimetypes
 import os
 from pathlib import Path
+import re
 import secrets
+import time
 from typing import TYPE_CHECKING, Any, Mapping
 
 from ..agent.agent_hub import (
@@ -17,8 +20,9 @@ from ..agent.agent_hub import (
 from ..ai_api import AIWorkspaceAPI
 from ..auth import AccessDenied, AuthError
 from ..dashboard_metrics import DashboardMetrics
+from ..observability import ObservabilityCollector
 from ..storage.artifact_store import ArtifactStore
-from ..storage.backend import check_integrity, schema_version
+from ..storage.backend import schema_version
 from ..worker.cloud_worker import CloudWorker, CloudWorkerError
 from ..workspace_api import WorkspaceAPI
 from .security import (
@@ -66,6 +70,9 @@ _STATIC_ALLOWLIST: dict[str, str] = {
 }
 
 
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,48}$")
+
+
 def create_cloud_app(
     auth_service: Any,
     state_storage: Any,
@@ -74,6 +81,7 @@ def create_cloud_app(
     worker: CloudWorker | None = None,
     agent_hub: LocalAgentHub | None = None,
     security_config: CloudSecurityConfig | None = None,
+    observability: ObservabilityCollector | None = None,
     environ: Mapping[str, str] | None = None,
     static_dir: Path | None = None,
 ) -> Any:
@@ -83,6 +91,7 @@ def create_cloud_app(
         globals()["FastAPIRequest"] = req_cls
     env = os.environ if environ is None else environ
     sec = security_config if security_config is not None else load_cloud_security_config(env)
+    obs = observability if observability is not None else ObservabilityCollector()
     cookie_name = sec.session_cookie_name
     default_dash = Path(__file__).resolve().parent.parent.parent / "dashboard"
     dash_root = static_dir.resolve() if static_dir is not None else (default_dash.resolve() if default_dash.is_dir() else None)
@@ -94,6 +103,30 @@ def create_cloud_app(
     local_agent_hub = agent_hub if agent_hub is not None else LocalAgentHub(state_storage)
 
     app = FastAPI(title="Ai-earn Cloud API", docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.observability = obs
+
+    async def _observability_middleware(request: Any, call_next: Any) -> Any:
+        raw_req_id = str(request.headers.get("x-request-id", "") or "").strip()
+        req_id = raw_req_id if _REQUEST_ID_RE.fullmatch(raw_req_id) else secrets.token_hex(8)
+        t0 = time.perf_counter()
+        status_code = 500
+        try:
+            response = await call_next(request)
+            status_code = int(getattr(response, "status_code", 200))
+            response.headers["X-Request-Id"] = req_id
+            return response
+        finally:
+            dur_ms = (time.perf_counter() - t0) * 1000.0
+            obs.record_http_request(
+                str(getattr(request, "method", "GET")),
+                str(getattr(getattr(request, "url", None), "path", "/")),
+                status_code,
+                dur_ms,
+                request_id=req_id,
+                log=True,
+            )
+
+    app.middleware("http")(_observability_middleware)
 
     def _apply_security_headers(resp: Any) -> Any:
         for header, value in SECURITY_HEADERS.items():
@@ -180,10 +213,8 @@ def create_cloud_app(
 
     async def readyz() -> Any:
         try:
-            with state_storage.transaction() as conn:
-                ver = schema_version(conn)
-                integ = check_integrity(conn)
-            if ver < 2 or integ != "ok":
+            health = obs.collect_db_and_storage_health(state_storage, artifact_store=artifact_store)
+            if not health["db_ok"]:
                 return _error(503, "not_ready", "Database schema is not ready.")
             auth_storage = getattr(auth_service, "storage", None)
             auth_tx = getattr(auth_storage, "transaction", None)
@@ -192,13 +223,74 @@ def create_cloud_app(
                     auth_ver = schema_version(aconn)
                     if auth_ver < 1:
                         return _error(503, "not_ready", "Auth schema is not ready.")
-            if artifact_store is not None:
-                hc = getattr(artifact_store, "healthcheck", None)
-                if callable(hc) and not hc():
-                    return _error(503, "not_ready", "Artifact storage is unreachable.")
-            return _ok({"status": "ready", "schema_version": ver})
+            if health["storage_configured"] and not health["storage_ok"]:
+                return _error(503, "not_ready", "Artifact storage is unreachable.")
+            return _ok(
+                {
+                    "status": "ready",
+                    "schema_version": health["schema_version"],
+                    "db_latency_ms": health["db_latency_ms"],
+                    "storage_ok": health["storage_ok"],
+                    "storage_latency_ms": health["storage_latency_ms"],
+                }
+            )
         except Exception:
             return _error(503, "not_ready", "Database connectivity check failed.")
+
+    def _authorize_ops(request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=False)
+        if guard is not None:
+            return guard
+        ops_secret = str(env.get("AI_EARN_OPS_TOKEN", "") or "").strip()
+        auth_header = str(request.headers.get("authorization", "") or "").strip()
+        if len(ops_secret) >= 32 and auth_header.lower().startswith("bearer "):
+            presented = auth_header[7:].strip()
+            if hmac.compare_digest(presented.encode("utf-8"), ops_secret.encode("utf-8")):
+                return None
+        try:
+            auth_service.profile(_session_token(request))
+            return None
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in or present a valid ops token.")
+
+    async def get_ops_metrics(request: FastAPIRequest) -> Any:
+        denied = _authorize_ops(request)
+        if denied is not None:
+            return denied
+        snap = obs.snapshot(
+            state_storage,
+            queue_storage=getattr(cloud_worker, "_worker_store", None),
+            artifact_store=artifact_store,
+        )
+        return _ok(snap)
+
+    async def get_ops_metrics_prom(request: FastAPIRequest) -> Any:
+        denied = _authorize_ops(request)
+        if denied is not None:
+            return denied
+        snap = obs.snapshot(
+            state_storage,
+            queue_storage=getattr(cloud_worker, "_worker_store", None),
+            artifact_store=artifact_store,
+        )
+        resp = Response(
+            content=obs.to_prometheus_text(snap),
+            status_code=200,
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
+        return _apply_security_headers(resp)
+
+    async def get_ops_alerts(request: FastAPIRequest) -> Any:
+        denied = _authorize_ops(request)
+        if denied is not None:
+            return denied
+        snap = obs.snapshot(
+            state_storage,
+            queue_storage=getattr(cloud_worker, "_worker_store", None),
+            artifact_store=artifact_store,
+            log_alerts=True,
+        )
+        return _ok({"alerts": snap["alerts"], "summary": snap["alert_summary"], "timestamp": snap["timestamp"]})
 
     async def serve_static(request: FastAPIRequest) -> Any:
         guard = _check_api_guards(request, mutating=False)
@@ -871,6 +963,9 @@ def create_cloud_app(
     app.add_api_route("/api/v1/csrf", get_csrf, methods=["GET"])
     app.add_api_route("/api/v1/me", get_me, methods=["GET"])
     app.add_api_route("/api/v1/dashboard/metrics", get_metrics, methods=["GET"])
+    app.add_api_route("/api/v1/ops/metrics", get_ops_metrics, methods=["GET"])
+    app.add_api_route("/api/v1/ops/metrics.prom", get_ops_metrics_prom, methods=["GET"])
+    app.add_api_route("/api/v1/ops/alerts", get_ops_alerts, methods=["GET"])
     app.add_api_route("/api/v1/auth/register", auth_register, methods=["POST"])
     app.add_api_route("/api/v1/auth/login", auth_login, methods=["POST"])
     app.add_api_route("/api/v1/auth/logout", auth_logout, methods=["POST"])

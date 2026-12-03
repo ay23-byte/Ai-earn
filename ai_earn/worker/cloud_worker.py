@@ -15,10 +15,12 @@ from ..agent_orchestrator import AgentOrchestrator, classify_failure
 from ..ai_assistant import ApprovalQueue
 from ..auth import _token_hash
 from ..marketplace_engine import MarketplaceEngine
+from ..observability import ObservabilityCollector
 from ..opportunity_intel import OpportunityIntelService
 from ..product_factory import ProductFactory
 from ..reporting_reconciliation import ReportingReconciliation
 from ..storage.artifact_store import ArtifactStore, LocalArtifactStore
+from ..structured_logging import get_logger
 
 SUPPORTED_JOB_TYPES = frozenset(
     {
@@ -301,6 +303,7 @@ class CloudWorker:
         clock: Callable[[], float] | None = None,
         lease_seconds: int = 120,
         poll_interval_seconds: float = 5.0,
+        observability: ObservabilityCollector | None = None,
     ) -> None:
         if not isinstance(lease_seconds, int) or not 10 <= lease_seconds <= 3600:
             raise CloudWorkerError("lease_seconds must be between 10 and 3600.")
@@ -312,6 +315,7 @@ class CloudWorker:
         self._clock: Callable[[], float] = clock if clock is not None else time.time
         self._lease_seconds = lease_seconds
         self._poll_interval = float(poll_interval_seconds)
+        self._obs = observability if observability is not None else ObservabilityCollector()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -531,7 +535,14 @@ class CloudWorker:
                     "WHERE status='leased' AND lease_until IS NOT NULL AND lease_until <= ? AND attempts < max_attempts",
                     (ts, ts, ts),
                 )
-            return int(cur.rowcount)
+            recovered = int(cur.rowcount)
+            if recovered > 0:
+                get_logger().warning(
+                    "worker_lease_recovered",
+                    message=f"Recovered {recovered} expired worker lease(s)",
+                    fields={"recovered_leases": recovered},
+                )
+            return recovered
 
     def claim_next_job(
         self,
@@ -804,6 +815,11 @@ class CloudWorker:
                 error_detail="",
                 result=result,
             )
+            get_logger().info(
+                "worker_job_completed",
+                message=f"Completed worker job {job_type}",
+                fields={"job_id": job_id, "job_type": job_type, "status": "completed"},
+            )
             return {"job_id": job_id, "status": "completed", "result": result}
         except Exception as exc:
             detail = str(exc)[:300]
@@ -823,6 +839,11 @@ class CloudWorker:
                     result={},
                     available_at=ts + backoff,
                 )
+                get_logger().warning(
+                    "worker_job_failed",
+                    message=f"Requeued worker job {job_type}",
+                    fields={"job_id": job_id, "job_type": job_type, "status": "requeued"},
+                )
                 return {"job_id": job_id, "status": "requeued", "error": detail}
             self._finish_job_fenced(
                 job_id=job_id,
@@ -834,6 +855,11 @@ class CloudWorker:
                 error_detail=detail,
                 result={},
             )
+            get_logger().error(
+                "worker_job_failed",
+                message=f"Failed worker job {job_type}",
+                fields={"job_id": job_id, "job_type": job_type, "status": "failed"},
+            )
             return {"job_id": job_id, "status": "failed", "error": detail}
 
     def run_once(
@@ -843,6 +869,7 @@ class CloudWorker:
         owner_id: str | None = None,
         max_jobs: int = 10,
     ) -> dict[str, Any]:
+        t0 = time.perf_counter()
         ts = int(self._clock()) if now is None else int(now)
         enqueued = self.enqueue_due_schedules(now=ts, owner_id=owner_id)
         outcomes: list[dict[str, Any]] = []
@@ -851,7 +878,24 @@ class CloudWorker:
             if claimed is None:
                 break
             outcomes.append(self.execute_claimed_job(claimed))
+        completed_cnt = sum(1 for item in outcomes if item.get("status") == "completed")
+        failed_cnt = sum(1 for item in outcomes if item.get("status") == "failed")
+        self._obs.record_worker_cycle(
+            enqueued=len(enqueued),
+            completed=completed_cnt,
+            failed=failed_cnt,
+            duration_ms=(time.perf_counter() - t0) * 1000.0,
+        )
         return {"enqueued_from_schedules": enqueued, "processed": outcomes}
+
+    def collect_metrics(self, *, now: int | None = None) -> dict[str, Any]:
+        """Return worker queue, health, and cycle observability snapshot."""
+        return self._obs.snapshot(
+            self._state,
+            queue_storage=self._worker_store,
+            artifact_store=self._artifact_store,
+            now=now,
+        )
 
     def start(self) -> None:
         with self._lock:
