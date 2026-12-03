@@ -214,6 +214,25 @@ class TestPhase5DocsAndReadinessGates(unittest.TestCase):
         self.assertTrue(readiness["live_blocked"])
         self.assertFalse(readiness["live_ready"])
 
+    def test_postgres_connection_adapter_normalizes_bool_params_to_int(self) -> None:
+        from ai_earn.finance import _verified
+        from ai_earn.storage.postgres_backend import PostgresConnectionAdapter
+
+        captured: list[tuple[str, tuple[object, ...]]] = []
+
+        class _RawPG:
+            def execute(self, sql: str, params: tuple[object, ...]) -> object:
+                captured.append((sql, params))
+                return object()
+
+        adapter = PostgresConnectionAdapter(_RawPG())
+        adapter.execute("UPDATE fee_records SET verified=? WHERE id=?", (True, "abc"))
+        self.assertEqual(captured[0][1], (1, "abc"))
+        self.assertIs(type(captured[0][1][0]), int)
+        self.assertIs(type(_verified(True)), int)
+        self.assertEqual(_verified(True), 1)
+        self.assertEqual(_verified(False), 0)
+
 
 class TestWorkerCrashRecoveryAndS3Versioning(unittest.TestCase):
     def test_worker_expired_lease_recovery_and_stale_fence(self) -> None:

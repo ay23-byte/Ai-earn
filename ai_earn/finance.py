@@ -162,7 +162,7 @@ def _incurred_at(v: int) -> int:
 def _verified(v: int) -> int:
     if v not in (0, 1):
         raise FinanceError("Invalid verified flag.")
-    return v
+    return int(v)
 
 
 def _currency(v: str) -> str:

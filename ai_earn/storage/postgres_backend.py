@@ -19,6 +19,14 @@ def _normalize_cell(value: Any) -> Any:
     return value
 
 
+def _adapt_pg_param(value: Any) -> Any:
+    # All SQLite 0/1 flag columns are BIGINT in PostgreSQL (zero BOOLEAN columns);
+    # normalize Python bools to 1/0 so psycopg3 never sends a PG boolean literal.
+    if isinstance(value, bool):
+        return 1 if value else 0
+    return value
+
+
 class HybridRow:
     """sqlite3.Row-compatible row supporting positional, named, dict(), and tuple unpacking."""
 
@@ -124,13 +132,16 @@ class PostgresConnectionAdapter:
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> PostgresCursorAdapter:
         pg_sql = adapt_sql(sql, dialect="postgres")
-        cur = self._conn.execute(pg_sql, tuple(params))
+        cur = self._conn.execute(pg_sql, tuple(_adapt_pg_param(p) for p in params))
         return PostgresCursorAdapter(cur)
 
     def executemany(self, sql: str, seq_of_params: Sequence[Sequence[Any]]) -> None:
         pg_sql = adapt_sql(sql, dialect="postgres")
         with self._conn.cursor() as cur:
-            cur.executemany(pg_sql, [tuple(p) for p in seq_of_params])
+            cur.executemany(
+                pg_sql,
+                [tuple(_adapt_pg_param(p) for p in row) for row in seq_of_params],
+            )
 
     def bind_owner(self, owner_id: str) -> None:
         sql, params = set_owner_sql(owner_id)
