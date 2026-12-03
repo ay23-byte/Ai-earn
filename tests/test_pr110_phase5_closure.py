@@ -1,0 +1,121 @@
+"""PR #110 tests: Phase 5 closure release gate, CI evidence verification, and checkpoint docs."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tools.phase5_release_gate import (
+    REQUIRED_CI_JOBS,
+    REQUIRED_PHASE5_PATHS,
+    evaluate_phase5_closure,
+    main as release_gate_cli,
+    verify_ci_jobs_for_sha,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class TestPhase5ReleaseGate(unittest.TestCase):
+    def test_evaluate_phase5_closure_passes_on_repo(self) -> None:
+        report = evaluate_phase5_closure()
+        self.assertTrue(report["ok"], json.dumps(report, indent=2))
+        self.assertEqual(report["checks"]["schema_parity"]["schema_version"], 33)
+        self.assertEqual(report["checks"]["schema_parity"]["auth_tables"], 4)
+        self.assertEqual(report["checks"]["schema_parity"]["state_tables"], 78)
+        self.assertTrue(report["checks"]["live_payments_gate"]["live_blocked"])
+        self.assertFalse(report["checks"]["live_payments_gate"]["live_ready"])
+        self.assertEqual(report["checks"]["phase5_artifacts"]["missing"], [])
+        self.assertTrue(report["checks"]["workflow_gates"]["ok"])
+        self.assertEqual(release_gate_cli(["--json"]), 0)
+
+    def test_evaluate_phase5_closure_fails_closed_when_required_artifact_missing(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            empty_root = Path(td)
+            report = evaluate_phase5_closure(root=empty_root)
+            self.assertFalse(report["ok"])
+            self.assertFalse(report["checks"]["phase5_artifacts"]["ok"])
+            self.assertEqual(
+                len(report["checks"]["phase5_artifacts"]["missing"]),
+                len(REQUIRED_PHASE5_PATHS),
+            )
+            self.assertFalse(report["checks"]["workflow_gates"]["ok"])
+
+    def test_verify_ci_jobs_for_sha_parses_all_required_jobs(self) -> None:
+        runs_payload = json.dumps({"workflow_runs": [{"id": 101}, {"id": 102}]})
+        jobs_101 = json.dumps(
+            {
+                "jobs": [
+                    {"name": name, "status": "completed", "conclusion": "success"}
+                    for name in REQUIRED_CI_JOBS[:6]
+                ]
+            }
+        )
+        jobs_102 = json.dumps(
+            {
+                "jobs": [
+                    {"name": name, "status": "completed", "conclusion": "success"}
+                    for name in REQUIRED_CI_JOBS[6:]
+                ]
+            }
+        )
+
+        def _fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            url = cmd[2]
+            if "actions/runs?head_sha=" in url:
+                return subprocess.CompletedProcess(cmd, 0, stdout=runs_payload, stderr="")
+            if "/runs/101/jobs" in url:
+                return subprocess.CompletedProcess(cmd, 0, stdout=jobs_101, stderr="")
+            if "/runs/102/jobs" in url:
+                return subprocess.CompletedProcess(cmd, 0, stdout=jobs_102, stderr="")
+            raise AssertionError(f"Unexpected gh api call: {cmd}")
+
+        with patch("tools.phase5_release_gate.subprocess.run", side_effect=_fake_run):
+            res = verify_ci_jobs_for_sha("59af3001285d3e8d18ee9b321d0ad71f033d8996")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["missing"], [])
+        self.assertEqual(res["non_success"], {})
+
+        # Non-success job must fail closed
+        jobs_102_fail = json.dumps(
+            {
+                "jobs": [
+                    {"name": REQUIRED_CI_JOBS[6], "status": "completed", "conclusion": "success"},
+                    {"name": REQUIRED_CI_JOBS[7], "status": "completed", "conclusion": "failure"},
+                ]
+            }
+        )
+
+        def _fake_run_fail(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            url = cmd[2]
+            if "actions/runs?head_sha=" in url:
+                return subprocess.CompletedProcess(cmd, 0, stdout=runs_payload, stderr="")
+            if "/runs/101/jobs" in url:
+                return subprocess.CompletedProcess(cmd, 0, stdout=jobs_101, stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout=jobs_102_fail, stderr="")
+
+        with patch("tools.phase5_release_gate.subprocess.run", side_effect=_fake_run_fail):
+            res_fail = verify_ci_jobs_for_sha("59af3001285d3e8d18ee9b321d0ad71f033d8996")
+        self.assertFalse(res_fail["ok"])
+        self.assertIn(REQUIRED_CI_JOBS[7], res_fail["non_success"])
+
+    def test_release_checkpoint_and_acceptance_docs_reflect_phase5_closure(self) -> None:
+        checkpoint = (ROOT / "docs" / "CURRENT_RELEASE_CHECKPOINT.md").read_text(encoding="utf-8")
+        acceptance = (ROOT / "docs" / "PHASE_5_ACCEPTANCE_REPORT.md").read_text(encoding="utf-8")
+
+        self.assertIn("LATEST_SCHEMA_VERSION = 33", checkpoint)
+        self.assertIn("59af3001285d3e8d18ee9b321d0ad71f033d8996", checkpoint)
+        self.assertIn("PR #109", checkpoint)
+        self.assertIn("tools/phase5_release_gate.py", checkpoint)
+        self.assertIn("live_blocked", checkpoint)
+
+        self.assertIn("59af3001285d3e8d18ee9b321d0ad71f033d8996", acceptance)
+        self.assertIn("tools/phase5_release_gate.py", acceptance)
+
+
+if __name__ == "__main__":
+    unittest.main()

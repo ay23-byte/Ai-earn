@@ -652,3 +652,8 @@ Each phase depends on the immediately previous phase passing (including document
 - **Verification:** Disposable `private` dir: `register alice display_name="Ayush Test"` ok, `register bobby` no display_name ok, empty/"x"*65/whitespace blocked, uppercase `Ayush_test` username blocked, `login Ayush Test` blocked (must use `alice`), `profile` shows `display_name:"Ayush Test"`, `bobby` None, `set_display_name` + `clear` + `DashboardMetrics.get` returns `account:{username:alice, display_name:Ayush Test}` and `id` is owner_id (not display_name), old DB without display_name column auto-migrates on open and then registers with display_name; full `discover` 1014 OK 17 skipped.
 - **Docs:** This entry; `auth_storage`/`auth` are source; `dashboard_metrics` includes UI name only.
 
+## Phase 5 — Hybrid Cloud & Optional Local Agent Closure (2026-12-03, PRs #103–#110)
+
+- **Branch/Baseline:** `main` at `59af3001285d3e8d18ee9b321d0ad71f033d8996` (PR #109 merged) + PR #110 Phase 5 Closure & Release Gate (`tools/phase5_release_gate.py`).
+- **Status:** `PASS_WITH_DOCUMENTED_LIMITATIONS` (offline local-first + Cloud Staging verified; live payments remain blocked `live_blocked: true` until M11; public production hosting & external pentest remain Phase 6+ human gates).
+- **Evidence:** See `docs/PHASE_5_ACCEPTANCE_REPORT.md` and `docs/CURRENT_RELEASE_CHECKPOINT.md` (`LATEST_SCHEMA_VERSION = 33`, `82`-table SQLite/PostgreSQL parity, `FORCE ROW LEVEL SECURITY`, `S3ArtifactStore` versioning recovery, `pg_dump`/restore `--require-archive-mode`, `CloudWorker` lease recovery, `ai_earn agent` sandboxed local agent, `axe-core` WCAG 2.0/2.1 AA 0 violations, `pip-audit` 0 vulns).
