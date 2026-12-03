@@ -194,8 +194,15 @@ def main(argv: list[str] | None = None, environ: Mapping[str, str] | None = None
                 report = verify_postgres_backup_readiness(
                     conn, require_archive_mode=args.require_archive_mode
                 )
+    except subprocess.CalledProcessError as exc:
+        stderr_txt = (exc.stderr or b"").decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else str(exc.stderr or "")
+        safe_detail = stderr_txt.strip().splitlines()[-1][:240] if stderr_txt.strip() else ""
+        if "://" in safe_detail:
+            safe_detail = "<redacted>"
+        print(json.dumps({"ok": False, "error": type(exc).__name__, "detail": safe_detail}), file=sys.stderr)
+        return 1
     except Exception as exc:
-        print(json.dumps({"ok": False, "error": type(exc).__name__}), file=sys.stderr)
+        print(json.dumps({"ok": False, "error": type(exc).__name__, "detail": str(exc)[:200]}), file=sys.stderr)
         return 1
 
     if args.json:

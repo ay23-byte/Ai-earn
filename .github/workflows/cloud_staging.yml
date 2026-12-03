@@ -91,9 +91,10 @@ jobs:
 
       - name: Run PostgreSQL PITR readiness & full disposable pg_dump/restore drill
         run: |
+          set -o pipefail
           docker compose -f docker-compose.staging.yml run --rm --no-deps \
             -e AI_EARN_POSTGRES_ADMIN_DSN="postgresql://postgres:staging_pg_admin_pw@postgres:5432/ai_earn_staging" \
-            migrate python -m tools.postgres_backup_drill --full-restore-drill --require-archive-mode --json
+            migrate python -m tools.postgres_backup_drill --full-restore-drill --require-archive-mode --json 2>&1 | tee -a staging-boot.log
 
       - name: Verify /readyz fails closed (503) when Postgres is unreachable
         run: |
@@ -104,7 +105,7 @@ jobs:
 
       - name: Dump staging logs on failure
         if: failure()
-        run: docker compose -f docker-compose.staging.yml logs --tail=100 2>&1 | tee -a staging-boot.log || true
+        run: docker compose -f docker-compose.staging.yml logs --tail=25 2>&1 | tee -a staging-boot.log || true
 
       - name: Report staging failure to PR (bypass blob)
         if: failure() && github.event_name == 'pull_request'
