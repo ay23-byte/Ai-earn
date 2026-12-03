@@ -51,11 +51,22 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python -m tools.security_check
+          python -m tools.security_verification --json
           python -m tools.phase5_release_gate --verify-ci-sha "${{ inputs.release_sha }}" --repo "${{ github.repository }}" --json
           python -m tools.production_deploy_gate --json
+          python -m tools.launch_readiness --verify-ci-sha "${{ inputs.release_sha }}" --repo "${{ github.repository }}" --json
+          python -m tools.release_bundle --skip-load-benchmark --verify-ci-sha "${{ inputs.release_sha }}" --repo "${{ github.repository }}" --output /tmp/release-evidence.json --json
+          python -m tools.release_bundle --verify /tmp/release-evidence.json --expected-sha "${{ inputs.release_sha }}" --json
           python -m venv /tmp/audit-venv
           /tmp/audit-venv/bin/pip install -q pip-audit -r requirements-postgres.txt -r requirements-cloud.txt
           /tmp/audit-venv/bin/python -m pip_audit --strict
+
+      - name: Upload release evidence manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-evidence-${{ inputs.release_sha }}
+          path: /tmp/release-evidence.json
+          retention-days: 30
 
   verify-release-container:
     name: Build & verify immutable non-root production image
