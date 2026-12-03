@@ -1,7 +1,7 @@
 # Current Release Checkpoint
 
 **Checkpoint date:** 2026-12-03
-**Audited code baseline:** `main` at PR #114 merge commit `fe8a2a79f16216277496c1b65b5e15319b3a5075` plus Release Evidence Bundle & Promotion Hardening (PR #115)
+**Audited code baseline:** `main` at PR #115 merge commit `80010e6469b609a347e67864e8f3cc67163b860d` plus Cloud Runtime Resilience & Shared Observability (PR #116)
 **State schema:** v33 (`LATEST_SCHEMA_VERSION = 33`, 32 pre-migration SQLite backups `before-v2..before-v33`, 82-table SQLite/PostgreSQL parity)
 **Release candidate:** Offline local-first mode and Cloud Staging soak are technically verified; **public hosted production cutover and live-money payments remain blocked (`live_blocked: true`)** pending independent external pentest (`docs/PENTEST_HANDOFF.md`), production infrastructure provisioning, and M11 human sign-off (`docs/PRODUCTION_READINESS.md`).
 
@@ -33,7 +33,8 @@ Ai-earn is a local-first and optional hybrid-cloud workflow and small-business m
 | **PR #112** | Observability & Operations (`ai_earn/observability.py`, redacted HTTP/worker logs, `/api/v1/ops/*`, `tools/ops_status.py`, Runbook 12) | `1e2a0e82` (merged) |
 | **PR #113** | Security Audit, Pentest Readiness & Pre-Launch Verification (`tools/security_verification.py`, Trust Zone 0–4 regression & pentest suite, updated `docs/PENTEST_HANDOFF.md`) | `dd54ad0e` (merged) |
 | **PR #114** | Performance, Load Resilience & Unified Launch Readiness Gate (`tools/launch_readiness.py`, `run_load_benchmark`, `docs/LAUNCH_READINESS.md`) | `fe8a2a79` (merged) |
-| **PR #115** | Release Evidence Manifest & Production Promotion Hardening (`tools/release_bundle.py`, hardened `cloud_production.yml` gates & artifact upload) | Current branch |
+| **PR #115** | Release Evidence Manifest & Production Promotion Hardening (`tools/release_bundle.py`, hardened `cloud_production.yml` gates & artifact upload) | `80010e64` (merged) |
+| **PR #116** | Cloud Runtime Resilience, Shared Observability & Graceful Shutdown (`runtime.py` lifespan/shared collector, `worker/__main__.py` metrics & alert dispatch, `docker-compose.prod.yml` env forwarding) | Current branch |
 
 ---
 
