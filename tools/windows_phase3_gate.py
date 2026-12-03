@@ -81,14 +81,16 @@ _FOCUS = (
     "tests.test_pr114_launch_readiness",
     "tests.test_pr115_release_bundle",
     "tests.test_pr116_cloud_runtime_resilience",
+    "tests.test_pr117_webhook_secrets_hardening",
 )
 _WINDOWS_AUTH = "tests.test_windows_auth.WindowsAuthenticationTests."
-# Explicitly POSIX-specific tests; any newly skipped required test fails closed.
+# Explicitly POSIX-specific or optional-cloud-dependency tests; any newly skipped required test fails closed.
 _ALLOWED_FOCUS_SKIPS = frozenset({
     "tests.test_state_storage.StateStorageTests.test_unsafe_parent_and_symlink_refused",
     "tests.test_state_authorization.StateAuthorizationTests.test_same_database_hard_link_is_refused",
     "tests.test_state_recovery_comparison.StateRecoveryComparisonTests.test_hardlinked_copies_are_not_treated_as_distinct",
     "tests.test_state_recovery_comparison.StateRecoveryComparisonTests.test_record_comparison_refuses_hardlinked_copies",
+    "tests.test_pr116_cloud_runtime_resilience.TestCloudRuntimeResilience.test_build_cloud_app_shares_observability_and_closes_stores_on_shutdown",
 })
 
 

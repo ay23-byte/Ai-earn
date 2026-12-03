@@ -8,8 +8,10 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+import ipaddress
 import json
 import math
+import socket
 import time
 import threading
 from typing import Any
@@ -594,6 +596,68 @@ class ObservabilityCollector:
         return "\n".join(lines) + "\n"
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        raise ValueError("Alert webhook HTTP redirects are disallowed.")
+
+
+def validate_alert_webhook_url(
+    raw_url: str,
+    *,
+    allow_insecure_http_for_test: bool = False,
+) -> str:
+    """Validate an alert webhook URL and reject SSRF / embedded-credential targets."""
+    cleaned = raw_url.strip()
+    if not cleaned or any(c.isspace() for c in cleaned):
+        raise ValueError("Alert webhook URL must be a valid https:// URL.")
+    parts = urlsplit(cleaned)
+    scheme_ok = parts.scheme == "https" or (allow_insecure_http_for_test and parts.scheme == "http")
+    if not scheme_ok or not parts.netloc or not parts.hostname:
+        raise ValueError("Alert webhook URL must be a valid https:// URL.")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("Alert webhook URL must not embed credentials.")
+    if allow_insecure_http_for_test:
+        return cleaned
+
+    host = parts.hostname.lower()
+    if host in {"localhost", "localhost.localdomain"} or host.endswith(".local") or host.endswith(".internal"):
+        raise ValueError("Private or loopback hosts are not allowed for alert webhooks.")
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+            raise ValueError("Private or reserved IP addresses are not allowed for alert webhooks.")
+    except ValueError as exc:
+        if "not allowed" in str(exc):
+            raise
+        try:
+            infos = socket.getaddrinfo(host, parts.port or 443, type=socket.SOCK_STREAM)
+            for info in infos:
+                addr = info[4][0]
+                if not isinstance(addr, str):
+                    continue
+                ip_obj = ipaddress.ip_address(addr.split("%")[0])
+                if (
+                    ip_obj.is_private
+                    or ip_obj.is_loopback
+                    or ip_obj.is_link_local
+                    or ip_obj.is_multicast
+                    or ip_obj.is_reserved
+                    or ip_obj.is_unspecified
+                ):
+                    raise ValueError("Alert webhook host resolved to a non-public IP address.")
+        except OSError:
+            pass
+    return cleaned
+
+
 def dispatch_alerts(
     alerts: list[dict[str, Any]],
     *,
@@ -620,20 +684,24 @@ def dispatch_alerts(
     webhook_error: str | None = None
     clean_url = webhook_url.strip() if isinstance(webhook_url, str) else ""
     if clean_url and alerts:
-        parts = urlsplit(clean_url)
-        scheme_ok = parts.scheme == "https" or (allow_insecure_http_for_test and parts.scheme == "http")
-        if not scheme_ok or not parts.netloc:
-            webhook_error = "Alert webhook URL must be a valid https:// URL."
+        try:
+            validated_url = validate_alert_webhook_url(
+                clean_url,
+                allow_insecure_http_for_test=allow_insecure_http_for_test,
+            )
+        except ValueError as exc:
+            webhook_error = str(exc)
         else:
             body = json.dumps({"alerts": alerts, "count": len(alerts)}).encode("utf-8")
             req = urllib.request.Request(
-                clean_url,
+                validated_url,
                 data=body,
                 method="POST",
                 headers={"Content-Type": "application/json"},
             )
             try:
-                with urllib.request.urlopen(req, timeout=5) as resp:
+                opener = urllib.request.build_opener(_NoRedirectHandler())
+                with opener.open(req, timeout=5) as resp:
                     webhook_dispatched = 200 <= int(resp.status) < 300
             except Exception as exc:
                 webhook_error = type(exc).__name__
