@@ -209,3 +209,26 @@ python -m ai_earn agent run --allow-dir ~/work-notes --ollama-url http://127.0.0
 
 **Rollback / Kill Switch:**
 - Set `AI_EARN_LOCAL_AGENTS_ENABLED=0` on the Cloud API and stop local `python -m ai_earn agent run` processes. Cloud API (`/api/v1/agents/*`, `/api/v1/agent/*`) fails closed with HTTP `503` while all Cloud Worker and Workspace routes continue operating normally.
+
+---
+
+## Runbook 11 — Phase 5 Rehearsal, Worker Lease Recovery & S3 Version Restore (PR #109)
+
+```sh
+# 1. Run end-to-end staging business workflow + concurrency + Local Agent + S3 recovery rehearsal
+python -m tools.phase5_rehearsal \
+  --base-url http://127.0.0.1:8000 \
+  --s3-endpoint-url http://127.0.0.1:9000 \
+  --s3-bucket ai-earn-staging \
+  --json
+
+# 2. Run full PostgreSQL PITR readiness + pg_dump/psql disposable restore parity drill
+docker compose -f docker-compose.staging.yml run --rm --no-deps \
+  -e AI_EARN_POSTGRES_ADMIN_DSN="postgresql://postgres:staging_pg_admin_pw@postgres:5432/ai_earn_staging" \
+  migrate python -m tools.postgres_backup_drill --full-restore-drill --require-archive-mode --json
+```
+
+**Worker crash & lease recovery:**
+- `CloudWorker.claim_next_job()` (and PostgreSQL `SECURITY DEFINER` `ai_earn_claim_next_worker_job`) automatically re-queues expired `status='leased'` jobs (`lease_until <= now` with `attempts < max_attempts`) and fails exhausted leases (`attempts >= max_attempts`).
+- Stale workers attempting to heartbeat or finish a job with an expired `lease_id` are rejected (`False`) via fenced `WHERE id=? AND owner_id=? AND lease_id=?`.
+- For S3 accidental delete/overwrite recovery, verify `get_bucket_versioning` is `Enabled`, locate the clean `VersionId` via `list_object_versions`, and restore via `get_object(VersionId=...)` -> `put_object` with SHA-256 verification.

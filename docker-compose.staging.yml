@@ -4,7 +4,7 @@
 services:
   postgres:
     image: postgres:16-alpine
-    command: ["postgres", "-c", "wal_level=replica", "-c", "max_wal_senders=4"]
+    command: ["postgres", "-c", "wal_level=replica", "-c", "max_wal_senders=4", "-c", "archive_mode=on", "-c", "archive_command=/bin/true"]
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${STAGING_PG_ADMIN_PASSWORD:-staging_pg_admin_pw}
@@ -65,6 +65,10 @@ services:
             s3.head_bucket(Bucket=bucket)
         except ClientError:
             s3.create_bucket(Bucket=bucket)
+        s3.put_bucket_versioning(
+            Bucket=bucket,
+            VersioningConfiguration={"Status": "Enabled"},
+        )
     restart: "no"
 
   migrate:

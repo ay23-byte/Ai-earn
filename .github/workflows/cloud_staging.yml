@@ -72,18 +72,28 @@ jobs:
           set -o pipefail
           docker compose -f docker-compose.staging.yml up -d --build --wait 2>&1 | tee staging-boot.log
 
-      - name: Verify probes and run end-to-end staging smoke suite
+      - name: Verify probes and run end-to-end staging smoke & Phase 5 rehearsal
         run: |
           set -o pipefail
           curl -fsS http://127.0.0.1:8000/healthz
           curl -fsS http://127.0.0.1:8000/readyz
           python -m tools.staging_smoke --base-url http://127.0.0.1:8000 2>&1 | tee -a staging-boot.log
+          docker compose -f docker-compose.staging.yml run --rm --no-deps \
+            -e AWS_ACCESS_KEY_ID="minio_staging_user" \
+            -e AWS_SECRET_ACCESS_KEY="minio_staging_secret_pw" \
+            -e AWS_DEFAULT_REGION="us-east-1" \
+            migrate python -m tools.phase5_rehearsal \
+              --base-url http://api:8000 \
+              --origin http://127.0.0.1:8000 \
+              --s3-endpoint-url http://minio:9000 \
+              --s3-bucket ai-earn-staging \
+              --json 2>&1 | tee -a staging-boot.log
 
-      - name: Run PostgreSQL PITR readiness & disposable restore drill
+      - name: Run PostgreSQL PITR readiness & full disposable pg_dump/restore drill
         run: |
           docker compose -f docker-compose.staging.yml run --rm --no-deps \
             -e AI_EARN_POSTGRES_ADMIN_DSN="postgresql://postgres:staging_pg_admin_pw@postgres:5432/ai_earn_staging" \
-            migrate python -m tools.postgres_backup_drill --json
+            migrate python -m tools.postgres_backup_drill --full-restore-drill --require-archive-mode --json
 
       - name: Verify /readyz fails closed (503) when Postgres is unreachable
         run: |

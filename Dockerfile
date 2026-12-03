@@ -26,7 +26,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT="8000"
 
 RUN groupadd --gid 10001 ai_earn \
-    && useradd --uid 10001 --gid 10001 --home-dir /app --shell /usr/sbin/nologin ai_earn
+    && useradd --uid 10001 --gid 10001 --home-dir /app --shell /usr/sbin/nologin ai_earn \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-client \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
