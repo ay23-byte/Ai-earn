@@ -38,7 +38,7 @@ jobs:
           python -m ruff check ai_earn tests tools
           python -m mypy
           python -m mypy --strict ai_earn/financial_math.py ai_earn/migrations ai_earn/postgres_adapter.py ai_earn/structured_logging.py ai_earn/connectors
-          python -m mypy --strict --follow-imports=silent ai_earn/storage ai_earn/cloud_api ai_earn/worker ai_earn/agent ai_earn/observability.py tools/ops_status.py
+          python -m mypy --strict --follow-imports=silent ai_earn/storage ai_earn/cloud_api ai_earn/worker ai_earn/agent ai_earn/observability.py tools/ops_status.py tools/security_verification.py
 
       - name: Diagnose Windows test identity
         if: runner.os == 'Windows'
@@ -54,6 +54,7 @@ jobs:
         shell: bash
         run: |
           python -m tools.security_check
+          python -m tools.security_verification --json
           if grep -R --include="*.py" -n "BEGIN PRIVATE KEY" ai_earn/; then
             echo "private key material found"
             exit 1

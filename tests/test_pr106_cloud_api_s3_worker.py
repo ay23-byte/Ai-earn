@@ -658,6 +658,99 @@ class TestCloudAPIFastAPI(unittest.TestCase):
             self.assertEqual(alerts_resp.status_code, 200)
             self.assertEqual(alerts_resp.json()["data"]["summary"]["critical"], 0)
 
+    @unittest.skipUnless(_HAS_FASTAPI, "FastAPI/httpx not installed")
+    def test_cloud_api_pentest_boundary_regressions(self) -> None:
+        from fastapi.testclient import TestClient
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            priv = Path(tmp) / "priv"
+            if os.name == "nt":
+                from ai_earn.windows_security import create_private_directory
+
+                create_private_directory(priv)
+            else:
+                priv.mkdir(mode=0o700)
+            auth_store = AuthStorage(priv / "auth.sqlite3")
+            state_store = StateStorage(priv / "state.sqlite3", create=True, confirmed=True)
+            for ver in range(2, LATEST_SCHEMA_VERSION + 1):
+                migrate = getattr(state_store, f"migrate_to_v{ver}")
+                backup_path = priv / f"before-v{ver}.sqlite3"
+                migrate(backup_path, confirmed=True)
+            auth_service = AuthService(auth_store)
+            sec = CloudSecurityConfig(
+                allowed_hosts=frozenset({"app.example.com"}),
+                allowed_origins=frozenset({"https://app.example.com"}),
+                require_https_cookies=False,
+                local_agents_enabled=False,
+            )
+            app = create_cloud_app(
+                auth_service,
+                state_store,
+                artifact_store=InMemoryArtifactStore(),
+                security_config=sec,
+                environ={"AI_EARN_LOCAL_AGENTS_ENABLED": "0"},
+            )
+            client = TestClient(app, base_url="http://app.example.com")
+
+            # Swagger / OpenAPI disabled
+            for doc_path in ("/docs", "/redoc", "/openapi.json"):
+                self.assertEqual(client.get(doc_path).status_code, 404)
+
+            # Static path traversal / arbitrary file access rejected
+            self.assertEqual(client.get("/../../etc/passwd").status_code, 404)
+
+            # Disallowed Host rejected across endpoints
+            self.assertEqual(client.get("/api/v1/csrf", headers={"Host": "evil.attacker.com"}).status_code, 403)
+
+            # Unauthenticated access denied on protected endpoints
+            for path in (
+                "/api/v1/me",
+                "/api/v1/dashboard/metrics",
+                "/api/v1/ops/metrics",
+                "/api/v1/ops/alerts",
+                "/api/v1/worker/jobs",
+                "/api/v1/workspace/products",
+            ):
+                self.assertEqual(client.get(path).status_code, 401)
+            self.assertEqual(client.get("/api/v1/agents").status_code, 503)
+
+            # Local agent kill switch fails closed
+            csrf_resp = client.get("/api/v1/csrf")
+            csrf = csrf_resp.json()["data"]["csrf_token"]
+            self.assertEqual(
+                client.post(
+                    "/api/v1/agent/pair/exchange",
+                    json={"pairing_code": "aep_dummy", "device_name": "laptop"},
+                ).status_code,
+                503,
+            )
+
+            # Cross-origin & malformed JSON & oversized payload rejected
+            self.assertEqual(
+                client.post(
+                    "/api/v1/auth/login",
+                    json={"username": "u", "password": "p"},
+                    headers={"Origin": "https://evil.attacker.com", "X-CSRF-Token": csrf},
+                ).status_code,
+                403,
+            )
+            self.assertEqual(
+                client.post(
+                    "/api/v1/auth/login",
+                    content=b"{not-json",
+                    headers={"Origin": "https://app.example.com", "X-CSRF-Token": csrf, "Content-Type": "application/json"},
+                ).status_code,
+                400,
+            )
+            self.assertEqual(
+                client.post(
+                    "/api/v1/auth/login",
+                    content=b'{"x":"' + b"a" * 20000 + b'"}',
+                    headers={"Origin": "https://app.example.com", "X-CSRF-Token": csrf, "Content-Type": "application/json"},
+                ).status_code,
+                413,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
