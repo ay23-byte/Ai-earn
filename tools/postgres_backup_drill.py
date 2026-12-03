@@ -130,6 +130,7 @@ def run_disposable_pg_restore_drill(
             admin_conn, require_archive_mode=require_archive_mode
         )
         primary_counts = _collect_table_counts(admin_conn)
+        server_ver = int(getattr(getattr(admin_conn, "info", None), "server_version", 160000) or 160000)
         admin_conn.execute(f"CREATE DATABASE {drill_db}")
 
     try:
@@ -139,9 +140,15 @@ def run_disposable_pg_restore_drill(
             check=True,
             timeout=120,
         )
+        dump_sql = dump.stdout
+        if server_ver < 170000:
+            dump_sql = b"\n".join(
+                line for line in dump_sql.splitlines()
+                if not line.strip().startswith(b"SET transaction_timeout =")
+            ) + b"\n"
         subprocess.run(
             ["psql", "-v", "ON_ERROR_STOP=1", drill_dsn],
-            input=dump.stdout,
+            input=dump_sql,
             capture_output=True,
             check=True,
             timeout=120,
