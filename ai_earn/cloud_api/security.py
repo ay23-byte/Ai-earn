@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 import hmac
-from typing import Mapping
+import math
+import threading
+import time
+from typing import Callable, Mapping
 from urllib.parse import urlsplit
 
 SESSION_COOKIE = "__Host-ai_earn_session"
@@ -145,3 +149,75 @@ def load_cloud_security_config(environ: Mapping[str, str]) -> CloudSecurityConfi
         require_https_cookies=not allow_insecure_cookies,
         local_agents_enabled=local_agents_enabled,
     )
+
+
+class SlidingWindowRateLimiter:
+    """Bounded, thread-safe in-memory sliding-window rate limiter."""
+
+    def __init__(
+        self,
+        *,
+        max_requests: int,
+        window_seconds: float,
+        max_keys: int = 4096,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        if max_requests < 1:
+            raise ValueError("max_requests must be >= 1.")
+        if window_seconds <= 0.0:
+            raise ValueError("window_seconds must be > 0.")
+        if max_keys < 1:
+            raise ValueError("max_keys must be >= 1.")
+        self._max_requests = int(max_requests)
+        self._window_seconds = float(window_seconds)
+        self._max_keys = int(max_keys)
+        self._clock = clock if clock is not None else time.monotonic
+        self._lock = threading.Lock()
+        self._buckets: dict[str, deque[float]] = {}
+
+    @property
+    def max_keys(self) -> int:
+        return self._max_keys
+
+    def tracked_keys(self) -> int:
+        with self._lock:
+            return len(self._buckets)
+
+    def allow(self, key: str, *, now: float | None = None) -> tuple[bool, int]:
+        """Return (allowed, retry_after_seconds) for key at the current timestamp."""
+        ts = self._clock() if now is None else float(now)
+        cutoff = ts - self._window_seconds
+        with self._lock:
+            bucket = self._buckets.get(key)
+            if bucket is not None:
+                while bucket and bucket[0] <= cutoff:
+                    bucket.popleft()
+                if not bucket:
+                    self._buckets.pop(key, None)
+                    bucket = None
+
+            if bucket is not None and len(bucket) >= self._max_requests:
+                retry_after = max(1, math.ceil((bucket[0] + self._window_seconds) - ts))
+                return False, retry_after
+
+            if bucket is None:
+                if len(self._buckets) >= self._max_keys:
+                    expired = [
+                        k
+                        for k, q in self._buckets.items()
+                        if not q or q[-1] <= cutoff
+                    ]
+                    for k in expired:
+                        self._buckets.pop(k, None)
+                if len(self._buckets) >= self._max_keys:
+                    oldest_key = next(iter(self._buckets))
+                    self._buckets.pop(oldest_key, None)
+                bucket = deque()
+                self._buckets[key] = bucket
+            else:
+                # Refresh insertion order on active key
+                self._buckets.pop(key, None)
+                self._buckets[key] = bucket
+
+            bucket.append(ts)
+            return True, 0

@@ -53,7 +53,13 @@ def main(
         if not port_raw.isdigit() or not 1 <= int(port_raw) <= 65535:
             stderr.write(json.dumps({"ok": False, "error": "Invalid PORT value."}) + "\n")
             return 2
-        uvicorn.run(app, host=host, port=int(port_raw), log_level=env.get("AI_EARN_LOG_LEVEL", "info").lower())
+        uvicorn.run(
+            app,
+            host=host,
+            port=int(port_raw),
+            log_level=env.get("AI_EARN_LOG_LEVEL", "info").lower(),
+            timeout_graceful_shutdown=25,
+        )
         return 0
 
     stderr.write('{"ok":false,"error":"Usage: python -m ai_earn.cloud_api {serve|migrate|preflight}"}\n')

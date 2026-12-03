@@ -82,6 +82,7 @@ _FOCUS = (
     "tests.test_pr115_release_bundle",
     "tests.test_pr116_cloud_runtime_resilience",
     "tests.test_pr117_webhook_secrets_hardening",
+    "tests.test_pr118_cloud_rate_limit_and_ops_hardening",
 )
 _WINDOWS_AUTH = "tests.test_windows_auth.WindowsAuthenticationTests."
 # Explicitly POSIX-specific or optional-cloud-dependency tests; any newly skipped required test fails closed.
@@ -91,6 +92,10 @@ _ALLOWED_FOCUS_SKIPS = frozenset({
     "tests.test_state_recovery_comparison.StateRecoveryComparisonTests.test_hardlinked_copies_are_not_treated_as_distinct",
     "tests.test_state_recovery_comparison.StateRecoveryComparisonTests.test_record_comparison_refuses_hardlinked_copies",
     "tests.test_pr116_cloud_runtime_resilience.TestCloudRuntimeResilience.test_build_cloud_app_shares_observability_and_closes_stores_on_shutdown",
+    "tests.test_pr118_cloud_rate_limit_and_ops_hardening.TestCloudRateLimitOpsAndErrorHardening.test_auth_rate_limit_returns_429_with_retry_after_and_security_headers",
+    "tests.test_pr118_cloud_rate_limit_and_ops_hardening.TestCloudRateLimitOpsAndErrorHardening.test_agent_pair_exchange_rate_limit_returns_429",
+    "tests.test_pr118_cloud_rate_limit_and_ops_hardening.TestCloudRateLimitOpsAndErrorHardening.test_ops_endpoints_require_ops_token_exclusively_when_configured",
+    "tests.test_pr118_cloud_rate_limit_and_ops_hardening.TestCloudRateLimitOpsAndErrorHardening.test_unhandled_route_exception_returns_json_500_with_security_headers",
 })
 
 

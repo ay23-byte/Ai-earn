@@ -19,6 +19,8 @@ services:
       AI_EARN_TRUST_PROXY_TLS: "1"
       AI_EARN_ALLOWED_HOSTS: ${AI_EARN_ALLOWED_HOSTS:?Set explicit production allowed hosts}
       AI_EARN_ALLOWED_ORIGINS: ${AI_EARN_ALLOWED_ORIGINS:?Set explicit https:// production allowed origins}
+      AI_EARN_OPS_TOKEN: ${AI_EARN_OPS_TOKEN:-}
+      AI_EARN_ALERT_WEBHOOK_URL: ${AI_EARN_ALERT_WEBHOOK_URL:-}
       AI_EARN_STORAGE_BACKEND: postgres
       AI_EARN_POSTGRES_DSN: ${AI_EARN_POSTGRES_DSN:?Set managed PostgreSQL app-role DSN with sslmode=verify-full}
       AI_EARN_POSTGRES_ADMIN_DSN: ${AI_EARN_POSTGRES_ADMIN_DSN:?Set distinct managed PostgreSQL admin migration DSN}
@@ -103,6 +105,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 6
+    stop_grace_period: 30s
     restart: unless-stopped
 
   worker:
@@ -136,4 +139,5 @@ services:
     command: ["python", "-m", "ai_earn.worker"]
     healthcheck:
       disable: true
+    stop_grace_period: 30s
     restart: unless-stopped
