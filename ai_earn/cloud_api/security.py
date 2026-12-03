@@ -70,6 +70,7 @@ class CloudSecurityConfig:
     allowed_hosts: frozenset[str]
     allowed_origins: frozenset[str]
     require_https_cookies: bool = True
+    local_agents_enabled: bool = True
 
     @property
     def session_cookie_name(self) -> str:
@@ -136,8 +137,11 @@ def load_cloud_security_config(environ: Mapping[str, str]) -> CloudSecurityConfi
     allow_insecure_cookies = environ.get("AI_EARN_ALLOW_INSECURE_HTTP_COOKIES", "").strip() == "1"
     if is_prod and allow_insecure_cookies:
         raise CloudSecurityError("AI_EARN_ALLOW_INSECURE_HTTP_COOKIES cannot be enabled in production.")
+    raw_agents = environ.get("AI_EARN_LOCAL_AGENTS_ENABLED", "1").strip().lower()
+    local_agents_enabled = raw_agents not in {"0", "false", "off", "no"}
     return CloudSecurityConfig(
         allowed_hosts=hosts,
         allowed_origins=origins,
         require_https_cookies=not allow_insecure_cookies,
+        local_agents_enabled=local_agents_enabled,
     )

@@ -641,6 +641,7 @@ class ToolRegistry:
         self.register(ToolDefinition(name="issue_refund", description="Issuing refunds (consequential, requires approval)", scope="consequential", handler=self._handle_issue_refund))
         self.register(ToolDefinition(name="delete_important_record", description="Deleting important records (consequential, requires approval)", scope="consequential", handler=self._handle_delete_important_record))
         self.register(ToolDefinition(name="update_account_settings", description="Changing external account settings (consequential, requires approval)", scope="consequential", handler=self._handle_update_account_settings))
+        self.register(ToolDefinition(name="local_agent_action", description="Execute scoped action on paired local agent (consequential, requires approval)", scope="consequential", handler=self._handle_local_agent_action))
         self.register(ToolDefinition(name="make_purchase", description="Making purchases (consequential, requires approval)", scope="consequential", handler=self._handle_make_purchase))
         # Financial modifying
         self.register(ToolDefinition(name="modify_financial_record", description="Modifying financial records (consequential, requires approval)", scope="consequential", handler=self._handle_modify_financial_record))
@@ -780,6 +781,9 @@ class ToolRegistry:
     def _handle_modify_financial_record(self, args: dict, owner: str, token: str, auth: AuthService, state: StateStorage) -> dict:
         raise ToolError("Not implemented directly.")
 
+    def _handle_local_agent_action(self, args: dict, owner: str, token: str, auth: AuthService, state: StateStorage) -> dict:
+        raise ToolError("Local agent actions must execute through the paired local agent.")
+
     def validate_args(self, tool_name: str, args: dict) -> str:
         """Strictly validate args, return canonical JSON."""
         tool = self.get(tool_name)
@@ -908,6 +912,7 @@ class ToolRegistry:
                 "update_account_settings": {"settings", "record_id", "external_content"},
                 "make_purchase": {"items", "amount_paise", "external_content", "order_id"},
                 "modify_financial_record": {"record_id", "amount_paise", "external_content", "title", "invoice_id"},
+                "local_agent_action": {"action", "path", "tool", "external_content"},
             }
             allowed_cons = per_tool_cons.get(tool.name)
             if allowed_cons is not None:

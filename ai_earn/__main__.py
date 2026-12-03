@@ -75,6 +75,10 @@ def main(args: Sequence[str], environ: Mapping[str, str], out: TextIO, err: Text
         from .data_cli import run as data_run
         return data_run(args[1], environ, sys.stdin, out, err)
 
+    if len(args) >= 1 and args[0] == "agent":
+        from .agent.agent_cli import main as agent_main
+        return agent_main(args[1:], environ, out, err)
+
     if len(args) == 2 and args[0] == "production":
         from .production_config import production_summary
         import json as _j
