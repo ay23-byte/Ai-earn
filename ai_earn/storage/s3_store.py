@@ -25,6 +25,7 @@ class S3ArtifactStore:
         endpoint_url: str | None = None,
         client: Any = None,
         server_side_encryption: str | None = "AES256",
+        addressing_style: str | None = None,
     ) -> None:
         if not isinstance(bucket, str) or not bucket.strip() or "/" in bucket:
             raise ArtifactStoreError("AI_EARN_S3_BUCKET must be a valid non-empty bucket name.")
@@ -45,6 +46,13 @@ class S3ArtifactStore:
                 kwargs["region_name"] = region
             if endpoint_url:
                 kwargs["endpoint_url"] = endpoint_url
+            resolved_style = addressing_style or ("path" if endpoint_url else None)
+            if resolved_style:
+                try:
+                    botocore_cfg = __import__("botocore.config", fromlist=["Config"])
+                    kwargs["config"] = botocore_cfg.Config(s3={"addressing_style": resolved_style})
+                except ImportError:
+                    pass
             self._client = boto3.client("s3", **kwargs)
 
     @property

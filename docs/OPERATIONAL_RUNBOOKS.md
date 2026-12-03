@@ -156,3 +156,33 @@ Must be on fixed NTFS drive with persistent ACLs, no reparse points, trusted anc
 ## Production deployment (optional, not approved)
 
 See `docs/DEPLOYMENT.md` § Production architecture. Key: **never expose SQLite over network** — local SQLite is single-user. Production would require Postgres-per-user or SQLite-vault with `127.0.0.1` app tier, `Secure; HttpOnly; SameSite` cookies, CSRF, DB-backed rate limit, `health --json` gate, and 11-item `PRODUCTION_READINESS.md` sign-off. `production_ready` stays `false` until reviews pass.
+
+---
+
+## Runbook 9 — Cloud Staging Stack (`docker-compose.staging.yml`, PR #107)
+
+For disposable cloud staging verification (FastAPI Cloud API + Cloud Worker + PostgreSQL 16 + MinIO):
+
+```sh
+# 1. Start staging stack (Postgres 16, MinIO, migrator, non-root API & Worker)
+docker compose -f docker-compose.staging.yml up -d --build
+
+# 2. Verify probes
+curl -fsS http://127.0.0.1:8000/healthz
+curl -fsS http://127.0.0.1:8000/readyz
+
+# 3. Run end-to-end staging smoke suite (CSRF, Origin/Host, worker -> MinIO presigned download, RLS isolation)
+python -m tools.staging_smoke --base-url http://127.0.0.1:8000
+
+# 4. Run PostgreSQL PITR readiness & disposable restore drill inside staging DB
+docker compose -f docker-compose.staging.yml exec -T migrate \
+  python -m tools.postgres_backup_drill --full-restore-drill --json
+
+# 5. Tear down disposable staging volumes
+docker compose -f docker-compose.staging.yml down -v
+```
+
+**Fail-closed invariants:**
+- `/readyz` returns HTTP `503` whenever PostgreSQL or S3/MinIO is unreachable (never falls back to SQLite).
+- `AI_EARN_ENV=production` requires `AI_EARN_ALLOWED_HOSTS`, HTTPS `AI_EARN_ALLOWED_ORIGINS`, and refuses `AI_EARN_ALLOW_INSECURE_HTTP_COOKIES=1`.
+- `ProviderConfig(mode="live")` / `live_blocked: true` remains blocked until M11 sign-off.

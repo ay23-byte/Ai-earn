@@ -117,3 +117,23 @@
 5. If `missing` state + auth `ok` → `python -m ai_earn tracker init` with YES (only if no `before-v*.sqlite3` exists), or restore state backup to new path and `health`/`doctor` → `ok` → swap env.
 6. If `unsupported_schema` → do not auto-migrate; inspect `state_migrations` history, restore known-good backup to new path.
 7. Never `rm -rf` private dir; always new dir for new account if backup lost. Offline `production_ready` is `true` when healthy and 11 checks PASS; live remains `live_blocked:true` until M11.
+
+---
+
+## PostgreSQL PITR & S3 Staging Recovery (Phase 5 PR #107)
+
+When running in cloud/staging mode (`AI_EARN_STORAGE_BACKEND=postgres`, `AI_EARN_ARTIFACT_BACKEND=s3`):
+
+- **Managed PostgreSQL PITR:** Configure `wal_level = replica` (or `logical`) and `archive_mode = on` on managed PostgreSQL with continuous encrypted WAL archiving and point-in-time recovery retention (`>= 7` days staging / `>= 30` days production).
+- **Private S3 Versioning & Retention:** Enable bucket versioning and `BlockPublicAcls` / `BlockPublicPolicy` on `AI_EARN_S3_BUCKET` so object deletions or overwrites can be rolled back to the matching database PITR timestamp.
+- **Automated Backup & Restore Verification Drill (`tools/postgres_backup_drill.py`):**
+  ```sh
+  # Readiness check (WAL level, schema v33, FORCE ROW LEVEL SECURITY across all tenant tables)
+  AI_EARN_POSTGRES_DSN="postgresql://postgres:...@host:5432/ai_earn_staging" \
+    python -m tools.postgres_backup_drill --json
+
+  # Full disposable pg_dump -> fresh DB restore -> parity & RLS verification -> drop
+  AI_EARN_POSTGRES_ADMIN_DSN="postgresql://postgres:...@host:5432/ai_earn_staging" \
+    python -m tools.postgres_backup_drill --full-restore-drill --json
+  ```
+- **Stale Restore Guard:** Just like SQLite restores, restoring PostgreSQL to an earlier PITR timestamp must be followed by revoking active rows in `sessions` and alerting affected accounts if recovery codes rotated after the restore point.

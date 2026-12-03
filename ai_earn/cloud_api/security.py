@@ -71,6 +71,10 @@ class CloudSecurityConfig:
     allowed_origins: frozenset[str]
     require_https_cookies: bool = True
 
+    @property
+    def session_cookie_name(self) -> str:
+        return SESSION_COOKIE if self.require_https_cookies else "ai_earn_session"
+
     def host_allowed(self, host_header: str) -> bool:
         if not host_header or any(c in host_header for c in "\r\n/@ "):
             return False
@@ -129,4 +133,11 @@ def load_cloud_security_config(environ: Mapping[str, str]) -> CloudSecurityConfi
 
     if not hosts or not origins:
         raise CloudSecurityError("Allowed hosts and origins must not be empty.")
-    return CloudSecurityConfig(allowed_hosts=hosts, allowed_origins=origins, require_https_cookies=True)
+    allow_insecure_cookies = environ.get("AI_EARN_ALLOW_INSECURE_HTTP_COOKIES", "").strip() == "1"
+    if is_prod and allow_insecure_cookies:
+        raise CloudSecurityError("AI_EARN_ALLOW_INSECURE_HTTP_COOKIES cannot be enabled in production.")
+    return CloudSecurityConfig(
+        allowed_hosts=hosts,
+        allowed_origins=origins,
+        require_https_cookies=not allow_insecure_cookies,
+    )

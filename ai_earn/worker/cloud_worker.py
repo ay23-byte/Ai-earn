@@ -124,6 +124,51 @@ _POSTGRES_WORKER_RLS = (
         "USING (owner_id = NULLIF(current_setting('app.owner_id', true), '')) "
         "WITH CHECK (owner_id = NULLIF(current_setting('app.owner_id', true), ''))"
     ),
+    (
+        "CREATE OR REPLACE FUNCTION ai_earn_enqueue_due_schedules(p_ts BIGINT) "
+        "RETURNS TABLE(job_id TEXT) "
+        "LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$ "
+        "DECLARE sched RECORD; v_job_id TEXT; "
+        "BEGIN "
+        "FOR sched IN "
+        "SELECT id, owner_id, job_type, payload_json, interval_seconds "
+        "FROM agent_schedules WHERE paused = 0 AND next_run_at <= p_ts "
+        "ORDER BY next_run_at ASC, id ASC FOR UPDATE OF agent_schedules SKIP LOCKED "
+        "LOOP "
+        "IF NOT EXISTS (SELECT 1 FROM worker_jobs w WHERE w.schedule_id = sched.id "
+        "AND w.owner_id = sched.owner_id AND w.status IN ('queued', 'leased')) THEN "
+        "v_job_id := replace(gen_random_uuid()::text, '-', ''); "
+        "INSERT INTO worker_jobs(id, owner_id, schedule_id, job_type, payload_json, status, "
+        "lease_id, lease_until, attempts, max_attempts, available_at, approval_id, "
+        "failure_class, error_detail, result_json, created_at, updated_at) "
+        "VALUES (v_job_id, sched.owner_id, sched.id, sched.job_type, sched.payload_json, 'queued', "
+        "NULL, NULL, 0, 3, p_ts, NULL, 'none', '', '{}', p_ts, p_ts); "
+        "UPDATE agent_schedules SET next_run_at = p_ts + sched.interval_seconds, "
+        "last_run_at = p_ts, updated_at = p_ts WHERE id = sched.id AND owner_id = sched.owner_id; "
+        "job_id := v_job_id; RETURN NEXT; "
+        "END IF; "
+        "END LOOP; "
+        "END; $$"
+    ),
+    (
+        "CREATE OR REPLACE FUNCTION ai_earn_claim_next_worker_job("
+        "p_ts BIGINT, p_lease_id TEXT, p_lease_until BIGINT) "
+        "RETURNS SETOF worker_jobs "
+        "LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$ "
+        "DECLARE v_id TEXT; v_owner_id TEXT; "
+        "BEGIN "
+        "SELECT w.id, w.owner_id INTO v_id, v_owner_id FROM worker_jobs w "
+        "WHERE w.status = 'queued' AND w.available_at <= p_ts AND w.attempts < w.max_attempts "
+        "ORDER BY w.available_at ASC, w.created_at ASC, w.id ASC "
+        "FOR UPDATE OF w SKIP LOCKED LIMIT 1; "
+        "IF NOT FOUND THEN RETURN; END IF; "
+        "RETURN QUERY UPDATE worker_jobs w SET status = 'leased', lease_id = p_lease_id, "
+        "lease_until = p_lease_until, attempts = w.attempts + 1, updated_at = p_ts "
+        "WHERE w.id = v_id AND w.owner_id = v_owner_id AND w.status = 'queued' RETURNING w.*; "
+        "END; $$"
+    ),
+    "REVOKE ALL ON FUNCTION ai_earn_enqueue_due_schedules(BIGINT) FROM PUBLIC",
+    "REVOKE ALL ON FUNCTION ai_earn_claim_next_worker_job(BIGINT, TEXT, BIGINT) FROM PUBLIC",
 )
 
 
@@ -394,6 +439,13 @@ class CloudWorker:
         ts = int(self._clock()) if now is None else int(now)
         if owner_id is not None:
             _validate_owner_id(owner_id)
+        if self._is_pg and owner_id is None:
+            with self._worker_tx(None) as conn:
+                rows = conn.execute(
+                    "SELECT job_id FROM ai_earn_enqueue_due_schedules(?)",
+                    (ts,),
+                ).fetchall()
+            return [str(r["job_id"]) for r in rows]
         created_jobs: list[str] = []
         with self._worker_tx(owner_id) as conn:
             if owner_id is not None:
@@ -446,6 +498,15 @@ class CloudWorker:
         if owner_id is not None:
             _validate_owner_id(owner_id)
         is_pg = _is_postgres_store(self._state)
+        if is_pg and owner_id is None:
+            lease_id = secrets.token_hex(16)
+            lease_until = ts + lease_dur
+            with self._worker_tx(None) as conn:
+                row = conn.execute(
+                    "SELECT * FROM ai_earn_claim_next_worker_job(?, ?, ?)",
+                    (ts, lease_id, lease_until),
+                ).fetchone()
+            return dict(row) if row is not None else None
         with self._worker_tx(owner_id) as conn:
             lock_clause = " FOR UPDATE OF worker_jobs SKIP LOCKED" if is_pg else ""
             if owner_id is not None:
