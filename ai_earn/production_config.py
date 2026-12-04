@@ -470,6 +470,21 @@ def validate_cloud_production(environ: Mapping[str, str]) -> list[ProductionChec
         hosts_provisioned = False
         checks.append(ProductionCheck("cloud_http_tls_security", False, str(exc)))
 
+    # 4b. Controlled pilot onboarding policy (optional; fail-closed if configured)
+    try:
+        from .cloud_api.security import CloudSecurityError, load_pilot_access_config
+
+        pilot_cfg = load_pilot_access_config(environ)
+        checks.append(
+            ProductionCheck(
+                "cloud_pilot_policy",
+                True,
+                f"Controlled pilot onboarding policy '{pilot_cfg.mode}' validated.",
+            )
+        )
+    except CloudSecurityError as exc:
+        checks.append(ProductionCheck("cloud_pilot_policy", False, str(exc)))
+
     # 5. Secrets hygiene, logging & proxy binding
     level = environ.get("AI_EARN_LOG_LEVEL", "INFO").strip()
     bind = environ.get("AI_EARN_BIND", "127.0.0.1").strip()

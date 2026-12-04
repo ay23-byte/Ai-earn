@@ -221,3 +221,91 @@ class SlidingWindowRateLimiter:
 
             bucket.append(ts)
             return True, 0
+
+
+_ALLOWED_PILOT_MODES: frozenset[str] = frozenset({"off", "invite_only", "closed"})
+PILOT_INVITE_MIN_LEN = 12
+PILOT_INVITE_MAX_LEN = 128
+PILOT_MAX_USERS_LIMIT = 10_000
+
+
+@dataclass(frozen=True)
+class PilotAccessConfig:
+    """Controlled pilot onboarding policy for Cloud API registration."""
+
+    mode: str = "off"
+    invite_codes: frozenset[str] = frozenset()
+    max_users: int | None = None
+
+    @property
+    def invite_required(self) -> bool:
+        return self.mode == "invite_only"
+
+    @property
+    def registration_open(self) -> bool:
+        return self.mode != "closed"
+
+    def invite_code_valid(self, presented: str) -> bool:
+        if not isinstance(presented, str) or not self.invite_codes:
+            return False
+        candidate = presented.strip()
+        if not (PILOT_INVITE_MIN_LEN <= len(candidate) <= PILOT_INVITE_MAX_LEN):
+            return False
+        if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in candidate):
+            return False
+        matched = False
+        for expected in self.invite_codes:
+            if safe_equal(candidate, expected):
+                matched = True
+        return matched
+
+
+def load_pilot_access_config(environ: Mapping[str, str]) -> PilotAccessConfig:
+    """Load fail-closed controlled pilot registration policy from environment."""
+    raw_mode = environ.get("AI_EARN_PILOT_MODE", "").strip().lower()
+    mode = raw_mode if raw_mode else "off"
+    if mode not in _ALLOWED_PILOT_MODES:
+        raise CloudSecurityError(
+            "AI_EARN_PILOT_MODE must be one of: off, invite_only, closed."
+        )
+
+    raw_codes = environ.get("AI_EARN_PILOT_INVITE_CODES", "").strip()
+    codes: set[str] = set()
+    if raw_codes:
+        for item in raw_codes.split(","):
+            code = item.strip()
+            if not code:
+                continue
+            if not (PILOT_INVITE_MIN_LEN <= len(code) <= PILOT_INVITE_MAX_LEN):
+                raise CloudSecurityError(
+                    "Each AI_EARN_PILOT_INVITE_CODES entry must be 12..128 characters."
+                )
+            if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in code):
+                raise CloudSecurityError(
+                    "AI_EARN_PILOT_INVITE_CODES entries must not contain whitespace or control characters."
+                )
+            codes.add(code)
+
+    if mode == "invite_only" and not codes:
+        raise CloudSecurityError(
+            "AI_EARN_PILOT_INVITE_CODES must be set when AI_EARN_PILOT_MODE=invite_only."
+        )
+
+    raw_max = environ.get("AI_EARN_PILOT_MAX_USERS", "").strip()
+    max_users: int | None = None
+    if raw_max:
+        try:
+            parsed = int(raw_max)
+        except ValueError as exc:
+            raise CloudSecurityError("AI_EARN_PILOT_MAX_USERS must be an integer.") from exc
+        if not (1 <= parsed <= PILOT_MAX_USERS_LIMIT):
+            raise CloudSecurityError(
+                f"AI_EARN_PILOT_MAX_USERS must be between 1 and {PILOT_MAX_USERS_LIMIT}."
+            )
+        max_users = parsed
+
+    return PilotAccessConfig(
+        mode=mode,
+        invite_codes=frozenset(codes),
+        max_users=max_users,
+    )

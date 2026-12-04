@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import threading
 import time
 from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Mapping
 
@@ -22,6 +23,7 @@ from ..ai_api import AIWorkspaceAPI
 from ..auth import AccessDenied, AuthError, RateLimitError
 from ..dashboard_metrics import DashboardMetrics
 from ..observability import ObservabilityCollector
+from ..pilot_telemetry import collect_pilot_telemetry
 from ..storage.artifact_store import ArtifactStore
 from ..storage.backend import schema_version
 from ..structured_logging import sanitize_route_label
@@ -34,8 +36,10 @@ from .security import (
     SECURITY_HEADERS,
     SESSION_MAX_AGE,
     CloudSecurityConfig,
+    PilotAccessConfig,
     SlidingWindowRateLimiter,
     load_cloud_security_config,
+    load_pilot_access_config,
 )
 
 if TYPE_CHECKING:
@@ -84,6 +88,7 @@ def create_cloud_app(
     worker: CloudWorker | None = None,
     agent_hub: LocalAgentHub | None = None,
     security_config: CloudSecurityConfig | None = None,
+    pilot_config: PilotAccessConfig | None = None,
     observability: ObservabilityCollector | None = None,
     environ: Mapping[str, str] | None = None,
     static_dir: Path | None = None,
@@ -95,6 +100,7 @@ def create_cloud_app(
         globals()["FastAPIRequest"] = req_cls
     env = os.environ if environ is None else environ
     sec = security_config if security_config is not None else load_cloud_security_config(env)
+    pilot_cfg = pilot_config if pilot_config is not None else load_pilot_access_config(env)
     obs = observability if observability is not None else ObservabilityCollector()
     cookie_name = sec.session_cookie_name
     default_dash = Path(__file__).resolve().parent.parent.parent / "dashboard"
@@ -119,6 +125,7 @@ def create_cloud_app(
     app.state.worker = cloud_worker
     auth_limiter = SlidingWindowRateLimiter(max_requests=20, window_seconds=60.0)
     agent_pair_limiter = SlidingWindowRateLimiter(max_requests=10, window_seconds=60.0)
+    pilot_reg_lock = threading.Lock()
 
     async def _observability_middleware(request: Any, call_next: Any) -> Any:
         raw_req_id = str(request.headers.get("x-request-id", "") or "").strip()
@@ -362,6 +369,38 @@ def create_cloud_app(
         )
         return _ok({"alerts": snap["alerts"], "summary": snap["alert_summary"], "timestamp": snap["timestamp"]})
 
+    async def get_ops_pilot(request: FastAPIRequest) -> Any:
+        denied = _authorize_ops(request)
+        if denied is not None:
+            return denied
+        raw_days = str(request.query_params.get("window_days", "7") or "7").strip()
+        if not raw_days.isdigit():
+            return _error(400, "invalid_request", "window_days must be a positive integer.")
+        window_days = max(1, min(90, int(raw_days)))
+        report = collect_pilot_telemetry(
+            getattr(auth_service, "storage", None),
+            state_storage,
+            queue_storage=getattr(cloud_worker, "_worker_store", None),
+            pilot_config=pilot_cfg,
+            observability=obs,
+            window_days=window_days,
+        )
+        return _ok(report)
+
+    async def get_pilot_policy(request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=False)
+        if guard is not None:
+            return guard
+        return _ok(
+            {
+                "mode": pilot_cfg.mode,
+                "invite_required": pilot_cfg.invite_required,
+                "registration_open": pilot_cfg.registration_open,
+                "max_users_configured": pilot_cfg.max_users is not None,
+                "live_payments_blocked": True,
+            }
+        )
+
     async def serve_static(request: FastAPIRequest) -> Any:
         guard = _check_api_guards(request, mutating=False)
         if guard is not None:
@@ -430,6 +469,15 @@ def create_cloud_app(
         except Exception:
             return _error(503, "metrics_unavailable", "Dashboard metrics are temporarily unavailable.")
 
+    def _count_registered_accounts() -> int:
+        auth_storage = getattr(auth_service, "storage", None)
+        tx = getattr(auth_storage, "transaction", None)
+        if not callable(tx):
+            return 0
+        with tx() as aconn:
+            row = aconn.execute("SELECT COUNT(*) FROM accounts").fetchone()
+            return int(row[0] or 0) if row is not None else 0
+
     async def auth_register(request: FastAPIRequest) -> Any:
         guard = _check_api_guards(request, mutating=True)
         if guard is not None:
@@ -441,17 +489,46 @@ def create_cloud_app(
         if err is not None or payload is None:
             return err
         if (
-            not set(payload).issubset({"username", "password", "display_name"})
+            not set(payload).issubset({"username", "password", "display_name", "invite_code"})
             or "username" not in payload
             or "password" not in payload
         ):
             return _error(400, "invalid_request", "Username and password are required.")
+        if pilot_cfg.mode == "closed":
+            return _error(403, "registration_closed", "New registrations are closed for this pilot.")
+        if pilot_cfg.invite_required:
+            invite_code = payload.get("invite_code")
+            if not isinstance(invite_code, str) or not pilot_cfg.invite_code_valid(invite_code):
+                obs._log().warning(
+                    "auth_failure",
+                    message="Pilot invite code rejected",
+                    fields={"route": "/api/v1/auth/register"},
+                )
+                return _error(
+                    403,
+                    "invite_required",
+                    "A valid pilot invite code is required to register.",
+                )
         try:
-            recovery_code = auth_service.register(
-                payload["username"],
-                payload["password"],
-                payload.get("display_name") or None,
-            )
+            if pilot_cfg.max_users is not None:
+                with pilot_reg_lock:
+                    if _count_registered_accounts() >= pilot_cfg.max_users:
+                        return _error(
+                            403,
+                            "pilot_capacity_reached",
+                            "Pilot cohort capacity has been reached.",
+                        )
+                    recovery_code = auth_service.register(
+                        payload["username"],
+                        payload["password"],
+                        payload.get("display_name") or None,
+                    )
+            else:
+                recovery_code = auth_service.register(
+                    payload["username"],
+                    payload["password"],
+                    payload.get("display_name") or None,
+                )
             token = auth_service.login(payload["username"], payload["password"])
             profile = auth_service.profile(token)
             resp = _ok({"account": profile, "recovery_code": recovery_code}, status=201)
@@ -1049,11 +1126,13 @@ def create_cloud_app(
     app.add_api_route("/healthz", healthz, methods=["GET"])
     app.add_api_route("/readyz", readyz, methods=["GET"])
     app.add_api_route("/api/v1/csrf", get_csrf, methods=["GET"])
+    app.add_api_route("/api/v1/pilot/policy", get_pilot_policy, methods=["GET"])
     app.add_api_route("/api/v1/me", get_me, methods=["GET"])
     app.add_api_route("/api/v1/dashboard/metrics", get_metrics, methods=["GET"])
     app.add_api_route("/api/v1/ops/metrics", get_ops_metrics, methods=["GET"])
     app.add_api_route("/api/v1/ops/metrics.prom", get_ops_metrics_prom, methods=["GET"])
     app.add_api_route("/api/v1/ops/alerts", get_ops_alerts, methods=["GET"])
+    app.add_api_route("/api/v1/ops/pilot", get_ops_pilot, methods=["GET"])
     app.add_api_route("/api/v1/auth/register", auth_register, methods=["POST"])
     app.add_api_route("/api/v1/auth/login", auth_login, methods=["POST"])
     app.add_api_route("/api/v1/auth/logout", auth_logout, methods=["POST"])
