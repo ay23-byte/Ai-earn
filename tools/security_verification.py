@@ -22,6 +22,7 @@ from ai_earn.cloud_api.security import (
     CloudSecurityError,
     SlidingWindowRateLimiter,
     load_cloud_security_config,
+    load_pilot_access_config,
 )
 from ai_earn.connectors import ConnectorError
 from ai_earn.connectors.sources import validate_public_fetch_url
@@ -321,6 +322,62 @@ def _check_cloud_rate_limiter_bounds() -> dict[str, Any]:
     }
 
 
+def _check_pilot_access_guard() -> dict[str, Any]:
+    rejected_missing_codes = False
+    try:
+        load_pilot_access_config({"AI_EARN_PILOT_MODE": "invite_only"})
+    except CloudSecurityError:
+        rejected_missing_codes = True
+
+    rejected_short_code = False
+    try:
+        load_pilot_access_config(
+            {
+                "AI_EARN_PILOT_MODE": "invite_only",
+                "AI_EARN_PILOT_INVITE_CODES": "short",
+            }
+        )
+    except CloudSecurityError:
+        rejected_short_code = True
+
+    rejected_bad_mode = False
+    try:
+        load_pilot_access_config({"AI_EARN_PILOT_MODE": "open_all"})
+    except CloudSecurityError:
+        rejected_bad_mode = True
+
+    rejected_bad_cap = False
+    try:
+        load_pilot_access_config({"AI_EARN_PILOT_MAX_USERS": "0"})
+    except CloudSecurityError:
+        rejected_bad_cap = True
+
+    cfg = load_pilot_access_config(
+        {
+            "AI_EARN_PILOT_MODE": "invite_only",
+            "AI_EARN_PILOT_INVITE_CODES": "pilot-cohort-alpha-01",
+            "AI_EARN_PILOT_MAX_USERS": "25",
+        }
+    )
+    invite_match_ok = cfg.invite_code_valid("pilot-cohort-alpha-01") and not cfg.invite_code_valid("wrong-invite-code")
+    ok = (
+        rejected_missing_codes
+        and rejected_short_code
+        and rejected_bad_mode
+        and rejected_bad_cap
+        and invite_match_ok
+        and cfg.max_users == 25
+    )
+    return {
+        "ok": ok,
+        "rejected_missing_codes": rejected_missing_codes,
+        "rejected_short_code": rejected_short_code,
+        "rejected_bad_mode": rejected_bad_mode,
+        "rejected_bad_cap": rejected_bad_cap,
+        "invite_match_ok": invite_match_ok,
+    }
+
+
 def run_security_verification() -> dict[str, Any]:
     """Run all automated Trust Zone 0-4 security and pentest-readiness checks."""
     checks: dict[str, dict[str, Any]] = {
@@ -329,6 +386,7 @@ def run_security_verification() -> dict[str, Any]:
         "cloud_security_headers": _check_security_headers(),
         "cloud_host_origin_cookie_guards": _check_host_origin_cookie_guards(),
         "cloud_rate_limiter_bounds": _check_cloud_rate_limiter_bounds(),
+        "cloud_pilot_access_guard": _check_pilot_access_guard(),
         "cloud_production_env_fail_closed": _check_cloud_production_fail_closed(),
         "postgres_rls_coverage": _check_postgres_rls_coverage(),
         "s3_security_bounds": _check_s3_security_bounds(),

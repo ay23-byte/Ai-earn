@@ -21,6 +21,9 @@ services:
       AI_EARN_ALLOWED_ORIGINS: ${AI_EARN_ALLOWED_ORIGINS:?Set explicit https:// production allowed origins}
       AI_EARN_OPS_TOKEN: ${AI_EARN_OPS_TOKEN:-}
       AI_EARN_ALERT_WEBHOOK_URL: ${AI_EARN_ALERT_WEBHOOK_URL:-}
+      AI_EARN_PILOT_MODE: ${AI_EARN_PILOT_MODE:-off}
+      AI_EARN_PILOT_INVITE_CODES: ${AI_EARN_PILOT_INVITE_CODES:-}
+      AI_EARN_PILOT_MAX_USERS: ${AI_EARN_PILOT_MAX_USERS:-}
       AI_EARN_STORAGE_BACKEND: postgres
       AI_EARN_POSTGRES_DSN: ${AI_EARN_POSTGRES_DSN:?Set managed PostgreSQL app-role DSN with sslmode=verify-full}
       AI_EARN_POSTGRES_ADMIN_DSN: ${AI_EARN_POSTGRES_ADMIN_DSN:?Set distinct managed PostgreSQL admin migration DSN}
@@ -86,6 +89,9 @@ services:
       AI_EARN_ALLOWED_ORIGINS: ${AI_EARN_ALLOWED_ORIGINS:?Set explicit https:// production allowed origins}
       AI_EARN_OPS_TOKEN: ${AI_EARN_OPS_TOKEN:-}
       AI_EARN_ALERT_WEBHOOK_URL: ${AI_EARN_ALERT_WEBHOOK_URL:-}
+      AI_EARN_PILOT_MODE: ${AI_EARN_PILOT_MODE:-off}
+      AI_EARN_PILOT_INVITE_CODES: ${AI_EARN_PILOT_INVITE_CODES:-}
+      AI_EARN_PILOT_MAX_USERS: ${AI_EARN_PILOT_MAX_USERS:-}
       AI_EARN_LOCAL_AGENTS_ENABLED: ${AI_EARN_LOCAL_AGENTS_ENABLED:-1}
       AI_EARN_STORAGE_BACKEND: postgres
       AI_EARN_POSTGRES_DSN: ${AI_EARN_POSTGRES_DSN:?Set managed PostgreSQL app-role DSN with sslmode=verify-full}

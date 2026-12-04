@@ -1,7 +1,7 @@
 # Current Release Checkpoint
 
 **Checkpoint date:** 2026-12-03
-**Audited code baseline:** `main` at PR #117 merge commit `e3a6f9401494bf4e104e03459c55fc0a9fa6777f` plus Cloud API Rate-Limiting, Error-Header & Preflight Isolation Hardening (PR #118)
+**Audited code baseline:** `main` at PR #118 merge commit `f0375a1d622972d12c41a1409f83af92cccd8699` plus Phase 7 Controlled Pilot Guardrails & Product Validation Telemetry (PR #119)
 **State schema:** v33 (`LATEST_SCHEMA_VERSION = 33`, 32 pre-migration SQLite backups `before-v2..before-v33`, 82-table SQLite/PostgreSQL parity)
 **Release candidate:** Offline local-first mode and Cloud Staging soak are technically verified; **public hosted production cutover and live-money payments remain blocked (`live_blocked: true`)** pending independent external pentest (`docs/PENTEST_HANDOFF.md`), production infrastructure provisioning, and M11 human sign-off (`docs/PRODUCTION_READINESS.md`).
 
@@ -36,7 +36,8 @@ Ai-earn is a local-first and optional hybrid-cloud workflow and small-business m
 | **PR #115** | Release Evidence Manifest & Production Promotion Hardening (`tools/release_bundle.py`, hardened `cloud_production.yml` gates & artifact upload) | `80010e64` (merged) |
 | **PR #116** | Cloud Runtime Resilience, Shared Observability & Graceful Shutdown (`runtime.py` lifespan/shared collector, `worker/__main__.py` metrics & alert dispatch, `docker-compose.prod.yml` env forwarding) | `07a44ee8` (merged) |
 | **PR #117** | Production Secrets & Alert Webhook SSRF Hardening (`validate_alert_webhook_url` SSRF + no-redirect protection, `AI_EARN_OPS_TOKEN`/`AI_EARN_ALERT_WEBHOOK_URL` production validation, Windows gate optional-FastAPI skip parity) | `e3a6f940` (merged) |
-| **PR #118** | Cloud API Rate-Limiting, Unhandled-Error Security Headers & Ops/Preflight Isolation (`SlidingWindowRateLimiter`, HTTP `429` + `Retry-After` on auth & pairing, exclusive `AI_EARN_OPS_TOKEN` enforcement, JSON `500` with `SECURITY_HEADERS`, Compose `preflight` env forwarding & graceful shutdown) | Current branch |
+| **PR #118** | Cloud API Rate-Limiting, Unhandled-Error Security Headers & Ops/Preflight Isolation (`SlidingWindowRateLimiter`, HTTP `429` + `Retry-After` on auth & pairing, exclusive `AI_EARN_OPS_TOKEN` enforcement, JSON `500` with `SECURITY_HEADERS`, Compose `preflight` env forwarding & graceful shutdown) | `f0375a1d` (merged) |
+| **PR #119** | Phase 7 Controlled Pilot Guardrails & Product Validation Telemetry (`PilotAccessConfig` invite-only/closed/user-cap registration enforcement, `GET /api/v1/pilot/policy`, `ai_earn/pilot_telemetry.py` RLS-safe anonymized cohort funnel, `GET /api/v1/ops/pilot`, `tools/pilot_status.py`, `docs/PHASE_7_PILOT_PLAYBOOK.md`) | Current branch |
 
 ---
 
