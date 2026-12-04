@@ -2,7 +2,7 @@
 
 **Purpose:** provide repeatable, human-run acceptance evidence for the supported Windows-local workflow. This is a test procedure, not a production approval. It must use a fresh disposable checkout and synthetic account only.
 
-**Baseline:** `main` post-PR #101 (`fa84f90a7b3b31cfa40462d2dddb4b8915bcaf5f`) + Phase 4 PRs 1–8, schema v33 (`LATEST_SCHEMA_VERSION = 33`). Record the exact candidate commit used for the drill. Run `python tools/windows_phase3_gate.py` on the exact candidate commit to capture current Windows test totals, allowed skips, and pass/fail status. Automated CI results do not complete the human-run dashboard workflow, browser/NVDA accessibility review, or backup/restore drill. The optional local Ollama provider is not required for core acceptance; if exercised, use a local model and synthetic prompt data only.
+**Baseline:** `main` post-PR #120 (`082d34381aece63ca85497070c4eebfb25a37759`), schema v33 (`LATEST_SCHEMA_VERSION = 33`, `32` pre-migration backups `before-v2..before-v33`). Record the exact candidate commit used for the drill. Run `python -m tools.windows_phase3_gate` on the exact candidate commit to capture current Windows test totals, allowed skips, and pass/fail status. Automated CI results do not complete the human-run dashboard workflow, browser/NVDA accessibility review, or backup/restore drill on your physical Windows machine (e.g., ASUS laptop). The optional local Ollama provider is not required for core acceptance; if exercised, use a local model and synthetic prompt data only.
 
 ## Safety rules
 
@@ -62,12 +62,12 @@ Expected: health is `ok:true`; doctor reports the auth and state stores healthy;
 ## 3. Run automated Windows checks
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest tests.test_windows_security tests.test_windows_auth -v
-.\.venv\Scripts\python.exe -m unittest discover -v
+.\.venv\Scripts\python.exe -m unittest tests.test_windows_security tests.test_windows_auth tests.test_phase_a_complete_integration -v
+.\.venv\Scripts\python.exe -m tools.windows_phase3_gate
 .\.venv\Scripts\python.exe -m tools.windows_candidate_smoke
 ```
 
-Expected: Windows-specific tests execute rather than being skipped; the full suite exits successfully; the terminal smoke completes registration, login, recovery and a second login using synthetic credentials. Record totals, skips and failures exactly. If the smoke tool is absent from the candidate, record NOT AVAILABLE rather than substituting an unreviewed script.
+Expected: Windows-specific tests and `test_phase_a_complete_integration` (local HTTP E2E) execute rather than being skipped; `tools.windows_phase3_gate` exits `0` with `WINDOWS PHASE 3 TESTS PASSED`; the terminal smoke completes registration, login, recovery and a second login using synthetic credentials. Record totals, skips and failures exactly. If the smoke tool is absent from the candidate, record NOT AVAILABLE rather than substituting an unreviewed script.
 
 ## 4. Exercise the live local dashboard
 
@@ -134,7 +134,7 @@ Expected: the backup call succeeds without overwriting; encrypted round-trip + `
 ## 7. Earn OS End-to-End API Acceptance Sequence (15-Step Disposable Verification)
 
 With `.\.venv\Scripts\python.exe -m ai_earn serve` running against the disposable DBs, run an automated local loopback smoke script (synthetic data only) or UI walkthrough verifying all 15 steps:
-1. Private directory ACL & health/doctor baseline (`v31` schema + 30 migration backups).
+1. Private directory ACL & health/doctor baseline (`v33` schema + `32` migration backups `before-v2..before-v33`).
 2. Loopback `GET /api/v1/csrf` + `POST /api/v1/auth/login` + security header checks (`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy: same-origin`, `Permissions-Policy`).
 3. Update owner skill profile (`POST /api/v1/workspace/intel/profile`) and register public source (`POST /api/v1/workspace/intel/sources`).
 4. Sync source / create manual opportunity (`POST /api/v1/workspace/opportunities`) and verify Radar ranking (`GET /api/v1/workspace/intel/radar`).

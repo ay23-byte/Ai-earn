@@ -1,0 +1,88 @@
+# Commercial Readiness, Operations & Production Sign-Off (Phases A–E)
+
+**Date:** 2026-12-04  
+**Baseline:** `main` post-PR #120 (`082d34381aece63ca85497070c4eebfb25a37759`) + branch `arena/ae75ae92-ai-earn`  
+**Schema:** `v33` (`LATEST_SCHEMA_VERSION = 33`, `82` tables, `76` PostgreSQL `FORCE ROW LEVEL SECURITY` tenant tables)
+
+This document consolidates the **Phases A–E** acceptance program, clearly separating **automated/in-repo verification (complete)** from **external/physical human sign-off gates (pending operator execution)**.
+
+---
+
+## 1. Phase Status Summary (Truthful Boundary)
+
+| Phase | Scope | Automated / Code Status | External / Human Action Required |
+|---|---|---|---|
+| **Phase A — Complete Integration Testing** | End-to-end business workflows across Local HTTP (`EarnOSHTTPServer`) & Cloud FastAPI (`create_cloud_app`) + multi-tenant isolation | **PASS** (`tests/test_phase_a_complete_integration.py`, `test_pr120`, `test_pr121`, `test_pr7_dashboard_e2e`) | None for software E2E; re-run CI on candidate commit SHA |
+| **Phase B — Real Infrastructure Acceptance** | Managed PostgreSQL 16 (`sslmode=verify-full`, `NOBYPASSRLS`, PITR `>= 30d`), private KMS S3, `CloudWorker`, staging/prod deployment & PITR drills | **PASS in CI/Staging** (`cloud_staging.yml`, `postgres-integration`, `cloud-api-integration`, `tools.production_deploy_gate`, `tools.launch_readiness`) | Provision real target cloud Postgres + KMS S3 + TLS proxy & run `ai_earn.cloud_api preflight --check-infra` (`infra_provisioned: true`) |
+| **Phase C — Security Acceptance** | Trust Zones 0–4 fail-closed checks + external auditor handoff | **PASS automated (`12/12`)** (`tools.security_verification`) | Commission independent external penetration test per `docs/PENTEST_HANDOFF.md` (`external_pentest_completed: false`) |
+| **Phase D — Windows Acceptance** | Windows NTFS ACLs, Python 3.11 & 3.13 Windows gates, live local app + browser/NVDA walkthrough | **PASS in Windows CI** (`Python 3.11 on windows-latest`, `tools/windows_phase3_gate.py`) | Execute `docs/LOCAL_OPERATOR_ACCEPTANCE_DRILL.md` on the physical ASUS Windows laptop |
+| **Phase E — Commercial Readiness** | Onboarding, monitoring, support/escalation, and production cutover sign-off | **Documented & Automated Gates Ready** | Complete real-user pilot validation (`docs/PHASE_7_PILOT_PLAYBOOK.md`) & sign M11 (`docs/PRODUCTION_READINESS.md`) |
+
+---
+
+## 2. Phase B — Real Infrastructure Acceptance Verification Sequence
+
+Once managed PostgreSQL 16+, KMS-encrypted S3, and TLS 1.2/1.3 ingress (`deploy/production/nginx-tls.conf.example`) are provisioned in the target cloud account, run:
+
+```sh
+# 1. Fail-closed config & live infrastructure connectivity probe (Postgres + S3)
+python -m ai_earn.cloud_api preflight --check-infra
+
+# 2. Idempotent v33 schema + FORCE ROW LEVEL SECURITY migration (admin DSN)
+python -m ai_earn.cloud_api migrate
+
+# 3. Verify PITR archive_mode + full pg_dump/restore table/RLS parity (disposable DB)
+AI_EARN_POSTGRES_ADMIN_DSN="$AI_EARN_POSTGRES_ADMIN_DSN" \
+  python -m tools.postgres_backup_drill --full-restore-drill --require-archive-mode --json
+
+# 4. Run full staging smoke + S3 versioning recovery against the deployed URL
+python -m tools.staging_smoke --base-url https://<staging-or-prod-host> --origin https://<staging-or-prod-host>
+
+# 5. Generate & verify release evidence bundle tied to green CI SHA
+python -m tools.launch_readiness --check-env --verify-ci-sha <release_sha> --json
+python -m tools.release_bundle --verify-ci-sha <release_sha> --output /tmp/release-evidence.json --json
+python -m tools.release_bundle --verify /tmp/release-evidence.json --expected-sha <release_sha> --json
+```
+
+---
+
+## 3. Phase E — Onboarding, Monitoring & Support Operations
+
+### 3.1 Operator & Pilot User Onboarding
+1. **Local Desktop Mode:** Follow `docs/USER_GUIDE.md` (`ai_earn auth register` -> `ai_earn tracker init` -> `ai_earn serve` -> `ai_earn onboarding`).
+2. **Hosted Pilot Mode (`AI_EARN_PILOT_MODE=invite_only`):**
+   - Generate cohort invite codes (`12..128` chars) in runtime secrets (`AI_EARN_PILOT_INVITE_CODES`) and set `AI_EARN_PILOT_MAX_USERS`.
+   - New users register on `/app.html` (`GET /api/v1/pilot/policy` automatically reveals the `invite_code` input) and complete the core workflow tracked in anonymized form via `GET /api/v1/ops/pilot` (`tools.pilot_status`).
+
+### 3.2 Production Monitoring & SLO Targets
+- **Probes:** `GET /healthz` (process liveness) and `GET /readyz` (`503` when PostgreSQL or S3 is unreachable).
+- **Protected Telemetry (`Authorization: Bearer $AI_EARN_OPS_TOKEN`):**
+  - `GET /api/v1/ops/metrics` & `GET /api/v1/ops/metrics.prom`
+  - `GET /api/v1/ops/alerts` & `python -m tools.ops_status --json --check-alerts`
+  - `GET /api/v1/ops/pilot?window_days=7` & `python -m tools.pilot_status --json`
+- **SLOs:** `http_5xx_rate <= 0.01`, `http_p95_ms <= 2000`, `critical_alerts == 0`, `expired_leases == 0`.
+- **Alert Webhook Safety:** `AI_EARN_ALERT_WEBHOOK_URL` enforces HTTPS and SSRF/no-redirect validation (`validate_alert_webhook_url`).
+
+### 3.3 Support & Incident Escalation Matrix
+
+| Severity | Trigger Condition | Immediate Action | Runbook Reference |
+|---|---|---|---|
+| **P1 (Critical)** | Auth/tenant isolation breach, unredacted secret exposure, DB corruption, `/readyz` down > 5m | Activate `POST /api/v1/ai/emergency/stop` / set `AI_EARN_PILOT_MODE=closed`; revoke compromised sessions (`revoke_all_sessions`); trigger rollback via `.github/workflows/cloud_production.yml` (`action: rollback`) | `docs/OPERATIONAL_RUNBOOKS.md` Runbooks 5, 11, 12; `docs/ROLLBACK.md` |
+| **P2 (High)** | Elevated `5xx` rate (`> 1%`), worker lease expiration backlog, S3 upload/presign errors | Inspect `/api/v1/ops/alerts` & worker logs; verify PG/S3 connectivity (`cloud_api preflight --check-infra`); scale/restart worker container | Runbook 12, 13; `docs/BACKUP_AND_RECOVERY.md` |
+| **P3 (Medium)** | Single-tenant onboarding/CSV reconciliation issue, Local Agent pairing/revocation question | Run `ai_earn doctor --json`; guide user through `POST /api/v1/auth/recover` or agent re-pairing (`ai_earn agent pair`) | `docs/USER_GUIDE.md`; Runbook 10 |
+| **P4 (Low)** | UI copy/contrast feedback or non-blocking feature request | Log triage issue with reproduction steps (no PII/secrets) | `docs/KNOWN_LIMITATIONS.md` |
+
+---
+
+## 4. Formal Production Sign-Off Ledger
+
+Release to public production and live payments (`live_blocked: false`) requires **all** rows below to be completed and signed:
+
+| Gate | Verification Artifact | Owner | Status / Sign-Off |
+|---|---|---|---|
+| **Phase A** — Complete Business E2E Suite | `tests/test_phase_a_complete_integration.py`, `test_pr120`, `test_pr121` | Engineering | Automated PASS (`2026-12-04`) |
+| **Phase B** — Target Cloud Infra Provisioned & PITR Verified | `cloud_api preflight --check-infra`, `postgres_backup_drill --full-restore-drill --require-archive-mode`, `staging_smoke` | Infrastructure / Ops | ☐ Pending real cloud env |
+| **Phase C** — Independent External Pentest & Remediation | `docs/PENTEST_HANDOFF.md` written report (`Critical=0, High=0`) | Independent Security Auditor | ☐ NOT PERFORMED |
+| **Phase D** — ASUS Laptop Windows Live App Acceptance | `docs/LOCAL_OPERATOR_ACCEPTANCE_DRILL.md` completed checklist + `tools.windows_phase3_gate` | Operator (Windows) | ☐ Pending physical laptop run |
+| **Phase E** — Pilot Cohort Validation & Commercial Support | `docs/PHASE_7_PILOT_PLAYBOOK.md` exit criteria met (`critical_alerts == 0`) | Product / Support Lead | ☐ Pending pilot cohort |
+| **M11** — Live Payments Enablement | All 11 items in `docs/PRODUCTION_READINESS.md` signed | Security + Payments + Ops + Final Approver | ☐ BLOCKED (`live_blocked: true`) |
