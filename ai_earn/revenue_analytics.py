@@ -10,12 +10,12 @@ from __future__ import annotations
 import csv
 import datetime
 import io
-import json
 import sqlite3
 from typing import Dict
 
 from .auth import AuthService
 from .financial_math import net_cash_paise
+from .json_utils import exact_int, safe_json_dumps
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
 from .storage.backend import schema_version as _schema_version
@@ -50,16 +50,16 @@ def _bucket_month(ts: int) -> str:
 
 def _count(conn, table: str, owner: str, from_ts: int, to_ts: int, time_col: str = "created_at", extra: str = "", params: tuple = ()) -> int:
     q = f"SELECT COUNT(*) FROM {table} WHERE owner_id=? AND {time_col} BETWEEN ? AND ? {extra}"
-    return conn.execute(q, (owner, from_ts, to_ts) + params).fetchone()[0]
+    return exact_int(conn.execute(q, (owner, from_ts, to_ts) + params).fetchone()[0])
 
 def _sum_amount(conn, table: str, owner: str, amount_col: str, from_ts: int, to_ts: int, time_col: str = "created_at", extra: str = "", params: tuple = ()) -> int:
     q = f"SELECT COALESCE(SUM({amount_col}),0) FROM {table} WHERE owner_id=? AND {time_col} BETWEEN ? AND ? {extra}"
-    return conn.execute(q, (owner, from_ts, to_ts) + params).fetchone()[0]
+    return exact_int(conn.execute(q, (owner, from_ts, to_ts) + params).fetchone()[0])
 
 def _group_status(conn, table: str, owner: str, from_ts: int, to_ts: int, status_col: str, time_col: str = "created_at", extra: str = "", params: tuple = ()) -> Dict[str, int]:
     q = f"SELECT {status_col}, COUNT(*) FROM {table} WHERE owner_id=? AND {time_col} BETWEEN ? AND ? {extra} GROUP BY {status_col}"
     rows = conn.execute(q, (owner, from_ts, to_ts) + params).fetchall()
-    return {r[0]: r[1] for r in rows}
+    return {r[0]: exact_int(r[1]) for r in rows}
 
 def _avg_amount(conn, table: str, owner: str, amount_col: str, from_ts: int, to_ts: int, time_col: str = "created_at") -> int:
     q = f"SELECT COALESCE(AVG({amount_col}),0) FROM {table} WHERE owner_id=? AND {time_col} BETWEEN ? AND ?"
@@ -83,7 +83,8 @@ def _monthly_buckets(conn, owner: str, table: str, amount_col: str, time_col: st
             ).fetchall()
     buckets: Dict[str, int] = {}
     for r in rows:
-        buckets[_bucket_month(r[time_col])] = buckets.get(_bucket_month(r[time_col]), 0) + r[amount_col]
+        k = _bucket_month(exact_int(r[time_col]))
+        buckets[k] = buckets.get(k, 0) + exact_int(r[amount_col])
     return buckets
 
 def _compute_dashboard_inner(conn, owner: str, now: int, version: int, f: int, t: int) -> dict:
@@ -161,14 +162,14 @@ def _compute_dashboard_inner(conn, owner: str, now: int, version: int, f: int, t
     if version >= 20:
         try:
             row = conn.execute("SELECT COUNT(*), COALESCE(SUM(amount_paise),0) FROM invoices WHERE owner_id=? AND status IN ('issued','overdue') AND created_at BETWEEN ? AND ?", (owner, f, t)).fetchone()
-            outstanding_count, outstanding_amount = row[0], row[1]
+            outstanding_count, outstanding_amount = exact_int(row[0]), exact_int(row[1])
             row2 = conn.execute("SELECT COUNT(*), COALESCE(SUM(amount_paise),0) FROM invoices WHERE owner_id=? AND status='overdue' AND created_at BETWEEN ? AND ?", (owner, f, t)).fetchone()
-            overdue_count = row2[0]
-            overdue_amount = row2[1]
+            overdue_count = exact_int(row2[0])
+            overdue_amount = exact_int(row2[1])
             try:
                 due_overdue = conn.execute("SELECT COUNT(*), COALESCE(SUM(amount_paise),0) FROM invoices WHERE owner_id=? AND status IN ('issued','overdue') AND due_at IS NOT NULL AND due_at < ? AND created_at BETWEEN ? AND ?", (owner, now, f, t)).fetchone()
-                if due_overdue[0] > overdue_count:
-                    overdue_count, overdue_amount = due_overdue[0], due_overdue[1]
+                if exact_int(due_overdue[0]) > overdue_count:
+                    overdue_count, overdue_amount = exact_int(due_overdue[0]), exact_int(due_overdue[1])
             except Exception:
                 pass
         except Exception:
@@ -179,7 +180,7 @@ def _compute_dashboard_inner(conn, owner: str, now: int, version: int, f: int, t
     if version >= 28:
         try:
             row = conn.execute("SELECT COUNT(*), COALESCE(SUM(amount_paise),0) FROM payment_records WHERE owner_id=? AND verified=1 AND status IN ('received','settled') AND created_at BETWEEN ? AND ?", (owner, f, t)).fetchone()
-            verified_received_count, verified_received_amount = row[0], row[1]
+            verified_received_count, verified_received_amount = exact_int(row[0]), exact_int(row[1])
         except Exception:
             pass
     # 11 Expenses
@@ -188,13 +189,13 @@ def _compute_dashboard_inner(conn, owner: str, now: int, version: int, f: int, t
     if version >= 28:
         try:
             row = conn.execute("SELECT COUNT(*), COALESCE(SUM(amount_paise),0) FROM expense_records WHERE owner_id=? AND created_at BETWEEN ? AND ?", (owner, f, t)).fetchone()
-            expenses_count, expenses_amount = row[0], row[1]
+            expenses_count, expenses_amount = exact_int(row[0]), exact_int(row[1])
         except Exception:
             pass
     ledger_expense_amount = 0
     if version >= 18:
         try:
-            ledger_expense_amount = conn.execute("SELECT COALESCE(SUM(amount_paise),0) FROM ledger_entries WHERE owner_id=? AND kind='expense' AND created_at BETWEEN ? AND ?", (owner, f, t)).fetchone()[0]
+            ledger_expense_amount = exact_int(conn.execute("SELECT COALESCE(SUM(amount_paise),0) FROM ledger_entries WHERE owner_id=? AND kind='expense' AND created_at BETWEEN ? AND ?", (owner, f, t)).fetchone()[0])
         except Exception:
             pass
     # 12 Platform fees
@@ -203,13 +204,13 @@ def _compute_dashboard_inner(conn, owner: str, now: int, version: int, f: int, t
     if version >= 28:
         try:
             row = conn.execute("SELECT COUNT(*), COALESCE(SUM(amount_paise),0) FROM fee_records WHERE owner_id=? AND fee_type='platform' AND created_at BETWEEN ? AND ?", (owner, f, t)).fetchone()
-            platform_fees_count, platform_fees_amount = row[0], row[1]
+            platform_fees_count, platform_fees_amount = exact_int(row[0]), exact_int(row[1])
         except Exception:
             pass
     ledger_fee_amount = 0
     if version >= 18:
         try:
-            ledger_fee_amount = conn.execute("SELECT COALESCE(SUM(amount_paise),0) FROM ledger_entries WHERE owner_id=? AND kind='fee' AND created_at BETWEEN ? AND ?", (owner, f, t)).fetchone()[0]
+            ledger_fee_amount = exact_int(conn.execute("SELECT COALESCE(SUM(amount_paise),0) FROM ledger_entries WHERE owner_id=? AND kind='fee' AND created_at BETWEEN ? AND ?", (owner, f, t)).fetchone()[0])
         except Exception:
             pass
     # 13 Net realized income (verified)
@@ -217,10 +218,10 @@ def _compute_dashboard_inner(conn, owner: str, now: int, version: int, f: int, t
     net_realized_verified_breakdown = {}
     if version >= 28:
         try:
-            settled = conn.execute("SELECT COALESCE(SUM(amount_paise),0) FROM payment_records WHERE owner_id=? AND verified=1 AND status='settled' AND created_at BETWEEN ? AND ?", (owner, f, t)).fetchone()[0]
-            refunds = conn.execute("SELECT COALESCE(SUM(amount_paise),0) FROM refund_records WHERE owner_id=? AND verified=1 AND created_at BETWEEN ? AND ?", (owner, f, t)).fetchone()[0]
-            fees = conn.execute("SELECT COALESCE(SUM(amount_paise),0) FROM fee_records WHERE owner_id=? AND verified=1 AND created_at BETWEEN ? AND ?", (owner, f, t)).fetchone()[0]
-            exps = conn.execute("SELECT COALESCE(SUM(amount_paise),0) FROM expense_records WHERE owner_id=? AND verified=1 AND created_at BETWEEN ? AND ?", (owner, f, t)).fetchone()[0]
+            settled = exact_int(conn.execute("SELECT COALESCE(SUM(amount_paise),0) FROM payment_records WHERE owner_id=? AND verified=1 AND status='settled' AND created_at BETWEEN ? AND ?", (owner, f, t)).fetchone()[0])
+            refunds = exact_int(conn.execute("SELECT COALESCE(SUM(amount_paise),0) FROM refund_records WHERE owner_id=? AND verified=1 AND created_at BETWEEN ? AND ?", (owner, f, t)).fetchone()[0])
+            fees = exact_int(conn.execute("SELECT COALESCE(SUM(amount_paise),0) FROM fee_records WHERE owner_id=? AND verified=1 AND created_at BETWEEN ? AND ?", (owner, f, t)).fetchone()[0])
+            exps = exact_int(conn.execute("SELECT COALESCE(SUM(amount_paise),0) FROM expense_records WHERE owner_id=? AND verified=1 AND created_at BETWEEN ? AND ?", (owner, f, t)).fetchone()[0])
             net_realized_amount = net_cash_paise(
                 income_paise=settled,
                 refunds_paise=refunds,
@@ -233,7 +234,7 @@ def _compute_dashboard_inner(conn, owner: str, now: int, version: int, f: int, t
     ledger_net = 0
     if version >= 18:
         try:
-            ledger_net = conn.execute("SELECT COALESCE(SUM(CASE WHEN kind='income' THEN amount_paise WHEN kind IN ('expense','refund','fee') THEN -amount_paise ELSE 0 END),0) FROM ledger_entries WHERE owner_id=? AND created_at BETWEEN ? AND ?", (owner, f, t)).fetchone()[0]
+            ledger_net = exact_int(conn.execute("SELECT COALESCE(SUM(CASE WHEN kind='income' THEN amount_paise WHEN kind IN ('expense','refund','fee') THEN -amount_paise ELSE 0 END),0) FROM ledger_entries WHERE owner_id=? AND created_at BETWEEN ? AND ?", (owner, f, t)).fetchone()[0])
         except Exception:
             pass
     # 14 Monthly income
@@ -340,8 +341,8 @@ def _compute_dashboard_inner(conn, owner: str, now: int, version: int, f: int, t
         try:
             rows = conn.execute("SELECT created_at, amount_paise FROM financial_assertions WHERE owner_id=? AND created_at BETWEEN ? AND ? ORDER BY created_at", (owner, f, t)).fetchall()
             for r in rows:
-                k = _bucket_month(r["created_at"])
-                projected_buckets[k] = projected_buckets.get(k, 0) + r["amount_paise"]
+                k = _bucket_month(exact_int(r["created_at"]))
+                projected_buckets[k] = projected_buckets.get(k, 0) + exact_int(r["amount_paise"])
         except Exception:
             pass
     revenue_charts = {
@@ -543,7 +544,7 @@ class RevenueAnalytics:
         if fmt == "csv":
             return self.export_csv(token, from_ts=from_ts, to_ts=to_ts)
         d = self.dashboard(token, from_ts=from_ts, to_ts=to_ts)
-        return json.dumps(d, ensure_ascii=True, indent=2, sort_keys=True)
+        return safe_json_dumps(d, ensure_ascii=True, indent=2, sort_keys=True)
 
     def workload(self, token: str, *, from_ts: int = 0, to_ts: int = _MAX_TS):
         d = self.dashboard(token, from_ts=from_ts, to_ts=to_ts)

@@ -14,6 +14,7 @@ import sqlite3
 from urllib.parse import urlsplit
 
 from .auth import AuthService
+from .json_utils import exact_int
 from .opportunity_drafts import DraftError, _digest, _key
 from .state_authorization import _authorized_transaction
 from .state_storage import LATEST_SCHEMA_VERSION, StateStorage, StateStorageError
@@ -173,4 +174,12 @@ class AIProviderConfigs:
                 "SELECT COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0) FROM ai_token_usage WHERE owner_id=?",
                 (owner,),
             ).fetchone()
-            return {"calls": row[0], "prompt_tokens": row[1], "completion_tokens": row[2], "total_tokens": row[1] + row[2]}
+            calls = exact_int(row[0])
+            prompt_tokens = exact_int(row[1])
+            completion_tokens = exact_int(row[2])
+            return {
+                "calls": calls,
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": prompt_tokens + completion_tokens,
+            }

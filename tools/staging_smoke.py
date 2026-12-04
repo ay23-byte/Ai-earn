@@ -203,6 +203,35 @@ def run_smoke(base_url: str, *, origin: str | None = None) -> dict[str, Any]:
     st_b_dl, _ = _request_json(opener_b, "GET", f"{base}/api/v1/workspace/factory/jobs/{fjob_id}/download?presign=1")
     assert st_b_dl == 404, f"Cross-tenant download isolation failed: {st_b_dl}"
 
+    # 8. Verify PostgreSQL NUMERIC/Decimal aggregation & dashboard/AI/analytics endpoints
+    st, pilot = _request_json(opener_a, "GET", f"{base}/api/v1/pilot/policy")
+    assert st == 200 and pilot["ok"] is True, f"/api/v1/pilot/policy failed: {st} {pilot}"
+
+    st, ai_chat = _request_json(
+        opener_a,
+        "POST",
+        f"{base}/api/v1/ai/chat",
+        payload={"prompt": "Summarize staging status."},
+        headers={**headers_a, "Idempotency-Key": f"sachat-{suffix}"},
+    )
+    assert st == 200 and ai_chat["ok"] is True, f"/api/v1/ai/chat failed: {st} {ai_chat}"
+
+    st, ai_status = _request_json(opener_a, "GET", f"{base}/api/v1/ai/status")
+    assert st == 200 and ai_status["ok"] is True, f"/api/v1/ai/status failed: {st} {ai_status}"
+    assert isinstance(ai_status["data"]["usage"]["total_tokens"], int), f"Non-int usage: {ai_status}"
+
+    st, dash = _request_json(opener_a, "GET", f"{base}/api/v1/dashboard/metrics")
+    assert st == 200 and dash["ok"] is True, f"/api/v1/dashboard/metrics failed: {st} {dash}"
+
+    for ws_path in (
+        "/api/v1/workspace/analytics",
+        "/api/v1/workspace/earnings-intel",
+        "/api/v1/workspace/reconciliation",
+        "/api/v1/workspace/finance/eleven-concepts",
+    ):
+        st, ws_body = _request_json(opener_a, "GET", f"{base}{ws_path}")
+        assert st == 200 and ws_body["ok"] is True, f"{ws_path} failed: {st} {ws_body}"
+
     return {"ok": True, "product_id": prod_id, "factory_job_id": fjob_id, "worker_job_id": wjob_id}
 
 

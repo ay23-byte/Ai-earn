@@ -16,6 +16,7 @@ import sqlite3
 from typing import Dict
 
 from .auth import AuthService
+from .json_utils import exact_int
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
 from .storage.backend import schema_version as _schema_version
@@ -63,10 +64,12 @@ def _version_check(conn: sqlite3.Connection) -> None:
 
 def _count(conn, table: str, owner: str, from_ts: int, to_ts: int, time_col: str = "created_at") -> int:
     # time_col is trusted internal constant
-    return conn.execute(
-        f"SELECT COUNT(*) FROM {table} WHERE owner_id=? AND {time_col} BETWEEN ? AND ?",
-        (owner, from_ts, to_ts),
-    ).fetchone()[0]
+    return exact_int(
+        conn.execute(
+            f"SELECT COUNT(*) FROM {table} WHERE owner_id=? AND {time_col} BETWEEN ? AND ?",
+            (owner, from_ts, to_ts),
+        ).fetchone()[0]
+    )
 
 
 def _group_status(conn, table: str, owner: str, from_ts: int, to_ts: int, status_col: str, time_col: str = "created_at") -> Dict[str, int]:
@@ -74,7 +77,7 @@ def _group_status(conn, table: str, owner: str, from_ts: int, to_ts: int, status
         f"SELECT {status_col}, COUNT(*) FROM {table} WHERE owner_id=? AND {time_col} BETWEEN ? AND ? GROUP BY {status_col}",
         (owner, from_ts, to_ts),
     ).fetchall()
-    return {r[0]: r[1] for r in rows}
+    return {r[0]: exact_int(r[1]) for r in rows}
 
 
 def _sum_income_per_month(conn, owner: str, from_ts: int, to_ts: int):
@@ -84,12 +87,12 @@ def _sum_income_per_month(conn, owner: str, from_ts: int, to_ts: int):
     ).fetchall()
     buckets: Dict[str, int] = {}
     for r in rows:
-        ts = r["created_at"]
+        ts = exact_int(r["created_at"])
         # Use UTC year-month
         import datetime
         dt = datetime.datetime.fromtimestamp(ts, datetime.timezone.utc)
         key = f"{dt.year:04d}-{dt.month:02d}"
-        buckets[key] = buckets.get(key, 0) + r["amount_paise"]
+        buckets[key] = buckets.get(key, 0) + exact_int(r["amount_paise"])
     return buckets, sum(buckets.values()) if buckets else 0
 
 
@@ -254,10 +257,12 @@ class Analytics:
                 result["pending_followups"] = pending_follow
             if version >= 18:
                 # ledger net in window
-                net = conn.execute(
-                    "SELECT COALESCE(SUM(CASE WHEN kind='income' THEN amount_paise WHEN kind IN ('expense','refund','fee') THEN -amount_paise ELSE 0 END),0) FROM ledger_entries WHERE owner_id=? AND created_at BETWEEN ? AND ?",
-                    (owner, f, t),
-                ).fetchone()[0]
+                net = exact_int(
+                    conn.execute(
+                        "SELECT COALESCE(SUM(CASE WHEN kind='income' THEN amount_paise WHEN kind IN ('expense','refund','fee') THEN -amount_paise ELSE 0 END),0) FROM ledger_entries WHERE owner_id=? AND created_at BETWEEN ? AND ?",
+                        (owner, f, t),
+                    ).fetchone()[0]
+                )
                 result["ledger_net_paise"] = net
             if version >= 15:
                 opp_pending = conn.execute(

@@ -17,7 +17,7 @@ python -m ai_earn status   # production_ready must be false
 **Alert on:**
 - `config: invalid_configuration` → fix `AI_EARN_*` vars (see Runbook 4).
 - `auth/state: permission_error` → fix dir/file ACL (0700/0600 or Windows ACL).
-- `backups: incomplete` → expect 27 after fresh init; investigate missing `before-v*.sqlite3`.
+- `backups: incomplete` → expect 32 after fresh v33 init (`before-v2.sqlite3` … `before-v33.sqlite3`); investigate missing `before-v*.sqlite3`.
 - `ok:false` → follow `doctor --plan-init`.
 
 Exit codes: `0` ok, `1` not ok, `2` config invalid.
@@ -49,7 +49,7 @@ See `docs/BACKUP_AND_RECOVERY.md` and `docs/ROLLBACK.md`. Summary:
 
 1. Stop all processes holding DBs.
 2. `health --json --with-backups` + `doctor --json` → record statuses.
-3. Pick verified backup (`before-v28.sqlite3` or daily `.backup-*`).
+3. Pick verified backup (`before-v33.sqlite3` or daily `.backup-*`).
 4. `StateStorage(src, create=False).backup_to(new_private_path, confirmed=True)` to **new path**.
 5. Verify `AI_EARN_STATE_DB=new_path health --json` is `ok`.
 6. Swap env var, re-run health/doctor.
@@ -274,3 +274,22 @@ python -m tools.ops_status --check-alerts --dispatch-alerts
 ### 4. Cost & Usage Visibility
 - `costs` telemetry in `/api/v1/ops/metrics` and `tools.ops_status --json` summarizes tracked runtime units (`worker_job_runs`, `s3_put_bytes`, `connector_calls`, `ai_tokens_*`) and database `ai_token_usage` totals (`cost_basis: "local_telemetry"`, `estimated_only: true`, `currency: "INR"`).
 - Reconcile estimated telemetry against cloud provider billing consoles (managed PostgreSQL, S3 storage/KMS requests, and AI provider dashboards) weekly; never treat `local_telemetry` estimates as authoritative invoices.
+
+---
+
+## Runbook 13 — Controlled Pilot Guardrails & Launch Readiness Gates (PR #119–#121)
+
+```sh
+# Inspect anonymized pilot cohort telemetry & funnel conversion
+python -m tools.pilot_status --json
+
+# Run unified pre-launch gate + multi-tenant concurrency/worker SLO benchmark
+python -m tools.launch_readiness --with-load-benchmark --json
+
+# Build and verify signed-digest release evidence manifest
+python -m tools.release_bundle --skip-load-benchmark --output /tmp/release-evidence.json --json
+python -m tools.release_bundle --verify /tmp/release-evidence.json --json
+```
+
+- When `AI_EARN_OPS_TOKEN` is set in production (`>= 32` chars), `/api/v1/ops/{metrics,metrics.prom,alerts,pilot}` require `Authorization: Bearer <AI_EARN_OPS_TOKEN>`.
+- Controlled pilot registration uses `PilotAccessConfig` (`AI_EARN_PILOT_MODE`, `AI_EARN_PILOT_INVITE_CODES`, `AI_EARN_PILOT_MAX_USERS`) and exposes public non-secret status at `GET /api/v1/pilot/policy`.

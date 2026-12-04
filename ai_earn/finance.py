@@ -10,6 +10,7 @@ from typing import Any
 
 from .auth import AccessDenied, AuthService
 from .financial_math import net_cash_paise
+from .json_utils import exact_int
 from .opportunity_drafts import DraftError, _digest as _base_digest, _key, _record_id
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
@@ -833,10 +834,12 @@ class RefundRecords:
             if existing:
                 return existing
             pay = _owned_payment(conn, owner, pid)
-            existing_refunded = conn.execute(
-                "SELECT COALESCE(SUM(amount_paise),0) FROM refund_records WHERE payment_id=? AND owner_id=?",
-                (pid, owner),
-            ).fetchone()[0]
+            existing_refunded = exact_int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(amount_paise),0) FROM refund_records WHERE payment_id=? AND owner_id=?",
+                    (pid, owner),
+                ).fetchone()[0]
+            )
             if existing_refunded + amt > pay["amount_paise"]:
                 raise FinanceError("Cumulative refund amount exceeds payment amount.")
             ident = secrets.token_hex(16)
@@ -1100,11 +1103,13 @@ class ChargebackRecords:
                 raise FinanceError(
                     "Chargeback requires a payment in received, settled, or refunded status."
                 )
-            active_cb = conn.execute(
-                "SELECT COALESCE(SUM(amount_paise),0) FROM chargeback_records "
-                "WHERE payment_id=? AND owner_id=? AND status != 'won'",
-                (pid, owner),
-            ).fetchone()[0]
+            active_cb = exact_int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(amount_paise),0) FROM chargeback_records "
+                    "WHERE payment_id=? AND owner_id=? AND status != 'won'",
+                    (pid, owner),
+                ).fetchone()[0]
+            )
             if active_cb + amt > pay["amount_paise"]:
                 raise FinanceError("Cumulative chargeback amount exceeds payment amount.")
             ident = secrets.token_hex(16)
@@ -1346,8 +1351,8 @@ class FinancialReports:
                 q = f"SELECT COUNT(*), COALESCE(SUM(amount_paise),0) FROM {table} WHERE owner_id=? AND verified=1 {where}"
                 row = conn.execute(q, (owner,)).fetchone()
                 return {
-                    "count": row[0],
-                    "amount_paise": row[1],
+                    "count": exact_int(row[0]),
+                    "amount_paise": exact_int(row[1]),
                     "verification": "verified",
                     "currency": "INR",
                 }
@@ -1356,8 +1361,8 @@ class FinancialReports:
                 q = f"SELECT COUNT(*), COALESCE(SUM({amount_col}),0) FROM {table} WHERE owner_id=? {where}"
                 row = conn.execute(q, (owner,)).fetchone()
                 return {
-                    "count": row[0],
-                    "amount_paise": row[1],
+                    "count": exact_int(row[0]),
+                    "amount_paise": exact_int(row[1]),
                     "verification": "unverified",
                     "currency": "INR",
                 }
@@ -1368,8 +1373,8 @@ class FinancialReports:
                 (owner,),
             ).fetchone()
             proposed_d = {
-                "count": proposed[0],
-                "amount_paise": proposed[1],
+                "count": exact_int(proposed[0]),
+                "amount_paise": exact_int(proposed[1]),
                 "verification": "unverified",
                 "source": "order_drafts draft",
                 "currency": "INR",
@@ -1385,8 +1390,8 @@ class FinancialReports:
                 (owner,),
             ).fetchone()
             quoted_d = {
-                "count": quoted[0],
-                "amount_paise": quoted[1],
+                "count": exact_int(quoted[0]),
+                "amount_paise": exact_int(quoted[1]),
                 "verification": "unverified",
                 "source": "financial_assertions quote_asserted",
                 "currency": "INR",
@@ -1397,8 +1402,8 @@ class FinancialReports:
                 (owner,),
             ).fetchone()
             contracted_d = {
-                "count": contracted[0],
-                "amount_paise": contracted[1],
+                "count": exact_int(contracted[0]),
+                "amount_paise": exact_int(contracted[1]),
                 "verification": "unverified",
                 "source": "financial_assertions contract_asserted",
                 "currency": "INR",
@@ -1409,8 +1414,8 @@ class FinancialReports:
                 (owner,),
             ).fetchone()
             inv_drafts_d = {
-                "count": inv_drafts[0],
-                "amount_paise": inv_drafts[1],
+                "count": exact_int(inv_drafts[0]),
+                "amount_paise": exact_int(inv_drafts[1]),
                 "verification": "unverified",
                 "source": "invoice_drafts draft",
                 "currency": "INR",
@@ -1420,8 +1425,8 @@ class FinancialReports:
                 (owner,),
             ).fetchone()
             invoiced_all = {
-                "count": row[0],
-                "amount_paise": row[1],
+                "count": exact_int(row[0]),
+                "amount_paise": exact_int(row[1]),
                 "verification": "unverified",
                 "source": "invoices all statuses",
                 "currency": "INR",
@@ -1431,8 +1436,8 @@ class FinancialReports:
                 (owner,),
             ).fetchone()
             invoiced_issued = {
-                "count": row2[0],
-                "amount_paise": row2[1],
+                "count": exact_int(row2[0]),
+                "amount_paise": exact_int(row2[1]),
                 "verification": "unverified",
                 "note": "PDF stub, not demand",
                 "currency": "INR",
@@ -1444,8 +1449,8 @@ class FinancialReports:
                 (owner,),
             ).fetchone()
             init_all_d = {
-                "count": init_all[0],
-                "amount_paise": init_all[1],
+                "count": exact_int(init_all[0]),
+                "amount_paise": exact_int(init_all[1]),
                 "verification": "unverified",
                 "currency": "INR",
             }
@@ -1456,8 +1461,8 @@ class FinancialReports:
                 (owner,),
             ).fetchone()
             recv_all_d = {
-                "count": recv_all[0],
-                "amount_paise": recv_all[1],
+                "count": exact_int(recv_all[0]),
+                "amount_paise": exact_int(recv_all[1]),
                 "verification": "unverified",
                 "currency": "INR",
             }
@@ -1468,8 +1473,8 @@ class FinancialReports:
                 (owner,),
             ).fetchone()
             settled_all_d = {
-                "count": settled_all[0],
-                "amount_paise": settled_all[1],
+                "count": exact_int(settled_all[0]),
+                "amount_paise": exact_int(settled_all[1]),
                 "verification": "unverified",
                 "currency": "INR",
             }
@@ -1480,8 +1485,8 @@ class FinancialReports:
                 (owner,),
             ).fetchone()
             refunds_all_d = {
-                "count": refunds_all[0],
-                "amount_paise": refunds_all[1],
+                "count": exact_int(refunds_all[0]),
+                "amount_paise": exact_int(refunds_all[1]),
                 "verification": "unverified",
                 "currency": "INR",
             }
@@ -1492,8 +1497,8 @@ class FinancialReports:
                 (owner,),
             ).fetchone()
             expenses_all_d = {
-                "count": expenses_all[0],
-                "amount_paise": expenses_all[1],
+                "count": exact_int(expenses_all[0]),
+                "amount_paise": exact_int(expenses_all[1]),
                 "verification": "unverified",
                 "currency": "INR",
             }
@@ -1504,8 +1509,8 @@ class FinancialReports:
                 (owner,),
             ).fetchone()
             fees_all_d = {
-                "count": fees_all[0],
-                "amount_paise": fees_all[1],
+                "count": exact_int(fees_all[0]),
+                "amount_paise": exact_int(fees_all[1]),
                 "verification": "unverified",
                 "currency": "INR",
             }
@@ -1554,13 +1559,13 @@ class FinancialReports:
             )
             net_all = (
                 net_cash_paise(
-                    income_paise=settled_all_d["amount_paise"],
-                    refunds_paise=refunds_all_d["amount_paise"],
-                    fees_paise=fees_all_d["amount_paise"],
-                    expenses_paise=expenses_all_d["amount_paise"],
+                    income_paise=exact_int(settled_all_d["amount_paise"]),
+                    refunds_paise=exact_int(refunds_all_d["amount_paise"]),
+                    fees_paise=exact_int(fees_all_d["amount_paise"]),
+                    expenses_paise=exact_int(expenses_all_d["amount_paise"]),
                 )
-                - (int(cb_lost_all[1]) + int(cb_lost_all[2]))
-                + int(fx_all[1])
+                - (exact_int(cb_lost_all[1]) + exact_int(cb_lost_all[2]))
+                + exact_int(fx_all[1])
             )
             # Legacy ledger net for comparison
             ledger_rows = conn.execute(
@@ -1571,17 +1576,19 @@ class FinancialReports:
                 k: {"amount_paise": 0, "count": 0} for k in ("income", "expense", "refund", "fee")
             }
             for kind, amt, cnt in ledger_rows:
-                ledger_map[kind] = {"amount_paise": amt, "count": cnt}
-            ledger_net = conn.execute(
-                "SELECT COALESCE(SUM(CASE WHEN kind='income' THEN amount_paise WHEN kind IN ('expense','refund','fee') THEN -amount_paise ELSE 0 END),0) FROM ledger_entries WHERE owner_id=?",
-                (owner,),
-            ).fetchone()[0]
+                ledger_map[kind] = {"amount_paise": exact_int(amt), "count": exact_int(cnt)}
+            ledger_net = exact_int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(CASE WHEN kind='income' THEN amount_paise WHEN kind IN ('expense','refund','fee') THEN -amount_paise ELSE 0 END),0) FROM ledger_entries WHERE owner_id=?",
+                    (owner,),
+                ).fetchone()[0]
+            )
 
             return {
                 "proposed": proposed_d,
                 "proposed_customer_orders": {
-                    "count": co_prop[0],
-                    "amount_paise": co_prop[1],
+                    "count": exact_int(co_prop[0]),
+                    "amount_paise": exact_int(co_prop[1]),
                     "verification": "unverified",
                     "source": "customer_orders draft",
                     "currency": "INR",
@@ -1590,8 +1597,8 @@ class FinancialReports:
                 "contracted": contracted_d,
                 "invoiced_asserted": (
                     lambda r: {
-                        "count": r[0],
-                        "amount_paise": r[1],
+                        "count": exact_int(r[0]),
+                        "amount_paise": exact_int(r[1]),
                         "verification": "unverified",
                         "currency": "INR",
                         "source": "financial_assertions invoice_asserted",
@@ -1613,8 +1620,8 @@ class FinancialReports:
                 "payment_settled_verified": settled_verified,
                 "payment_settled_synthetic": (
                     lambda r: {
-                        "count": r[0],
-                        "amount_paise": r[1],
+                        "count": exact_int(r[0]),
+                        "amount_paise": exact_int(r[1]),
                         "verification": "synthetic",
                         "currency": "INR",
                         "source": "sandbox_payments sandbox_settled",
@@ -1679,13 +1686,15 @@ class FinancialReports:
                 },
                 "net_realized_synthetic": {
                     "amount_paise": net_cash_paise(
-                        income_paise=conn.execute(
-                            "SELECT COALESCE(SUM(amount_paise),0) FROM sandbox_payments WHERE owner_id=? AND stage='sandbox_settled'",
-                            (owner,),
-                        ).fetchone()[0],
-                        refunds_paise=refunds_all_d["amount_paise"],
-                        fees_paise=fees_all_d["amount_paise"],
-                        expenses_paise=expenses_all_d["amount_paise"],
+                        income_paise=exact_int(
+                            conn.execute(
+                                "SELECT COALESCE(SUM(amount_paise),0) FROM sandbox_payments WHERE owner_id=? AND stage='sandbox_settled'",
+                                (owner,),
+                            ).fetchone()[0]
+                        ),
+                        refunds_paise=exact_int(refunds_all_d["amount_paise"]),
+                        fees_paise=exact_int(fees_all_d["amount_paise"]),
+                        expenses_paise=exact_int(expenses_all_d["amount_paise"]),
                     ),
                     "verification": "synthetic",
                     "currency": "INR",
@@ -1758,21 +1767,28 @@ class FinancialReports:
             else:
                 cb_lost = (0, 0)
                 fx_net = (0, 0)
-            net = settled[1] - expenses[1] - refunds[1] - fees[1] - cb_lost[1] + fx_net[1]
+            net = (
+                exact_int(settled[1])
+                - exact_int(expenses[1])
+                - exact_int(refunds[1])
+                - exact_int(fees[1])
+                - exact_int(cb_lost[1])
+                + exact_int(fx_net[1])
+            )
             return {
                 "year": year,
                 "month": month,
-                "invoiced": {"count": invoiced[0], "amount_paise": invoiced[1]},
+                "invoiced": {"count": exact_int(invoiced[0]), "amount_paise": exact_int(invoiced[1])},
                 "invoiced_issued": {
-                    "count": invoiced_issued[0],
-                    "amount_paise": invoiced_issued[1],
+                    "count": exact_int(invoiced_issued[0]),
+                    "amount_paise": exact_int(invoiced_issued[1]),
                 },
-                "settled_verified": {"count": settled[0], "amount_paise": settled[1]},
-                "expenses_verified": {"count": expenses[0], "amount_paise": expenses[1]},
-                "refunds_verified": {"count": refunds[0], "amount_paise": refunds[1]},
-                "fees_verified": {"count": fees[0], "amount_paise": fees[1]},
-                "chargebacks_lost_verified": {"count": cb_lost[0], "amount_paise": cb_lost[1]},
-                "fx_differences_verified": {"count": fx_net[0], "net_fx_diff_paise": fx_net[1]},
+                "settled_verified": {"count": exact_int(settled[0]), "amount_paise": exact_int(settled[1])},
+                "expenses_verified": {"count": exact_int(expenses[0]), "amount_paise": exact_int(expenses[1])},
+                "refunds_verified": {"count": exact_int(refunds[0]), "amount_paise": exact_int(refunds[1])},
+                "fees_verified": {"count": exact_int(fees[0]), "amount_paise": exact_int(fees[1])},
+                "chargebacks_lost_verified": {"count": exact_int(cb_lost[0]), "amount_paise": exact_int(cb_lost[1])},
+                "fx_differences_verified": {"count": exact_int(fx_net[0]), "net_fx_diff_paise": exact_int(fx_net[1])},
                 "net_realized_verified": {"amount_paise": net},
                 "currency": "INR",
                 "period_start": start,
@@ -1822,44 +1838,58 @@ class FinancialReports:
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
             _version_check(conn)
             # Cash flow: inflows = settled_verified, outflows = expenses_verified + refunds_verified + fees_verified
-            inflow = conn.execute(
-                "SELECT COALESCE(SUM(amount_paise),0) FROM payment_records WHERE owner_id=? AND status='settled' AND verified=1 AND updated_at>=? AND updated_at<?",
-                (owner, from_ts, to_ts),
-            ).fetchone()[0]
-            outflow_exp = conn.execute(
-                "SELECT COALESCE(SUM(amount_paise),0) FROM expense_records WHERE owner_id=? AND verified=1 AND incurred_at>=? AND incurred_at<?",
-                (owner, from_ts, to_ts),
-            ).fetchone()[0]
-            outflow_ref = conn.execute(
-                "SELECT COALESCE(SUM(amount_paise),0) FROM refund_records WHERE owner_id=? AND verified=1 AND created_at>=? AND created_at<?",
-                (owner, from_ts, to_ts),
-            ).fetchone()[0]
-            outflow_fee = conn.execute(
-                "SELECT COALESCE(SUM(amount_paise),0) FROM fee_records WHERE owner_id=? AND verified=1 AND created_at>=? AND created_at<?",
-                (owner, from_ts, to_ts),
-            ).fetchone()[0]
+            inflow = exact_int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(amount_paise),0) FROM payment_records WHERE owner_id=? AND status='settled' AND verified=1 AND updated_at>=? AND updated_at<?",
+                    (owner, from_ts, to_ts),
+                ).fetchone()[0]
+            )
+            outflow_exp = exact_int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(amount_paise),0) FROM expense_records WHERE owner_id=? AND verified=1 AND incurred_at>=? AND incurred_at<?",
+                    (owner, from_ts, to_ts),
+                ).fetchone()[0]
+            )
+            outflow_ref = exact_int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(amount_paise),0) FROM refund_records WHERE owner_id=? AND verified=1 AND created_at>=? AND created_at<?",
+                    (owner, from_ts, to_ts),
+                ).fetchone()[0]
+            )
+            outflow_fee = exact_int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(amount_paise),0) FROM fee_records WHERE owner_id=? AND verified=1 AND created_at>=? AND created_at<?",
+                    (owner, from_ts, to_ts),
+                ).fetchone()[0]
+            )
             has_v33 = _schema_version(conn) >= 33
             if has_v33:
-                outflow_cb = conn.execute(
-                    "SELECT COALESCE(SUM(amount_paise + fee_paise),0) "
-                    "FROM chargeback_records WHERE owner_id=? AND status='lost' AND verified=1 AND updated_at>=? AND updated_at<?",
-                    (owner, from_ts, to_ts),
-                ).fetchone()[0]
-                fx_net = conn.execute(
-                    "SELECT COALESCE(SUM(fx_diff_paise),0) "
-                    "FROM fx_differences WHERE owner_id=? AND verified=1 AND created_at>=? AND created_at<?",
-                    (owner, from_ts, to_ts),
-                ).fetchone()[0]
+                outflow_cb = exact_int(
+                    conn.execute(
+                        "SELECT COALESCE(SUM(amount_paise + fee_paise),0) "
+                        "FROM chargeback_records WHERE owner_id=? AND status='lost' AND verified=1 AND updated_at>=? AND updated_at<?",
+                        (owner, from_ts, to_ts),
+                    ).fetchone()[0]
+                )
+                fx_net = exact_int(
+                    conn.execute(
+                        "SELECT COALESCE(SUM(fx_diff_paise),0) "
+                        "FROM fx_differences WHERE owner_id=? AND verified=1 AND created_at>=? AND created_at<?",
+                        (owner, from_ts, to_ts),
+                    ).fetchone()[0]
+                )
             else:
                 outflow_cb = 0
                 fx_net = 0
             outflow = outflow_exp + outflow_ref + outflow_fee + outflow_cb
             net = inflow - outflow + fx_net
             # Also include invoice amounts for context but not counted as cash until settled
-            invoiced = conn.execute(
-                "SELECT COALESCE(SUM(amount_paise),0) FROM invoices WHERE owner_id=? AND created_at>=? AND created_at<?",
-                (owner, from_ts, to_ts),
-            ).fetchone()[0]
+            invoiced = exact_int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(amount_paise),0) FROM invoices WHERE owner_id=? AND created_at>=? AND created_at<?",
+                    (owner, from_ts, to_ts),
+                ).fetchone()[0]
+            )
             return {
                 "from_ts": from_ts,
                 "to_ts": to_ts,
