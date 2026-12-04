@@ -22,6 +22,7 @@ from .auth import AccessDenied, AuthError, AuthService
 from .auth_storage import AuthStorage, StorageError
 from .config import ConfigurationError, load_settings
 from .dashboard_metrics import DashboardMetrics
+from .json_utils import safe_json_dumps
 from .state_storage import StateStorage, StateStorageError
 from .workspace_api import WorkspaceAPI
 from .ai_api import AIWorkspaceAPI
@@ -35,7 +36,7 @@ DASHBOARD_ROOT = Path(__file__).resolve().parent.parent / "dashboard"
 
 
 def _json_bytes(value: dict) -> bytes:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return safe_json_dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 def _safe_equal(left: str, right: str) -> bool:
@@ -113,9 +114,35 @@ class EarnOSHandler(BaseHTTPRequestHandler):
         return hostname.lower() in {"127.0.0.1", "localhost", "::1"}
 
     def _origin_is_same(self) -> bool:
-        origin = self.headers.get("Origin", "")
-        host = self.headers.get("Host", "")
-        return _safe_equal(origin, "http://" + host)
+        origin = self.headers.get("Origin", "").strip()
+        host = self.headers.get("Host", "").strip()
+        if not origin or not host:
+            return False
+        o = urlsplit(origin)
+        if o.scheme.lower() != "http" or o.path not in {"", "/"} or o.query or o.fragment or o.username or o.password:
+            return False
+        try:
+            o_port = o.port
+        except ValueError:
+            return False
+        o_host = (o.hostname or "").lower()
+        if not o_host:
+            return False
+        o_norm = f"[{o_host}]" if ":" in o_host else o_host
+        if o_port is not None and o_port != 80:
+            o_norm = f"{o_norm}:{o_port}"
+        h = urlsplit("http://" + host)
+        try:
+            h_port = h.port
+        except ValueError:
+            return False
+        h_host = (h.hostname or "").lower()
+        if not h_host:
+            return False
+        h_norm = f"[{h_host}]" if ":" in h_host else h_host
+        if h_port is not None and h_port != 80:
+            h_norm = f"{h_norm}:{h_port}"
+        return _safe_equal(o_norm, h_norm)
 
     def _csrf_ok(self) -> bool:
         cookie = _cookie_value(self.headers.get("Cookie", ""), CSRF_COOKIE)

@@ -4,8 +4,9 @@ This service deliberately reports assertions, drafts and payment observations
 separately. No local record in the current schema is evidence of received money.
 It is an internal application service, not an HTTP or public API.
 """
-from typing import Any, cast
+from typing import Any
 from .financial_math import net_cash_paise
+from .json_utils import exact_int
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage
 from .auth import AuthService
@@ -18,9 +19,11 @@ except Exception:
 
 def _count(conn, table, owner):
     # Table names are fixed constants at call sites, never user input.
-    return conn.execute(
-        f"SELECT COUNT(*) FROM {table} WHERE owner_id=?", (owner,)
-    ).fetchone()[0]
+    return exact_int(
+        conn.execute(
+            f"SELECT COUNT(*) FROM {table} WHERE owner_id=?", (owner,)
+        ).fetchone()[0]
+    )
 
 
 def _amount_summary(conn, table, owner, amount_column, *, status_column=None):
@@ -30,14 +33,14 @@ def _amount_summary(conn, table, owner, amount_column, *, status_column=None):
             f"SELECT COUNT(*), COALESCE(SUM({amount_column}), 0) FROM {table} WHERE owner_id=?",
             (owner,),
         ).fetchone()
-        return {"count": row[0], "amount_paise": row[1]}
+        return {"count": exact_int(row[0]), "amount_paise": exact_int(row[1])}
     rows = conn.execute(
         f"SELECT {status_column}, COUNT(*), COALESCE(SUM({amount_column}), 0) "
         f"FROM {table} WHERE owner_id=? GROUP BY {status_column}",
         (owner,),
     ).fetchall()
     return {
-        row[0]: {"count": row[1], "amount_paise": row[2]}
+        row[0]: {"count": exact_int(row[1]), "amount_paise": exact_int(row[2])}
         for row in rows
     }
 
@@ -257,7 +260,7 @@ class DashboardMetrics:
                     "SELECT status, COUNT(*), COALESCE(SUM(amount_paise),0) FROM invoices WHERE owner_id=? GROUP BY status",
                     (owner,),
                 ).fetchall()
-                inv_statuses = {row[0]: {"count": row[1], "amount_paise": row[2]} for row in inv_rows}
+                inv_statuses = {row[0]: {"count": exact_int(row[1]), "amount_paise": exact_int(row[2])} for row in inv_rows}
                 result["invoices"] = {
                     "count": sum(item["count"] for item in inv_statuses.values()),
                     "amount_paise": sum(item["amount_paise"] for item in inv_statuses.values()),
@@ -270,10 +273,10 @@ class DashboardMetrics:
                 def _c(table, status_col=None, value=None, amount_col="amount_paise"):
                     if status_col is None:
                         r = conn.execute(f"SELECT COUNT(*), COALESCE(SUM({amount_col}),0) FROM {table} WHERE owner_id=?", (owner,)).fetchone()
-                        return {"count": r[0], "amount_paise": r[1]}
+                        return {"count": exact_int(r[0]), "amount_paise": exact_int(r[1])}
                     # Use amount_col = amount_paise or proposed_amount_paise etc.
                     r = conn.execute(f"SELECT COUNT(*), COALESCE(SUM({amount_col}),0) FROM {table} WHERE owner_id=? AND {status_col}=?", (owner, value)).fetchone()
-                    return {"count": r[0], "amount_paise": r[1]}
+                    return {"count": exact_int(r[0]), "amount_paise": exact_int(r[1])}
                 proposed = conn.execute("SELECT COUNT(*), COALESCE(SUM(proposed_amount_paise),0) FROM order_drafts WHERE owner_id=? AND status='draft'", (owner,)).fetchone()
                 quoted = _c("financial_assertions", "stage", "quote_asserted")
                 contracted = _c("financial_assertions", "stage", "contract_asserted")
@@ -284,15 +287,15 @@ class DashboardMetrics:
                 settled = {"count": 0, "amount_paise": 0}
                 if version >= 14:
                     r = conn.execute("SELECT COUNT(*), COALESCE(SUM(amount_paise),0) FROM sandbox_payments WHERE owner_id=? AND stage='sandbox_settled'", (owner,)).fetchone()
-                    settled = {"count": r[0], "amount_paise": r[1]}
+                    settled = {"count": exact_int(r[0]), "amount_paise": exact_int(r[1])}
                 ledger_rows2 = conn.execute("SELECT kind, COALESCE(SUM(amount_paise),0), COUNT(*) FROM ledger_entries WHERE owner_id=? GROUP BY kind", (owner,)).fetchall()
                 ledger_map2 = {k: {"amount_paise": 0, "count": 0} for k in ("income","expense","refund","fee")}
                 for kind, amt, cnt in ledger_rows2:
-                    ledger_map2[kind] = {"amount_paise": amt, "count": cnt}
+                    ledger_map2[kind] = {"amount_paise": exact_int(amt), "count": exact_int(cnt)}
                 refunds = ledger_map2["refund"]
                 expenses = ledger_map2["expense"]
                 fees = ledger_map2["fee"]
-                ledger_net = conn.execute("SELECT COALESCE(SUM(CASE WHEN kind='income' THEN amount_paise WHEN kind IN ('expense','refund','fee') THEN -amount_paise ELSE 0 END),0) FROM ledger_entries WHERE owner_id=?", (owner,)).fetchone()[0]
+                ledger_net = exact_int(conn.execute("SELECT COALESCE(SUM(CASE WHEN kind='income' THEN amount_paise WHEN kind IN ('expense','refund','fee') THEN -amount_paise ELSE 0 END),0) FROM ledger_entries WHERE owner_id=?", (owner,)).fetchone()[0])
                 net_realized = net_cash_paise(
                     income_paise=settled["amount_paise"],
                     refunds_paise=refunds["amount_paise"],
@@ -309,23 +312,23 @@ class DashboardMetrics:
                 net_realized_verified = {"amount_paise": 0, "verification": "verified", "currency": "INR"}
                 if version >= 28:
                     row = conn.execute("SELECT COUNT(*), COALESCE(SUM(amount_paise),0) FROM payment_records WHERE owner_id=? AND status='initiated' AND verified=1", (owner,)).fetchone()
-                    payment_initiated_verified = {"count": row[0], "amount_paise": row[1], "verification": "verified", "currency": "INR"}
+                    payment_initiated_verified = {"count": exact_int(row[0]), "amount_paise": exact_int(row[1]), "verification": "verified", "currency": "INR"}
                     row = conn.execute("SELECT COUNT(*), COALESCE(SUM(amount_paise),0) FROM payment_records WHERE owner_id=? AND status='received' AND verified=1", (owner,)).fetchone()
-                    payment_received_verified_v28 = {"count": row[0], "amount_paise": row[1], "verification": "verified", "currency": "INR"}
+                    payment_received_verified_v28 = {"count": exact_int(row[0]), "amount_paise": exact_int(row[1]), "verification": "verified", "currency": "INR"}
                     row = conn.execute("SELECT COUNT(*), COALESCE(SUM(amount_paise),0) FROM payment_records WHERE owner_id=? AND status='settled' AND verified=1", (owner,)).fetchone()
-                    payment_settled_verified = {"count": row[0], "amount_paise": row[1], "verification": "verified", "currency": "INR"}
+                    payment_settled_verified = {"count": exact_int(row[0]), "amount_paise": exact_int(row[1]), "verification": "verified", "currency": "INR"}
                     row = conn.execute("SELECT COUNT(*), COALESCE(SUM(amount_paise),0) FROM refund_records WHERE owner_id=? AND verified=1", (owner,)).fetchone()
-                    refunds_verified = {"count": row[0], "amount_paise": row[1], "verification": "verified", "currency": "INR"}
+                    refunds_verified = {"count": exact_int(row[0]), "amount_paise": exact_int(row[1]), "verification": "verified", "currency": "INR"}
                     row = conn.execute("SELECT COUNT(*), COALESCE(SUM(amount_paise),0) FROM expense_records WHERE owner_id=? AND verified=1", (owner,)).fetchone()
-                    expenses_verified = {"count": row[0], "amount_paise": row[1], "verification": "verified", "currency": "INR"}
+                    expenses_verified = {"count": exact_int(row[0]), "amount_paise": exact_int(row[1]), "verification": "verified", "currency": "INR"}
                     row = conn.execute("SELECT COUNT(*), COALESCE(SUM(amount_paise),0) FROM fee_records WHERE owner_id=? AND verified=1", (owner,)).fetchone()
-                    fees_verified = {"count": row[0], "amount_paise": row[1], "verification": "verified", "currency": "INR"}
+                    fees_verified = {"count": exact_int(row[0]), "amount_paise": exact_int(row[1]), "verification": "verified", "currency": "INR"}
                     net_realized_verified = {
                         "amount_paise": net_cash_paise(
-                            income_paise=cast(int, payment_settled_verified["amount_paise"]),
-                            refunds_paise=cast(int, refunds_verified["amount_paise"]),
-                            fees_paise=cast(int, fees_verified["amount_paise"]),
-                            expenses_paise=cast(int, expenses_verified["amount_paise"]),
+                            income_paise=exact_int(payment_settled_verified["amount_paise"]),
+                            refunds_paise=exact_int(refunds_verified["amount_paise"]),
+                            fees_paise=exact_int(fees_verified["amount_paise"]),
+                            expenses_paise=exact_int(expenses_verified["amount_paise"]),
                         ),
                         "verification": "verified",
                         "currency": "INR",
@@ -334,12 +337,12 @@ class DashboardMetrics:
                 # payment_received_verified legacy: if v28, show verified else not_implemented
                 _prv = payment_received_verified_v28 if version >= 28 else {"count": 0, "amount_paise": 0, "verification": "not_implemented"}
                 result["ledger_11"] = {
-                    "proposed": {"count": proposed[0], "amount_paise": proposed[1], "verification": "unverified"},
+                    "proposed": {"count": exact_int(proposed[0]), "amount_paise": exact_int(proposed[1]), "verification": "unverified"},
                     "quoted": {**quoted, "verification": "unverified"},
                     "contracted": {**contracted, "verification": "unverified"},
                     "invoiced_asserted": {**invoiced_asserted, "verification": "unverified"},
-                    "invoiced_drafts": {"count": inv_draft[0], "amount_paise": inv_draft[1], "verification": "unverified"},
-                    "invoices_issued": {"count": invoices_issued_row[0], "amount_paise": invoices_issued_row[1], "verification": "unverified", "note": "PDF stub"},
+                    "invoiced_drafts": {"count": exact_int(inv_draft[0]), "amount_paise": exact_int(inv_draft[1]), "verification": "unverified"},
+                    "invoices_issued": {"count": exact_int(invoices_issued_row[0]), "amount_paise": exact_int(invoices_issued_row[1]), "verification": "unverified", "note": "PDF stub"},
                     "payment_initiated": {**initiated, "verification": "unverified"},
                     "payment_received_verified": _prv,
                     "payment_settled_synthetic": {**settled, "verification": "synthetic"},
@@ -393,14 +396,16 @@ class DashboardMetrics:
                 total_cnt = 0
                 total_amt = 0
                 for prov, status, cnt, amt in prov_rows:
+                    cnt_i = exact_int(cnt)
+                    amt_i = exact_int(amt)
                     prov_statuses.setdefault(status, {"count": 0, "amount_paise": 0})
-                    prov_statuses[status]["count"] += cnt
-                    prov_statuses[status]["amount_paise"] += amt
+                    prov_statuses[status]["count"] += cnt_i
+                    prov_statuses[status]["amount_paise"] += amt_i
                     prov_providers.setdefault(prov, {"count": 0, "amount_paise": 0})
-                    prov_providers[prov]["count"] += cnt
-                    prov_providers[prov]["amount_paise"] += amt
-                    total_cnt += cnt
-                    total_amt += amt
+                    prov_providers[prov]["count"] += cnt_i
+                    prov_providers[prov]["amount_paise"] += amt_i
+                    total_cnt += cnt_i
+                    total_amt += amt_i
                 result["provider_orders"] = {
                     "count": total_cnt,
                     "amount_paise": total_amt,
@@ -461,16 +466,16 @@ class DashboardMetrics:
                     funnel_total_cust = conn.execute("SELECT COUNT(*) FROM customers WHERE owner_id=?", (owner,)).fetchone()[0] if version >=17 else 0
                     funnel_total_inv = conn.execute("SELECT COUNT(*) FROM invoices WHERE owner_id=?", (owner,)).fetchone()[0] if version >=20 else 0
                     # MRR total income all time (unverified)
-                    mrr_total = conn.execute("SELECT COALESCE(SUM(amount_paise),0) FROM ledger_entries WHERE owner_id=? AND kind='income'", (owner,)).fetchone()[0] if version >=18 else 0
+                    mrr_total = exact_int(conn.execute("SELECT COALESCE(SUM(amount_paise),0) FROM ledger_entries WHERE owner_id=? AND kind='income'", (owner,)).fetchone()[0]) if version >=18 else 0
                     # Monthly buckets for last display (recompute via same logic as Analytics.mrr but simplified)
                     mrr_buckets: dict = {}
                     if version >=18:
                         import datetime as _dt
                         rows = conn.execute("SELECT created_at, amount_paise FROM ledger_entries WHERE owner_id=? AND kind='income' ORDER BY created_at", (owner,)).fetchall()
                         for r in rows:
-                            dt = _dt.datetime.fromtimestamp(r["created_at"], _dt.timezone.utc)
+                            dt = _dt.datetime.fromtimestamp(exact_int(r["created_at"]), _dt.timezone.utc)
                             key = f"{dt.year:04d}-{dt.month:02d}"
-                            mrr_buckets[key] = mrr_buckets.get(key, 0) + r["amount_paise"]
+                            mrr_buckets[key] = mrr_buckets.get(key, 0) + exact_int(r["amount_paise"])
                     result["analytics"] = {
                         "funnel": {"opportunities": funnel_total_opp, "customers": funnel_total_cust, "invoices": funnel_total_inv},
                         "mrr": {"total_paise": mrr_total, "monthly_buckets": mrr_buckets, "months_with_income": len(mrr_buckets), "verification": "unverified", "note": "Monthly ledger income buckets UTC (unverified, not recurring subscription)."},

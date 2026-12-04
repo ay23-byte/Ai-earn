@@ -12,6 +12,7 @@ import sqlite3
 from typing import Any
 
 from .auth import AuthService
+from .json_utils import exact_int
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
 from .storage.backend import schema_version as _schema_version
@@ -35,18 +36,24 @@ class ReportingReconciliation:
         """Return per-source verified totals and any exact discrepancies."""
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
             _version(conn)
-            settled_verified = conn.execute(
-                "SELECT COALESCE(SUM(amount_paise),0) FROM payment_records WHERE owner_id=? AND status='settled' AND verified=1",
-                (owner,),
-            ).fetchone()[0]
-            ledger_income = conn.execute(
-                "SELECT COALESCE(SUM(amount_paise),0) FROM ledger_entries WHERE owner_id=? AND kind='income'",
-                (owner,),
-            ).fetchone()[0]
-            ledger_expense = conn.execute(
-                "SELECT COALESCE(SUM(amount_paise),0) FROM ledger_entries WHERE owner_id=? AND kind='expense'",
-                (owner,),
-            ).fetchone()[0]
+            settled_verified = exact_int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(amount_paise),0) FROM payment_records WHERE owner_id=? AND status='settled' AND verified=1",
+                    (owner,),
+                ).fetchone()[0]
+            )
+            ledger_income = exact_int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(amount_paise),0) FROM ledger_entries WHERE owner_id=? AND kind='income'",
+                    (owner,),
+                ).fetchone()[0]
+            )
+            ledger_expense = exact_int(
+                conn.execute(
+                    "SELECT COALESCE(SUM(amount_paise),0) FROM ledger_entries WHERE owner_id=? AND kind='expense'",
+                    (owner,),
+                ).fetchone()[0]
+            )
             discrepancies = []
             if settled_verified != ledger_income:
                 discrepancies.append(

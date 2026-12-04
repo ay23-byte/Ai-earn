@@ -55,16 +55,36 @@ def _normalize_host(raw: str) -> str:
     return value
 
 
-def _normalize_origin(raw: str, *, require_https: bool) -> str:
+def _canonical_origin(raw: str) -> str | None:
     value = raw.strip()
     if not value or value == "*" or any(c in value for c in "\r\n "):
-        raise CloudSecurityError("Wildcard or malformed origin is not allowed in AI_EARN_ALLOWED_ORIGINS.")
+        return None
     parts = urlsplit(value)
-    if parts.scheme not in {"http", "https"} or not parts.netloc or parts.path not in {"", "/"} or parts.query or parts.fragment:
+    scheme = parts.scheme.lower()
+    if scheme not in {"http", "https"} or not parts.netloc or parts.path not in {"", "/"} or parts.query or parts.fragment:
+        return None
+    if parts.username is not None or parts.password is not None:
+        return None
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    hostname = (parts.hostname or "").lower()
+    if not hostname:
+        return None
+    host_fmt = f"[{hostname}]" if ":" in hostname else hostname
+    if port is None or (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        return f"{scheme}://{host_fmt}"
+    return f"{scheme}://{host_fmt}:{port}"
+
+
+def _normalize_origin(raw: str, *, require_https: bool) -> str:
+    canonical = _canonical_origin(raw)
+    if canonical is None:
         raise CloudSecurityError("Origin must be a bare scheme://host[:port] URL.")
-    if require_https and parts.scheme != "https":
+    if require_https and not canonical.startswith("https://"):
         raise CloudSecurityError("Production AI_EARN_ALLOWED_ORIGINS entries must use https://.")
-    return f"{parts.scheme.lower()}://{parts.netloc.lower()}"
+    return canonical
 
 
 @dataclass(frozen=True)
@@ -96,9 +116,10 @@ class CloudSecurityConfig:
         return hostname in self.allowed_hosts
 
     def origin_allowed(self, origin_header: str) -> bool:
-        if not origin_header or any(c in origin_header for c in "\r\n "):
+        canonical = _canonical_origin(origin_header)
+        if canonical is None:
             return False
-        return origin_header.strip().lower() in self.allowed_origins
+        return canonical in self.allowed_origins
 
     def csrf_valid(self, cookie_value: str, header_value: str) -> bool:
         return safe_equal(cookie_value, header_value)
@@ -133,6 +154,10 @@ def load_cloud_security_config(environ: Mapping[str, str]) -> CloudSecurityConfi
                 "http://127.0.0.1",
                 "http://localhost",
                 "http://testserver",
+                "http://127.0.0.1:8000",
+                "http://localhost:8000",
+                "https://127.0.0.1:8000",
+                "https://localhost:8000",
             }
         )
 

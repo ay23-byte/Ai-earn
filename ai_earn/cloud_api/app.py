@@ -22,6 +22,7 @@ from ..agent.agent_hub import (
 from ..ai_api import AIWorkspaceAPI
 from ..auth import AccessDenied, AuthError, RateLimitError
 from ..dashboard_metrics import DashboardMetrics
+from ..json_utils import to_json_safe
 from ..observability import ObservabilityCollector
 from ..pilot_telemetry import collect_pilot_telemetry
 from ..storage.artifact_store import ArtifactStore
@@ -170,12 +171,15 @@ def create_cloud_app(
             resp.headers[header] = value
         return resp
 
-    def _error(status: int, code: str, message: str) -> Any:
-        resp = JSONResponse(
-            status_code=status,
-            content={"ok": False, "data": None, "error": {"code": code, "message": message}},
-        )
+    def _json_response(status: int, content: Any) -> Any:
+        resp = JSONResponse(status_code=status, content=to_json_safe(content))
         return _apply_security_headers(resp)
+
+    def _error(status: int, code: str, message: str) -> Any:
+        return _json_response(
+            status,
+            {"ok": False, "data": None, "error": {"code": code, "message": message}},
+        )
 
     def _rate_limited_error(retry_after: int = 60) -> Any:
         resp = _error(429, "rate_limited", "Too many attempts. Try again later.")
@@ -202,8 +206,7 @@ def create_cloud_app(
     app.add_exception_handler(Exception, _unhandled_exception_handler)
 
     def _ok(data: Any, *, status: int = 200) -> Any:
-        resp = JSONResponse(status_code=status, content={"ok": True, "data": data, "error": None})
-        return _apply_security_headers(resp)
+        return _json_response(status, {"ok": True, "data": data, "error": None})
 
     def _set_session_cookie(resp: Any, token: str) -> None:
         resp.set_cookie(
@@ -247,21 +250,42 @@ def create_cloud_app(
         return host_ip or "unknown"
 
     def _check_api_guards(request: Any, *, mutating: bool) -> Any:
+        route = sanitize_route_label(str(getattr(getattr(request, "url", None), "path", "/")))
         host = str(request.headers.get("host", ""))
         if not sec.host_allowed(host):
+            obs._log().warning(
+                "auth_failure",
+                message="Request rejected by Host allowlist",
+                fields={"route": route, "reason": "host_rejected"},
+            )
             return _error(403, "host_rejected", "Host is not in allowlist.")
         if trust_proxy_tls:
             fwd_proto = str(request.headers.get("x-forwarded-proto", "")).strip().lower()
             scheme = str(getattr(request.url, "scheme", "")).strip().lower()
             if fwd_proto != "https" and scheme != "https":
+                obs._log().warning(
+                    "auth_failure",
+                    message="Request rejected due to missing HTTPS transport",
+                    fields={"route": route, "reason": "tls_required"},
+                )
                 return _error(403, "tls_required", "HTTPS transport is required.")
         if mutating:
             origin = str(request.headers.get("origin", ""))
             if not sec.origin_allowed(origin):
+                obs._log().warning(
+                    "auth_failure",
+                    message="Mutating request rejected by Origin allowlist",
+                    fields={"route": route, "reason": "origin_rejected", "origin_present": bool(origin)},
+                )
                 return _error(403, "origin_rejected", "Cross-origin requests are not allowed.")
             csrf_cookie = str(request.cookies.get(CSRF_COOKIE, "") or "")
             csrf_header = str(request.headers.get("x-csrf-token", "") or "")
             if not sec.csrf_valid(csrf_cookie, csrf_header):
+                obs._log().warning(
+                    "auth_failure",
+                    message="Mutating request rejected by CSRF validation",
+                    fields={"route": route, "reason": "csrf_rejected"},
+                )
                 return _error(403, "csrf_rejected", "Refresh the page and try again.")
         return None
 
@@ -455,6 +479,9 @@ def create_cloud_app(
         token = _session_token(request)
         try:
             auth_service.profile(token)
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in to continue.")
+        try:
             data = metrics.get(token)
             return _ok(
                 {
@@ -466,7 +493,15 @@ def create_cloud_app(
             )
         except (AccessDenied, AuthError):
             return _error(401, "authentication_required", "Sign in to continue.")
-        except Exception:
+        except Exception as exc:
+            obs._log().error(
+                "internal_error",
+                message="Dashboard metrics retrieval failed",
+                fields={
+                    "route": "/api/v1/dashboard/metrics",
+                    "error_type": type(exc).__name__,
+                },
+            )
             return _error(503, "metrics_unavailable", "Dashboard metrics are temporarily unavailable.")
 
     def _count_registered_accounts() -> int:
@@ -758,8 +793,7 @@ def create_cloud_app(
             query=request.url.query,
             operation_key=request.headers.get("idempotency-key"),
         )
-        resp = JSONResponse(status_code=status, content=result)
-        return _apply_security_headers(resp)
+        return _json_response(status, result)
 
     async def workspace_factory_download(job_id: str, request: FastAPIRequest) -> Any:
         guard = _check_api_guards(request, mutating=False)
@@ -772,8 +806,7 @@ def create_cloud_app(
             return _error(401, "authentication_required", "Sign in to continue.")
         if request.query_params.get("presign") == "1":
             status, body = workspace_api.factory_package_download_url(token, job_id)
-            resp = JSONResponse(status_code=status, content=body)
-            return _apply_security_headers(resp)
+            return _json_response(status, body)
         status, zip_or_err, filename = workspace_api.factory_package_zip(token, job_id)
         if status == 200 and isinstance(zip_or_err, bytes):
             resp = Response(
@@ -783,8 +816,7 @@ def create_cloud_app(
                 headers={"Content-Disposition": f'attachment; filename="{filename}"'},
             )
             return _apply_security_headers(resp)
-        resp = JSONResponse(status_code=status, content=zip_or_err)
-        return _apply_security_headers(resp)
+        return _json_response(status, zip_or_err)
 
     async def workspace_invoice_pdf(invoice_id: str, request: FastAPIRequest) -> Any:
         guard = _check_api_guards(request, mutating=False)
@@ -804,8 +836,7 @@ def create_cloud_app(
                 headers={"Content-Disposition": f'attachment; filename="{filename}"'},
             )
             return _apply_security_headers(resp)
-        resp = JSONResponse(status_code=status, content=payload_or_err)
-        return _apply_security_headers(resp)
+        return _json_response(status, payload_or_err)
 
     async def workspace_customers_csv(request: FastAPIRequest) -> Any:
         guard = _check_api_guards(request, mutating=False)
@@ -825,8 +856,7 @@ def create_cloud_app(
                 headers={"Content-Disposition": 'attachment; filename="customers.csv"'},
             )
             return _apply_security_headers(resp)
-        resp = JSONResponse(status_code=status, content=csv_or_err)
-        return _apply_security_headers(resp)
+        return _json_response(status, csv_or_err)
 
     async def workspace_analytics_csv(request: FastAPIRequest) -> Any:
         guard = _check_api_guards(request, mutating=False)
@@ -851,8 +881,7 @@ def create_cloud_app(
                 headers={"Content-Disposition": 'attachment; filename="analytics-report.csv"'},
             )
             return _apply_security_headers(resp)
-        resp = JSONResponse(status_code=status, content=csv_or_err)
-        return _apply_security_headers(resp)
+        return _json_response(status, csv_or_err)
 
     async def workspace_dispatch(subpath: str, request: FastAPIRequest) -> Any:
         mutating = request.method in {"POST", "PATCH"}
@@ -883,8 +912,7 @@ def create_cloud_app(
             query=request.url.query,
             operation_key=request.headers.get("idempotency-key"),
         )
-        resp = JSONResponse(status_code=status, content=result)
-        return _apply_security_headers(resp)
+        return _json_response(status, result)
 
     def _agents_enabled_guard() -> Any:
         if not sec.local_agents_enabled:

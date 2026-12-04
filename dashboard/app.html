@@ -14,12 +14,12 @@
 <header class="top" role="banner">
   <div class="brand" aria-label="Earn OS brand">
     <div class="mark" aria-hidden="true">◆</div>
-    <div><b>EARN OS</b><small>LOCAL BUSINESS WORKSPACE</small></div>
+    <div><b>EARN OS</b><small>PRIVATE BUSINESS WORKSPACE</small></div>
   </div>
   <div class="title-block">
-    <div class="eyebrow">LOOPBACK WORKSPACE</div>
+    <div class="eyebrow">EARN OS WORKSPACE</div>
     <h1>Earn OS — Business operating system</h1>
-    <div class="muted">Pipeline, clients, delivery and finances · Private local SQLite storage</div>
+    <div class="muted">Pipeline, clients, delivery and finances · Owner-isolated private storage</div>
   </div>
   <div class="header-actions">
     <span id="signedInAs" class="muted" aria-live="polite"></span>
@@ -40,15 +40,17 @@
 
 <section id="registerPanel" class="auth-drawer" aria-labelledby="h-register" hidden>
   <div class="panel-head">
-    <h2 id="h-register">Create a local Earn OS account</h2>
+    <h2 id="h-register">Create an Earn OS account</h2>
     <button class="button ghost" id="closeRegisterBtn" type="button">Close</button>
   </div>
-  <p class="muted space-bottom-sm">Accounts live strictly in your local SQLite database. Choose a username (3–32 lowercase letters/numbers/._-) and password (12+ characters).</p>
+  <p class="muted space-bottom-sm">Accounts are strictly owner-isolated in your workspace database. Choose a username (3–32 lowercase letters/numbers/._-) and password (12+ characters).</p>
+  <p id="pilotPolicyNotice" class="muted space-bottom-sm" hidden></p>
   <form id="registerForm" class="live-form-grid">
     <label class="live-field">Username<input id="regUsername" name="username" maxlength="32" required placeholder="e.g. alex_studio"></label>
     <label class="live-field">Display name (optional)<input id="regDisplayName" name="display_name" maxlength="60" placeholder="e.g. Alex Studio"></label>
     <label class="live-field">Password (12+ characters)<input id="regPassword" name="password" type="password" minlength="12" required autocomplete="new-password"></label>
-    <div class="form-actions"><button class="button primary" type="submit">Create account &amp; sign in</button><span id="registerMessage" class="muted" role="status"></span></div>
+    <label class="live-field" id="regInviteWrap" hidden>Pilot invite code<input id="regInviteCode" name="invite_code" maxlength="128" autocomplete="off" placeholder="Enter pilot invite code"></label>
+    <div class="form-actions"><button class="button primary" id="registerSubmitBtn" type="submit">Create account &amp; sign in</button><span id="registerMessage" class="muted" role="status"></span></div>
   </form>
 </section>
 

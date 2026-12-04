@@ -791,7 +791,7 @@ function initRevenueHandlers() {
   }
 }
 
-const apiState = { csrf: "", account: null, timer: null, live: false };
+const apiState = { csrf: "", account: null, timer: null, live: false, pilotPolicy: null };
 const liveRecordCache = Object.create(null);
 const LIVE_SELECTS = {
   customer_id: { resource:"customers", empty:"Select a customer" },
@@ -803,12 +803,45 @@ const LIVE_SELECTS = {
 };
 
 async function apiJson(path, options) {
-  const response = await fetch(path, Object.assign({ credentials:"same-origin", cache:"no-store" }, options || {}));
+  const opts = options || {};
+  let response;
+  try {
+    response = await fetch(path, Object.assign({ credentials:"same-origin", cache:"no-store" }, opts));
+  } catch (_) {
+    const netErr = new Error("Cannot reach the Earn OS backend. Check that the server is running.");
+    netErr.status = 0;
+    netErr.code = "network_error";
+    netErr.isNetworkError = true;
+    throw netErr;
+  }
   let body;
-  try { body = await response.json(); } catch (_) { throw new Error("The local backend returned an invalid response."); }
+  try {
+    body = await response.json();
+  } catch (_) {
+    const parseErr = new Error("The Earn OS backend returned an invalid response.");
+    parseErr.status = response.status;
+    parseErr.code = "invalid_json";
+    parseErr.isNetworkError = false;
+    throw parseErr;
+  }
   if (!response.ok || !body.ok) {
-    const error = new Error(body.error && body.error.message ? body.error.message : "Local backend request failed.");
+    const errCode = body && body.error && body.error.code ? String(body.error.code) : "";
+    const hasCsrfHeader = Boolean(opts.headers && (opts.headers["X-CSRF-Token"] || opts.headers["x-csrf-token"]));
+    if (response.status === 403 && errCode === "csrf_rejected" && hasCsrfHeader && !opts._csrfRetried) {
+      try {
+        const csrfResp = await fetch("/api/v1/csrf", { credentials: "same-origin", cache: "no-store" });
+        const csrfBody = await csrfResp.json();
+        if (csrfResp.ok && csrfBody && csrfBody.ok && csrfBody.data && csrfBody.data.csrf_token) {
+          apiState.csrf = csrfBody.data.csrf_token;
+          const retryHeaders = Object.assign({}, opts.headers, { "X-CSRF-Token": apiState.csrf });
+          return await apiJson(path, Object.assign({}, opts, { headers: retryHeaders, _csrfRetried: true }));
+        }
+      } catch (_) {}
+    }
+    const error = new Error(body && body.error && body.error.message ? body.error.message : "Backend request failed.");
     error.status = response.status;
+    error.code = errCode;
+    error.isNetworkError = false;
     throw error;
   }
   return body.data;
@@ -1883,6 +1916,8 @@ function initPlatformEnhancements() {
         };
         const dn = $("regDisplayName") ? $("regDisplayName").value.trim() : "";
         if (dn) body.display_name = dn;
+        const inv = $("regInviteCode") ? $("regInviteCode").value.trim() : "";
+        if (inv) body.invite_code = inv;
         const data = await apiJson("/api/v1/auth/register", {
           method: "POST",
           headers: { "Content-Type": "application/json", "X-CSRF-Token": apiState.csrf },
@@ -1986,6 +2021,51 @@ function initPlatformEnhancements() {
   });
 }
 
+async function applyPilotPolicy() {
+  let policy = null;
+  try {
+    policy = await apiJson("/api/v1/pilot/policy");
+  } catch (_) {
+    policy = null;
+  }
+  apiState.pilotPolicy = policy;
+  const inviteWrap = $("regInviteWrap");
+  const inviteInput = $("regInviteCode");
+  const notice = $("pilotPolicyNotice");
+  const submitBtn = $("registerSubmitBtn");
+  const showRegBtn = $("showRegisterBtn");
+  if (!policy) {
+    if (inviteWrap) inviteWrap.hidden = true;
+    if (inviteInput) inviteInput.required = false;
+    if (notice) notice.hidden = true;
+    if (submitBtn) submitBtn.disabled = false;
+    return;
+  }
+  if (inviteWrap && inviteInput) {
+    const req = !!policy.invite_required;
+    inviteWrap.hidden = !req;
+    inviteInput.required = req;
+  }
+  if (policy.registration_open === false) {
+    if (notice) {
+      notice.textContent = "New registrations are currently closed for this pilot cohort.";
+      notice.hidden = false;
+    }
+    if (submitBtn) submitBtn.disabled = true;
+    if (showRegBtn && !apiState.account) showRegBtn.hidden = true;
+  } else {
+    if (submitBtn) submitBtn.disabled = false;
+    if (notice) {
+      if (policy.invite_required) {
+        notice.textContent = "Controlled pilot access: a valid pilot invite code is required to register.";
+        notice.hidden = false;
+      } else {
+        notice.hidden = true;
+      }
+    }
+  }
+}
+
 async function initLocalApi(){
   const form=$("loginForm"), logout=$("logoutButton"), user=$("signedInAs");
   // Bind the sign-in handler synchronously. Do not wait for startup CSRF/session
@@ -1994,7 +2074,7 @@ async function initLocalApi(){
     e.preventDefault();
     const username=$("loginUsername"), password=$("loginPassword"), message=$("loginMessage");
     if(message) message.textContent="";
-    if(!apiState.csrf){ try{ const c=await apiJson("/api/v1/csrf"); apiState.csrf=c.csrf_token; }catch(_){ if(message) message.textContent="Cannot reach local backend. Start Earn OS with python -m ai_earn serve."; return; } }
+    if(!apiState.csrf){ try{ const c=await apiJson("/api/v1/csrf"); apiState.csrf=c.csrf_token; }catch(_){ if(message) message.textContent="Cannot reach the Earn OS backend. Check that the server is running."; return; } }
     try{
       const data=await apiJson("/api/v1/auth/login",{method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":apiState.csrf},body:JSON.stringify({username:username.value.trim(),password:password.value})});
       apiState.account=data.account; password.value=""; form.hidden=true; if(logout) logout.hidden=false; if($("showRegisterBtn")) $("showRegisterBtn").hidden=true; if($("registerPanel")) $("registerPanel").hidden=true;
@@ -2004,6 +2084,7 @@ async function initLocalApi(){
       apiState.timer=window.setInterval(()=>{ if(document.visibilityState==="visible" && apiState.account){ refreshLiveDashboard(false); refreshAiWorkspace(false); } },30000);
     }catch(err){ if(message) message.textContent=err.message; }
   });
+  applyPilotPolicy();
   try{
     const csrf=await apiJson("/api/v1/csrf"); apiState.csrf=csrf.csrf_token;
     const me=await apiJson("/api/v1/me"); apiState.account=me.account;
@@ -2012,15 +2093,19 @@ async function initLocalApi(){
     await refreshAllSignedInData();
     apiState.timer=window.setInterval(()=>{ if(document.visibilityState==="visible" && apiState.account){ refreshLiveDashboard(false); refreshAiWorkspace(false); } },30000);
   }catch(_){
-    if(form) form.hidden=false; if(logout) logout.hidden=true; if($("showRegisterBtn")) $("showRegisterBtn").hidden=false; if(user) user.textContent="";
+    if(form) form.hidden=false; if(logout) logout.hidden=true;
+    if($("showRegisterBtn")) $("showRegisterBtn").hidden=Boolean(apiState.pilotPolicy && apiState.pilotPolicy.registration_open===false);
+    if(user) user.textContent="";
     const status=$("snapshotStatus");
-    if(status && !currentSnapshot){ status.textContent="Sign in to load live data from your local database. Offline snapshots are optional."; status.className="status"; }
+    if(status && !currentSnapshot){ status.textContent="Sign in to load live data from your workspace database. Offline snapshots are optional."; status.className="status"; }
   }
   if(logout) logout.addEventListener("click",async()=>{
     try{ await apiJson("/api/v1/auth/logout",{method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":apiState.csrf},body:"{}"}); }
-    catch(_){ showToast("Could not confirm sign out. The local session may still be active.","error"); return; }
+    catch(_){ showToast("Could not confirm sign out. The session may still be active.","error"); return; }
     apiState.account=null; apiState.live=false; if(apiState.timer) clearInterval(apiState.timer); apiState.timer=null; clearLiveResources(); clearAiWorkspace();
-    if(form) form.hidden=false; logout.hidden=true; if($("showRegisterBtn")) $("showRegisterBtn").hidden=false; if(user) user.textContent=""; renderEmpty();
+    if(form) form.hidden=false; logout.hidden=true;
+    if($("showRegisterBtn")) $("showRegisterBtn").hidden=Boolean(apiState.pilotPolicy && apiState.pilotPolicy.registration_open===false);
+    if(user) user.textContent=""; renderEmpty();
     const status=$("snapshotStatus"); if(status) status.textContent="Signed out. Sign in again to load your live workspace. Offline snapshots are optional.";
   });
   const auditBtn = $("auditRefreshBtn");
@@ -2049,14 +2134,21 @@ async function refreshLiveDashboard(showErrors) {
       if (user) user.textContent = "";
       const status = $("snapshotStatus");
       if (status) {
-        status.textContent = "Your local session expired. Sign in again to refresh live data.";
+        status.textContent = "Your session expired. Sign in again to refresh live data.";
+        status.className = "status error";
+      }
+    } else if (err.isNetworkError) {
+      if (showErrors !== false) showToast(err.message, "error");
+      const status = $("snapshotStatus");
+      if (status) {
+        status.textContent = "Live backend disconnected. Existing offline snapshot remains available.";
         status.className = "status error";
       }
     } else {
       if (showErrors !== false) showToast(err.message, "error");
       const status = $("snapshotStatus");
       if (status) {
-        status.textContent = "Live backend disconnected. Existing offline snapshot remains available.";
+        status.textContent = "Backend error loading live metrics (" + (err.status ? "HTTP " + err.status + ": " : "") + err.message + ").";
         status.className = "status error";
       }
     }
