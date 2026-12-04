@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import io
 import os
 from pathlib import Path
@@ -77,13 +78,22 @@ class _MutableClock:
         return self.now
 
 
+def _make_private_dir(path: Path) -> None:
+    if os.name == "nt":
+        from ai_earn.windows_security import create_private_directory
+
+        create_private_directory(path)
+    else:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(path, 0o700)
+
+
 @unittest.skipUnless(_HAS_FASTAPI, "fastapi/httpx not installed")
 class Phases5To8CloudE2EJourneysTests(unittest.TestCase):
     def test_full_business_finance_ai_worker_agent_and_isolation_journeys(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             priv = Path(tmp) / "private"
-            priv.mkdir(mode=0o700, parents=True, exist_ok=True)
-            os.chmod(priv, 0o700)
+            _make_private_dir(priv)
 
             clock = _MutableClock()
             raw_state = StateStorage(priv / "app.db", create=True, confirmed=True)
@@ -507,14 +517,13 @@ class Phase9SchemaParityAndBackupDRTests(unittest.TestCase):
             self.assertIn(f"ALTER TABLE {tbl} ENABLE ROW LEVEL SECURITY", rls_sql)
             self.assertIn(f"ALTER TABLE {tbl} FORCE ROW LEVEL SECURITY", rls_sql)
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             priv = Path(tmp) / "private"
-            priv.mkdir(mode=0o700, parents=True, exist_ok=True)
-            os.chmod(priv, 0o700)
+            _make_private_dir(priv)
             st = StateStorage(priv / "app.db", create=True, confirmed=True)
             for ver in range(2, LATEST_SCHEMA_VERSION + 1):
                 getattr(st, f"migrate_to_v{ver}")(priv / f"before-v{ver}.db", confirmed=True)
-            with sqlite3.connect(priv / "app.db") as conn:
+            with closing(sqlite3.connect(priv / "app.db")) as conn:
                 sqlite_tables = {
                     r[0]
                     for r in conn.execute(
@@ -528,16 +537,15 @@ class Phase9SchemaParityAndBackupDRTests(unittest.TestCase):
             redact_dsn("postgresql://ai_earn_app:SuperSecretPass@db.example:5432/aiearn"),
             "postgresql://db.example:5432/aiearn",
         )
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             priv = Path(tmp) / "private"
-            priv.mkdir(mode=0o700, parents=True, exist_ok=True)
-            os.chmod(priv, 0o700)
+            _make_private_dir(priv)
             st = StateStorage(priv / "app.db", create=True, confirmed=True)
             for ver in range(2, LATEST_SCHEMA_VERSION + 1):
                 getattr(st, f"migrate_to_v{ver}")(priv / f"before-v{ver}.db", confirmed=True)
 
             backup_dir = priv / "backups"
-            backup_dir.mkdir(mode=0o700, exist_ok=True)
+            _make_private_dir(backup_dir)
             res = create_backup(priv / "app.db", backup_dir / "state-backup.db", confirmed=True)
             self.assertTrue(res.verified)
             self.assertEqual(verify_backup(res.destination)["status"], "ok")

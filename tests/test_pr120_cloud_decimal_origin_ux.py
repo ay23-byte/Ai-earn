@@ -144,10 +144,19 @@ class _DecimalPostgresSimStorage:
         return getattr(self._inner, name)
 
 
+def _make_private_dir(path: Path) -> None:
+    if os.name == "nt":
+        from ai_earn.windows_security import create_private_directory
+
+        create_private_directory(path)
+    else:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(path, 0o700)
+
+
 def _setup_stores(tmp: str):
     priv = Path(tmp) / "private"
-    priv.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(priv, 0o700)
+    _make_private_dir(priv)
     storage = StateStorage(priv / "app.db", create=True, confirmed=True)
     for ver in range(2, LATEST_SCHEMA_VERSION + 1):
         getattr(storage, f"migrate_to_v{ver}")(priv / f"before-v{ver}.db", confirmed=True)
@@ -225,7 +234,7 @@ class OriginNormalizationTests(unittest.TestCase):
 
 class DecimalAnalyticsAndReconciliationTests(unittest.TestCase):
     def test_decimal_aggregates_across_finance_analytics_and_reconciliation(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             _, raw_storage, _, auth_service = _setup_stores(tmp)
             with patch("ai_earn.auth.PASSWORD_ITERATIONS", 1000):
                 auth_service.register("owner_a", "StrongPass!12345")
@@ -322,7 +331,7 @@ class CloudApiDecimalAndOriginTests(unittest.TestCase):
         return TestClient(app), storage
 
     def test_decimal_endpoints_return_200_under_simulated_postgres(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             client, _ = self._build_client(tmp)
             origin = "http://127.0.0.1:8000"
             csrf = client.get("/api/v1/csrf").json()["data"]["csrf_token"]
@@ -359,7 +368,7 @@ class CloudApiDecimalAndOriginTests(unittest.TestCase):
             self.assertIsInstance(ai_status.json()["data"]["usage"]["total_tokens"], int)
 
     def test_origin_port_normalization_and_cross_origin_rejection(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             sec = load_cloud_security_config(
                 {
                     "AI_EARN_ENV": "production",
