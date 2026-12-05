@@ -1,9 +1,9 @@
 # Current Release Checkpoint
 
-**Checkpoint date:** 2026-12-03
-**Audited code baseline:** `main` at PR #118 merge commit `f0375a1d622972d12c41a1409f83af92cccd8699` plus Phase 7 Controlled Pilot Guardrails & Product Validation Telemetry (PR #119)
+**Checkpoint date:** 2026-12-04
+**Audited code baseline:** `main` at PR #120 merge commit `082d34381aece63ca85497070c4eebfb25a37759` plus Phases A–E Commercial & Acceptance Hardening (`arena/ae75ae92-ai-earn`)
 **State schema:** v33 (`LATEST_SCHEMA_VERSION = 33`, 32 pre-migration SQLite backups `before-v2..before-v33`, 82-table SQLite/PostgreSQL parity)
-**Release candidate:** Offline local-first mode and Cloud Staging soak are technically verified; **public hosted production cutover and live-money payments remain blocked (`live_blocked: true`)** pending independent external pentest (`docs/PENTEST_HANDOFF.md`), production infrastructure provisioning, and M11 human sign-off (`docs/PRODUCTION_READINESS.md`).
+**Release candidate:** Offline local-first mode, complete Phase A HTTP/Cloud E2E suites, and Cloud Staging soak are technically verified; **public hosted production cutover and live-money payments remain blocked (`live_blocked: true`)** pending independent external pentest (`docs/PENTEST_HANDOFF.md`), production infrastructure provisioning, ASUS Windows physical walkthrough (`docs/LOCAL_OPERATOR_ACCEPTANCE_DRILL.md`), and M11 human sign-off (`docs/PRODUCTION_READINESS.md`, `docs/COMMERCIAL_READINESS_AND_SIGNOFF.md`).
 
 ---
 
@@ -38,8 +38,8 @@ Ai-earn is a local-first and optional hybrid-cloud workflow and small-business m
 | **PR #117** | Production Secrets & Alert Webhook SSRF Hardening (`validate_alert_webhook_url` SSRF + no-redirect protection, `AI_EARN_OPS_TOKEN`/`AI_EARN_ALERT_WEBHOOK_URL` production validation, Windows gate optional-FastAPI skip parity) | `e3a6f940` (merged) |
 | **PR #118** | Cloud API Rate-Limiting, Unhandled-Error Security Headers & Ops/Preflight Isolation (`SlidingWindowRateLimiter`, HTTP `429` + `Retry-After` on auth & pairing, exclusive `AI_EARN_OPS_TOKEN` enforcement, JSON `500` with `SECURITY_HEADERS`, Compose `preflight` env forwarding & graceful shutdown) | `f0375a1d` (merged) |
 | **PR #119** | Phase 7 Controlled Pilot Guardrails & Product Validation Telemetry (`PilotAccessConfig` invite-only/closed/user-cap registration enforcement, `GET /api/v1/pilot/policy`, `ai_earn/pilot_telemetry.py` RLS-safe anonymized cohort funnel, `GET /api/v1/ops/pilot`, `tools/pilot_status.py`, `docs/PHASE_7_PILOT_PLAYBOOK.md`) | `07d3260` (merged) |
-| **PR #120** | Cloud PostgreSQL `Decimal`/JSON Serialization Safety, Origin/Default-Port Normalization & Dashboard UX Hardening (`ai_earn/json_utils.py`, `exact_int` SQL aggregate coercion across finance/analytics/metrics/reconciliation/AI usage, `_json_response`/`safe_json_dumps`, `_canonical_origin` `:80`/`:443` & dev `:8000` normalization, redacted `auth_failure` logs, `dashboard/` network vs HTTP error separation, auto CSRF retry, `/api/v1/pilot/policy` + `invite_code`, extended `tools/staging_smoke.py`) | Current branch |
-| **PR #121** | Phases 5–16 End-to-End Verification, Schema Parity, Load Benchmarks, Security/Runbook Docs & Acceptance Report (`tests/test_pr121_e2e_journeys_and_schema_parity.py`, `dashboard/app.js`, `docs/BACKUP_AND_RECOVERY.md`, `docs/STATE_MIGRATIONS.md`, `docs/SECURITY_REVIEW.md`, `docs/OPERATIONAL_RUNBOOKS.md`, `docs/KNOWN_LIMITATIONS.md`, `docs/END_TO_END_ACCEPTANCE_REPORT.md`, `docs/IMPLEMENTATION_ROADMAP.md`) | Current branch |
+| **PR #120** | Cloud PostgreSQL `Decimal`/JSON Serialization Safety, Origin/Default-Port Normalization, Dashboard UX Hardening & Phases 5–16 E2E/DR/Docs Verification | `082d3438` (merged) |
+| **Phase A–E** | Complete Business Integration Suite (`tests/test_phase_a_complete_integration.py`), `requirements-cloud.txt` `opentelemetry-api==1.45.3` compatibility pin, updated Windows Gate & CI matrix, refreshed Pentest/ASUS-Windows/User guides, and `docs/COMMERCIAL_READINESS_AND_SIGNOFF.md` | Current branch |
 
 ---
 

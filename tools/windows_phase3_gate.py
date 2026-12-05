@@ -84,6 +84,9 @@ _FOCUS = (
     "tests.test_pr117_webhook_secrets_hardening",
     "tests.test_pr118_cloud_rate_limit_and_ops_hardening",
     "tests.test_pr119_phase7_pilot_guardrails",
+    "tests.test_pr120_cloud_decimal_origin_ux",
+    "tests.test_pr121_e2e_journeys_and_schema_parity",
+    "tests.test_phase_a_complete_integration",
 )
 _WINDOWS_AUTH = "tests.test_windows_auth.WindowsAuthenticationTests."
 # Explicitly POSIX-specific or optional-cloud-dependency tests; any newly skipped required test fails closed.
@@ -99,6 +102,11 @@ _ALLOWED_FOCUS_SKIPS = frozenset({
     "tests.test_pr118_cloud_rate_limit_and_ops_hardening.TestCloudRateLimitOpsAndErrorHardening.test_unhandled_route_exception_returns_json_500_with_security_headers",
     "tests.test_pr119_phase7_pilot_guardrails.TestPhase7PilotGuardrailsAndTelemetry.test_cloud_api_invite_only_and_user_cap_and_ops_pilot",
     "tests.test_pr119_phase7_pilot_guardrails.TestPhase7PilotGuardrailsAndTelemetry.test_cloud_api_closed_pilot_mode_blocks_registration",
+    "tests.test_pr120_cloud_decimal_origin_ux.CloudApiDecimalAndOriginTests.test_decimal_endpoints_return_200_under_simulated_postgres",
+    "tests.test_pr120_cloud_decimal_origin_ux.CloudApiDecimalAndOriginTests.test_origin_port_normalization_and_cross_origin_rejection",
+    "tests.test_pr120_cloud_decimal_origin_ux.CloudApiDecimalAndOriginTests.test_frontend_ux_fixes_present",
+    "tests.test_pr121_e2e_journeys_and_schema_parity.Phases5To8CloudE2EJourneysTests.test_full_business_finance_ai_worker_agent_and_isolation_journeys",
+    "tests.test_phase_a_complete_integration.CloudFastAPICompleteIntegrationTests.test_cloud_api_auth_recovery_crm_settlement_and_isolation",
 })
 
 
