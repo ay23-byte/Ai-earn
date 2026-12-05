@@ -119,8 +119,14 @@ jobs:
 
       - name: Strict Windows Phase 3 acceptance gate
         if: runner.os == 'Windows' && matrix.python-version == '3.13'
-        shell: pwsh
-        run: python -m tools.windows_phase3_gate
+        shell: bash
+        run: |
+          set -o pipefail
+          # The gate checks for a clean checkout, so log outside it until it exits.
+          status=0
+          python -u -m tools.windows_phase3_gate 2>&1 | tee "$RUNNER_TEMP/windows-phase3.log" || status=$?
+          cp "$RUNNER_TEMP/windows-phase3.log" unittest.log
+          exit "$status"
 
       - name: Upload test log on failure
         if: failure() && hashFiles('unittest.log') != ''

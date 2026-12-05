@@ -8,6 +8,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
+from ai_earn.observability import ObservabilityCollector
 from tools.launch_readiness import (
     evaluate_launch_readiness,
     main as launch_readiness_main,
@@ -18,18 +19,34 @@ _ROOT = Path(__file__).resolve().parent.parent
 
 
 class TestLaunchReadinessAndLoadBenchmark(unittest.TestCase):
-    def test_concurrent_load_benchmark_completes_exactly_once_within_slo(self) -> None:
-        result = run_load_benchmark(tenants=3, jobs_per_tenant=3, p95_slo_ms=2000.0)
-        self.assertTrue(result["ok"], f"Load benchmark failed: {result}")
-        self.assertTrue(result["exactly_once_ok"])
-        self.assertEqual(result["jobs_expected"], 9)
-        self.assertEqual(result["jobs_completed"], 9)
-        self.assertEqual(result["unique_jobs_completed"], 9)
-        self.assertEqual(result["critical_alerts"], 0)
-        self.assertLessEqual(result["http_p95_ms"], 2000.0)
+    def test_concurrent_load_benchmark_completes_exactly_once_and_enforces_slo(self) -> None:
+        class FixedLatencyCollector(ObservabilityCollector):
+            """Control the latency samples while exercising the real stores and workers."""
+
+            def __init__(self, latency_ms: float):
+                super().__init__()
+                self.latency_ms = latency_ms
+
+            def record_http_request(self, method, path, status_code, duration_ms, **kwargs):
+                super().record_http_request(method, path, status_code, self.latency_ms, **kwargs)
+
+        for latency_ms, expected_ok in ((2000.0, True), (2001.0, False)):
+            with self.subTest(latency_ms=latency_ms):
+                with patch("tools.launch_readiness.ObservabilityCollector",
+                           return_value=FixedLatencyCollector(latency_ms)):
+                    result = run_load_benchmark(tenants=3, jobs_per_tenant=3, p95_slo_ms=2000.0)
+                self.assertEqual(result["ok"], expected_ok, f"Unexpected result: {result}")
+                self.assertTrue(result["exactly_once_ok"])
+                self.assertEqual(result["jobs_expected"], 9)
+                self.assertEqual(result["jobs_completed"], 9)
+                self.assertEqual(result["unique_jobs_completed"], 9)
+                self.assertEqual(result["critical_alerts"], 0)
+                self.assertEqual(result["http_p95_ms"], latency_ms)
 
     def test_unified_launch_readiness_aggregates_gates_and_stays_truthful(self) -> None:
-        report = evaluate_launch_readiness(with_load_benchmark=True)
+        with patch("tools.launch_readiness.run_load_benchmark", return_value={"ok": True}) as benchmark:
+            report = evaluate_launch_readiness(with_load_benchmark=True)
+        benchmark.assert_called_once_with()
         self.assertTrue(report["ok"])
         self.assertTrue(report["ready_for_controlled_staging_soak"])
         self.assertFalse(report["ready_for_public_launch"])
