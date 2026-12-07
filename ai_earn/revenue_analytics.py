@@ -62,9 +62,21 @@ def _group_status(conn, table: str, owner: str, from_ts: int, to_ts: int, status
     return {r[0]: exact_int(r[1]) for r in rows}
 
 def _avg_amount(conn, table: str, owner: str, amount_col: str, from_ts: int, to_ts: int, time_col: str = "created_at") -> int:
-    q = f"SELECT COALESCE(AVG({amount_col}),0) FROM {table} WHERE owner_id=? AND {time_col} BETWEEN ? AND ?"
-    row = conn.execute(q, (owner, from_ts, to_ts)).fetchone()[0]
-    return int(row) if row is not None else 0
+    """Return the mean amount rounded half-up to the nearest whole paise.
+
+    Use the exact integer sum and count rather than SQL AVG, whose SQLite result
+    is floating-point and whose PostgreSQL result is Decimal. Integer division
+    keeps the rounding identical across both backends.
+    """
+    q = f"SELECT COALESCE(SUM({amount_col}),0), COUNT(*) FROM {table} WHERE owner_id=? AND {time_col} BETWEEN ? AND ?"
+    row = conn.execute(q, (owner, from_ts, to_ts)).fetchone()
+    total, count = exact_int(row[0]), exact_int(row[1])
+    if count == 0:
+        return 0
+    quotient, remainder = divmod(abs(total), count)
+    if remainder * 2 >= count:
+        quotient += 1
+    return -quotient if total < 0 else quotient
 
 def _monthly_buckets(conn, owner: str, table: str, amount_col: str, time_col: str, from_ts: int, to_ts: int, *, extra_where: str = "", kind_filter: str | None = None) -> Dict[str, int]:
     if kind_filter is not None:

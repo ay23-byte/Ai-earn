@@ -7,6 +7,7 @@ from decimal import Decimal
 import json
 import os
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -36,7 +37,7 @@ from ai_earn.json_utils import exact_int, safe_json_dumps, to_json_safe
 from ai_earn.local_server import EarnOSHandler
 from ai_earn.order_drafts import OrderDrafts
 from ai_earn.reporting_reconciliation import ReportingReconciliation
-from ai_earn.revenue_analytics import RevenueAnalytics
+from ai_earn.revenue_analytics import RevenueAnalytics, _avg_amount
 from ai_earn.service_workspace import Proposals
 from ai_earn.services import Services
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage
@@ -163,6 +164,33 @@ def _setup_stores(tmp: str):
     auth_storage = AuthStorage(priv / "auth.db")
     auth_service = AuthService(auth_storage)
     return priv, storage, auth_storage, auth_service
+
+
+class AverageAmountRoundingTests(unittest.TestCase):
+    def test_average_amount_rounds_to_nearest_paise_with_sqlite_and_decimal_aggregates(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        conn.execute(
+            "CREATE TABLE amounts (owner_id TEXT, amount_paise INTEGER, created_at INTEGER)"
+        )
+
+        scenarios = (
+            ((10001, 10002), 10002),
+            ((10000, 10000, 10001), 10000),
+            ((), 0),
+        )
+        for amounts, expected in scenarios:
+            with self.subTest(amounts=amounts):
+                conn.execute("DELETE FROM amounts")
+                conn.executemany(
+                    "INSERT INTO amounts VALUES ('owner', ?, 1)",
+                    ((amount,) for amount in amounts),
+                )
+                for candidate in (conn, _DecimalConnProxy(conn)):
+                    self.assertEqual(
+                        _avg_amount(candidate, "amounts", "owner", "amount_paise", 0, 2),
+                        expected,
+                    )
+        conn.close()
 
 
 class JsonUtilsTests(unittest.TestCase):
