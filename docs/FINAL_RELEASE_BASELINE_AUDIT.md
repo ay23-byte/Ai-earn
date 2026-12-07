@@ -110,4 +110,8 @@ The specifically requested documents were inspected. The main material drift is 
 
 ### Subsequent Phase 1 update — 2026-12-07
 
-The focused code review has since reproduced and locally fixed one average-project-value rounding defect; its regression test and detailed scope are recorded in [`FINAL_CODE_AUDIT.md`](FINAL_CODE_AUDIT.md). This is a follow-up to the baseline, not part of the audited `59679c7` candidate. At the time of this update, the patch is being prepared for a reviewable PR and has not yet had patch-SHA GitHub CI. No production services were contacted or changed; all external release blockers above remain.
+The focused code review has since reproduced and locally fixed one average-project-value rounding defect; its regression test and detailed scope are recorded in [`FINAL_CODE_AUDIT.md`](FINAL_CODE_AUDIT.md). This is a follow-up to the baseline, not part of the audited `59679c7` candidate. At the time of this update, the patch was being prepared for a reviewable PR and had not yet had patch-SHA GitHub CI. No production services were contacted or changed; all external release blockers above remain.
+
+### Subsequent Phase 1 follow-up — 2026-12-07
+
+Further dashboard review found a second reproducible issue in the offline CSV-download path: snapshot-controlled text could appear as an unquoted spreadsheet formula, and CSV quotes/newlines were not escaped. The browser exporter now serializes fields safely, with a Node regression test and a post-fix JSDOM probe. Both verified code fixes and evidence are summarized in [`FINAL_CODE_AUDIT.md`](FINAL_CODE_AUDIT.md); the follow-up is being added to PR #122. The audited baseline SHA and Phase 0 evidence remain unchanged. No spreadsheet execution, production change, real PostgreSQL run, or external/manual gate is claimed.
