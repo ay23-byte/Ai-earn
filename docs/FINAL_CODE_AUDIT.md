@@ -32,6 +32,9 @@ The code changes described below are isolated to the average-amount computation 
 
 ### F-01 — Fractional-paise project averages were truncated
 
+**Severity:** Low — affects a displayed aggregate metric only; persisted ledger and transaction amounts are unchanged.
+**Status:** Fixed on the candidate with regression coverage; PR #122 remains open.
+
 **Reproduction:** with valid integer-paise rows of `10001` and `10002`, SQL `AVG(amount_paise)` is `10001.5`. The old helper returned `10001` through `int(row)`. That is a downward-biased result; displayed as INR, the nearest-paisee mean is ₹100.02, not ₹100.01.
 
 **Change:** `ai_earn/revenue_analytics.py::_avg_amount` now reads `SUM(amount_paise)` and `COUNT(*)`, converts aggregate values through `exact_int`, and uses integer arithmetic to round half-up to the nearest whole paise. Empty input remains zero. This avoids a SQLite floating-point `AVG` and PostgreSQL `NUMERIC`/`Decimal` `AVG`, and preserves the integer-paise response contract. It does not alter ledger entries, stored amounts, verification, or payment state.
@@ -41,6 +44,9 @@ The code changes described below are isolated to the average-amount computation 
 **Backend limitation:** no disposable PostgreSQL DSN or local PostgreSQL server is available in this workspace. The test uses the existing Decimal-returning simulation, not a live PostgreSQL acceptance run. The PR's PostgreSQL CI job is additional remote evidence, not a substitute for the skipped local DSN tests.
 
 ### F-02 — Browser CSV export allowed formula injection and malformed rows
+
+**Severity:** Medium — user-controlled snapshot text could be interpreted as a spreadsheet formula when opened/imported; a user action is required, and formula execution was not tested in a spreadsheet application.
+**Status:** Fixed on the candidate with Node regression coverage; PR #122 remains open.
 
 **Reproduction:** the browser CSV export accepted snapshot data and built rows by concatenating fields; it replaced commas in `note` but did not quote fields or neutralize spreadsheet formulas. A runtime JSDOM probe with `total_opportunities.note = '=HYPERLINK("https://attacker.example","open")'` captured an exported note cell beginning with `=HYPERLINK(...)`. Quotes/newlines in imported snapshot values were also not escaped. No actual spreadsheet application was run, so formula execution itself is not claimed.
 

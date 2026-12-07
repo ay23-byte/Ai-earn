@@ -4,6 +4,8 @@ Ai-earn is a **local-first freelance workflow and small-business management appl
 
 It is an earning-workflow tool, not an income guarantee, autonomous client-acquisition service, hosted SaaS, or live payment gateway.
 
+> **Release status (2026-12-07):** the follow-up candidate is [PR #122](https://github.com/ay23-byte/Ai-earn/pull/122), not a production release. Windows CI/review, physical Windows/NVDA acceptance, production infrastructure and recovery evidence, independent pentest, real-user pilot, and M11 approval remain pending or blocked. Live payments remain disabled. See [`docs/CURRENT_RELEASE_CHECKPOINT.md`](docs/CURRENT_RELEASE_CHECKPOINT.md).
+
 ## Current capabilities
 
 - **Opportunities & Opportunity Intelligence:** manual and SSRF-validated public-source intake (`github_public`, `rss_feed`, `remoteok_api`), skill-fit radar ranking, prompt-injection sanitization, vetting and pursuit workflow.

@@ -1,6 +1,8 @@
 # User Guide — Ai-earn (2026-12-04, Schema v33)
 
 > **Safety Notice:** Local-first mode and controlled Cloud Staging are technically verified (`ready_for_controlled_staging_soak: true`), while **live payments remain blocked (`live_blocked: true`)** until M11 manual sign-off (`docs/PRODUCTION_READINESS.md`). Any sandbox or local invoice/payment record is **unverified** until settled and explicitly confirmed against external evidence.
+>
+> **Candidate status (2026-12-07):** this guide does not certify a release. PR #122 is still under review/CI; production infrastructure, physical Windows/NVDA acceptance, independent security testing, and real-user pilot remain pending. See `docs/CURRENT_RELEASE_CHECKPOINT.md` before any deployment.
 
 ## Quick start (POSIX)
 
@@ -51,6 +53,7 @@ When connecting to a hosted staging/pilot Cloud API (`AI_EARN_STORAGE_BACKEND=po
 - **Manage service:** `11` → ID → 1 publish / 2 archive → YES (transitions `draft→published→archived` etc, `draft→archived` allowed).
 - **Portfolio:** `12` → 1 add item (service ID + title + description) / 2 list items (service filter, pages 50). Items are demo only, linked via FK `service_id`.
 - **Dashboard:** Run `python -m ai_earn serve` (`http://127.0.0.1:8765/`) for the live authenticated SPA dashboard, or export an offline read-only snapshot via `python -m ai_earn dashboard snapshot` (`data export` 50MB redacted owner-scoped / `data delete` `DELETE <8>` two-phase) and load it in `dashboard/connected.html`. Verify backup health with `python -m ai_earn health --json --with-backups` (`32` `before-v*.sqlite3` backups expected for `v33`).
+- **Revenue CSV from the dashboard:** the current candidate quotes data fields, doubles embedded quotes, and neutralizes formula-like text from snapshots. CSV contains analytics/pipeline values, not proof of verified receipts or bank settlement. Review data before sharing; do not treat a CSV value as payment evidence.
 
 ## Troubleshooting with doctor
 

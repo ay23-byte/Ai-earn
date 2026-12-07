@@ -40,3 +40,9 @@ Ai-earn supports two strictly isolated deployment modes:
    - Or run `docker compose -f deploy/production/docker-compose.prod.yml up -d` with pinned `AI_EARN_IMAGE` digest.
 5. **Rollback:**
    - Re-run `.github/workflows/cloud_production.yml` with `action: rollback` and the prior known-good `release_sha` (see `docs/ROLLBACK.md`).
+
+---
+
+## Current environment verification — 2026-12-07
+
+On code candidate `f6c48e5703607dec1a9c5374668bb738358b1553`, `python -m tools.production_deploy_gate --check-env --json` reported `infra_provisioned=false`, `env_ready=false`, and `live_blocked=true`. `python -m ai_earn.cloud_api preflight --check-infra` failed closed because the environment is development, no PostgreSQL DSN/production role is configured, the S3 artifact backend is not configured, and infrastructure is not provisioned. Static production artifacts were present, but they do not prove a deployed service. No cloud account or production credentials were accessed. Provisioning and a real restore drill remain pending explicit owner approval and actual infrastructure.

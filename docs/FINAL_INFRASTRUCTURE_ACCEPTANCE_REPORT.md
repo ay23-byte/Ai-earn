@@ -1,0 +1,39 @@
+# Final Infrastructure Acceptance Report
+
+**Report date:** 2026-12-07 (UTC)
+**Code candidate reviewed:** `f6c48e5703607dec1a9c5374668bb738358b1553`
+**Overall status:** **BLOCKED — production infrastructure is not provisioned or verified.**
+
+## Executed, read-only checks
+
+`/tmp/aiearn-audit-venv/bin/python -m tools.production_deploy_gate --check-env --json` returned nonzero with:
+
+- `infra_provisioned=false`, `env_ready=false`, `live_blocked=true`.
+- Production artifacts/manifests present: 15 required artifacts; static manifest/workflow and secret-scan checks passed.
+- Strict runtime environment check failed because no production environment or infrastructure was configured.
+
+`/tmp/aiearn-audit-venv/bin/python -m ai_earn.cloud_api preflight --check-infra` returned nonzero with:
+
+- Environment is `development`, not `production`.
+- PostgreSQL backend/DSN and separate production role configuration are absent.
+- S3 artifact backend and provisioned infrastructure are absent.
+- TLS/host/pilot/live-payment configuration guards validated; `live_blocked=true`.
+
+These are expected fail-closed results. No cloud account was accessed, infrastructure was purchased, production credentials were supplied, or service was mutated.
+
+## Acceptance matrix
+
+| Requirement | Status |
+|---|---|
+| Managed PostgreSQL 16+, verified TLS, runtime `NOSUPERUSER`/`NOBYPASSRLS` role separate from migration role | **NOT VERIFIED — no production DSN/roles.** |
+| PITR retention >= 30 days and real full restore | **NOT VERIFIED — no managed database.** |
+| Private versioned S3-compatible storage, KMS encryption, public access blocked, TLS | **NOT VERIFIED in a real account.** Repository policy/template checks are not cloud verification. |
+| HTTPS reverse proxy, deployed health/readiness, monitoring/alerts | **NOT VERIFIED — no production endpoint.** |
+| Real worker recovery and rollback against deployed services | **NOT VERIFIED.** |
+| Production secrets injection and rotation | **NOT VERIFIED — no secrets configured or requested.** |
+
+## Available deployment material and next action
+
+Repository templates are under `deploy/production/`; the provider-neutral procedure is [`PRODUCTION_DEPLOYMENT.md`](PRODUCTION_DEPLOYMENT.md). Before provisioning, obtain explicit owner approval for provider, region, budget, retention, and access policy. Then provision a disposable/staging target first and run the commands in that guide, including `python -m ai_earn.cloud_api preflight --check-infra`, `python -m tools.production_deploy_gate --check-env --json`, the real PostgreSQL backup/restore drill, and HTTPS staging smoke.
+
+No monthly cost is quoted because no provider/region/retention plan was selected and no reliable current quote was obtained. Do not set `infra_provisioned=true` without real evidence. Live payments remain blocked.

@@ -81,3 +81,11 @@ python -m tools.phase5_release_gate --verify-ci-sha <commit_sha> --json
 | **Production hosting & secrets** | Not yet provisioned (`infra_provisioned: false`) | Provision managed PG (PITR >= 30d), KMS-encrypted private S3, TLS, and secrets injection per `docs/PRODUCTION_DEPLOYMENT.md` |
 
 This checkpoint is an evidence log, not a security certification, deployment authorization, payment authorization, or income guarantee.
+
+---
+
+## Subsequent candidate update — 2026-12-07
+
+The Phase A–E candidate baseline `59679c7226862ec38494af7b43b9bb165c1e2ac0` remains the `main` base. Follow-up PR [#122](https://github.com/ay23-byte/Ai-earn/pull/122) is open from `arena/b4db1f98-ai-earn`, currently at code candidate `f6c48e5703607dec1a9c5374668bb738358b1553`; it contains the exact average-paise rounding and dashboard CSV formula/field-escaping fixes described in [`FINAL_CODE_AUDIT.md`](FINAL_CODE_AUDIT.md). Its local full suite reported 1,253 tests with 22 environment-dependent skips; strict dependency audit reported no known vulnerabilities. On the last GitHub refresh, Ubuntu 3.11/3.13, PostgreSQL 16, Cloud API/S3/Worker, Docker audit and Compose staging smoke passed; Windows 3.11/3.13 remained pending. PR review is absent and merge state is `UNSTABLE`.
+
+Current local production gates remain intentionally fail-closed: `production_deploy_gate --check-env` reports `infra_provisioned=false`, `env_ready=false`, and `live_blocked=true`; Cloud API preflight reports development mode and no PostgreSQL DSN or production storage backends. Independent pentest, physical Windows/NVDA acceptance, production backup/restore, real-user pilot and M11 sign-off are still pending or blocked. This update does not change the historical Phase A–E evidence above and is not a release approval.

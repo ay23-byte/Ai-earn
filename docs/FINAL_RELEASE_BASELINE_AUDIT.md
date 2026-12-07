@@ -114,4 +114,8 @@ The focused code review has since reproduced and locally fixed one average-proje
 
 ### Subsequent Phase 1 follow-up — 2026-12-07
 
-Further dashboard review found a second reproducible issue in the offline CSV-download path: snapshot-controlled text could appear as an unquoted spreadsheet formula, and CSV quotes/newlines were not escaped. The browser exporter now serializes fields safely, with a Node regression test and a post-fix JSDOM probe. Both verified code fixes and evidence are summarized in [`FINAL_CODE_AUDIT.md`](FINAL_CODE_AUDIT.md); the follow-up is being added to PR #122. The audited baseline SHA and Phase 0 evidence remain unchanged. No spreadsheet execution, production change, real PostgreSQL run, or external/manual gate is claimed.
+Further dashboard review found a second reproducible issue in the offline CSV-download path: snapshot-controlled text could appear as an unquoted spreadsheet formula, and CSV quotes/newlines were not escaped. The browser exporter now serializes fields safely, with a Node regression test and a post-fix JSDOM probe. Both verified code fixes and evidence are summarized in [`FINAL_CODE_AUDIT.md`](FINAL_CODE_AUDIT.md); the follow-up is included in PR #122 at code candidate `f6c48e5703607dec1a9c5374668bb738358b1553`. The audited baseline SHA and Phase 0 evidence remain unchanged. No spreadsheet execution, production change, real PostgreSQL run, or external/manual gate is claimed.
+
+### Current PR snapshot — 2026-12-07
+
+PR #122 is open with no review decision and merge state `UNSTABLE`. Ubuntu Python 3.11/3.13, PostgreSQL 16, Cloud API/S3/Worker, Docker audit, and Compose staging smoke passed on the code candidate; Windows 3.11/3.13 checks remain pending. See [`FINAL_RELEASE_GATE_REPORT.md`](FINAL_RELEASE_GATE_REPORT.md) for the exact run URLs and boundary. The Phase 0 branch comparison is historical and must not be confused with the current unmerged follow-up branch.
