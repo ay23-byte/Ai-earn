@@ -1,27 +1,42 @@
 # Final Performance and Reliability Report
 
 **Report date:** 2026-12-07 (UTC)
-**Current PR/test candidate:** `64a97f81593a77ba8c783dca6e24f36946702c15`
+**Candidate benchmarked locally:** `13108439613c1d027fac65d9ed59c878758bab36`
 **Code-fix commit:** `f6c48e5703607dec1a9c5374668bb738358b1553`
-**Status:** **Production performance/reliability acceptance NOT VERIFIED.**
+**Status:** **Controlled local benchmark PASS; production performance/reliability acceptance NOT VERIFIED.**
 
 ## Evidence and limits
 
-A historical automated `tools.launch_readiness` run on baseline `59679c7226862ec38494af7b43b9bb165c1e2ac0` completed its deterministic benchmark with 9/9 jobs, 0 critical alerts, and HTTP p95 104.947 ms (reported as approximately 105 ms in [`FINAL_RELEASE_BASELINE_AUDIT.md`](FINAL_RELEASE_BASELINE_AUDIT.md)). The historical `tools.phase5_release_gate` reported 8 required jobs passing and 37/37 required artifacts. These were controlled automation/staging evidence, **not** a production workload test, and were not rerun as a fresh performance benchmark on current candidate `64a97f81593a77ba8c783dca6e24f36946702c15`.
+A fresh `python3 -m tools.launch_readiness --json --with-load-benchmark` run on candidate `13108439613c1d027fac65d9ed59c878758bab36` completed successfully in the Linux sandbox. The synthetic benchmark reported:
 
-All configured PR checks passed on exact candidate `64a97f81593a77ba8c783dca6e24f36946702c15`: [Python run #47853950119](https://github.com/ay23-byte/Ai-earn/actions/runs/47853950119) and [staging run #47853950157](https://github.com/ay23-byte/Ai-earn/actions/runs/47853950157) include Ubuntu and Windows CI, PostgreSQL, Cloud API/S3/Worker, Docker build/audit, and Compose staging smoke/failover. These results do not establish live service load, SLO compliance under production traffic, or availability of real monitoring/alerting.
+| Metric | Result |
+|---|---:|
+| Synthetic tenants | 3 |
+| Jobs completed / expected | 9 / 9 |
+| Unique jobs completed | 9 |
+| Exactly-once check | PASS |
+| Critical alerts | 0 |
+| Benchmark elapsed | 2,827.075 ms |
+| HTTP p50 / p95 | 13.911 ms / 63.567 ms |
+| Worker-cycle p95 | 213.754 ms |
+
+These figures are controlled local synthetic-test measurements, not production load, availability, or an SLO commitment. The test did not exercise a live cloud deployment, real monitoring/alert delivery, production network, production database/storage, or a real incident/restore.
+
+On that same candidate, `python3 -m tools.phase5_release_gate --json` passed: schema v33, 4 auth tables, 78 state tables, 76 FORCE-RLS tenant tables, and 37/37 required Phase 5 artifacts. The unified launch-readiness result reported `ready_for_controlled_staging_soak=true`, `ready_for_public_launch=false`, `infra_provisioned=false`, `live_blocked=true`, and external/human gates false. The generated release bundle verified its digest and exact SHA; it does not establish a production deployment.
+
+The preceding exact code/test candidate `64a97f81593a77ba8c783dca6e24f36946702c15` passed all configured PR CI checks, including Windows, PostgreSQL, Cloud, Docker, and staging smoke. At the time this report was refreshed, CI for documentation candidate `13108439613c1d027fac65d9ed59c878758bab36` had passed Cloud, PostgreSQL, Python 3.13 Ubuntu, Docker, and Compose smoke; Python 3.11 Ubuntu and both Windows jobs were still running. Check the PR for the latest exact-head result before relying on that snapshot.
 
 ## Launch targets and current evidence
 
 | Target / scenario | Status |
 |---|---|
-| HTTP 5xx rate <= 1% | NOT VERIFIED on a production target. |
-| HTTP p95 <= 2000 ms | Historical controlled benchmark was below target; current production-SHA load test NOT VERIFIED. |
-| Critical alerts = 0 | Historical automated run reported 0; live monitoring/alert delivery NOT VERIFIED. |
-| Expired worker leases = 0 | CI tests exercise worker behavior; production queue/lease monitoring NOT VERIFIED. |
-| Concurrent tenants, queue backlog, memory/CPU/storage growth | NOT VERIFIED under production workload. |
-| DB/object-store outage, restart, recovery and rollback | Automated test coverage exists; production service drills NOT VERIFIED. |
+| HTTP 5xx rate <= 1% | NOT VERIFIED on a production target; no production 5xx measurement. |
+| HTTP p95 <= 2000 ms | Local synthetic p95 was 63.567 ms; production-target load test and SLO compliance NOT VERIFIED. |
+| Critical alerts = 0 | Local synthetic benchmark reported 0; live monitoring and alert delivery NOT VERIFIED. |
+| Expired worker leases = 0 | Exactly-once check passed for 9 synthetic jobs; production queue/lease monitoring NOT VERIFIED. |
+| Concurrent tenants, queue backlog, memory/CPU/storage growth | 3 synthetic tenants exercised; production workload and resource growth NOT VERIFIED. |
+| DB/object-store outage, restart, recovery and rollback | CI and code tests exercise failure behavior; production service drills NOT VERIFIED. |
 
 ## Next action
 
-Once a staging environment is approved and actually provisioned, run a reproducible load and failure-injection test. Record exact SHA, workload shape, duration, sample count, p50/p95/p99, 5xx rate, resource use, alert outcomes, and recovery/rollback timings. Do not reuse historical measurements as current production evidence.
+Once a staging environment is explicitly approved and provisioned, run a reproducible load and failure-injection test there. Record exact SHA, workload shape, duration, sample count, p50/p95/p99, 5xx rate, resource use, alert outcomes, and recovery/rollback timings. Do not reuse local or historical measurements as current production evidence.
