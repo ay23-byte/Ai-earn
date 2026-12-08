@@ -1,8 +1,9 @@
 # Final Security Review
 
 **Report date:** 2026-12-07 (UTC)
-**Reviewed code candidate:** `f6c48e5703607dec1a9c5374668bb738358b1553`
-**Status:** **Automated checks passed where run; this is not an independent audit. External pentest remains NOT PERFORMED.**
+**Current PR/test candidate:** `64a97f81593a77ba8c783dca6e24f36946702c15`
+**Code-fix commit:** `f6c48e5703607dec1a9c5374668bb738358b1553`
+**Status:** **Configured automated checks passed on the candidate; this is not an independent audit. External pentest remains NOT PERFORMED.**
 
 ## Automated evidence
 
@@ -13,7 +14,7 @@
 | `python -m tools.security_verification --json` | PASS: 12/12 automated checks; no repository secret-scan offenders; RLS FORCE coverage reports 76 tenant tables and 4 auth tables; `external_pentest_completed=false`; `live_blocked=true`. |
 | `pip-audit -r requirements-cloud.txt -r requirements-postgres.txt --strict` | PASS: no known vulnerabilities found (2026-12-07 local run). |
 | Ruff / MyPy / compile | PASS: `ruff check ai_earn tests tools`; `mypy ai_earn`; compileall. The GitHub Ubuntu jobs also passed their configured strict-mypy scopes on the current PR run. |
-| Current PR security/integration jobs | Cloud API/S3/Worker and PostgreSQL 16 integration/RLS passed on [run 47835508144](https://github.com/ay23-byte/Ai-earn/actions/runs/47835508144); Windows jobs remain pending. |
+| Current PR security/integration jobs | Cloud API/S3/Worker and PostgreSQL 16 integration/RLS passed on [Python tests run #47853950119](https://github.com/ay23-byte/Ai-earn/actions/runs/47853950119); Ubuntu and Windows Python 3.11/3.13 jobs also passed. [Staging run #47853950157](https://github.com/ay23-byte/Ai-earn/actions/runs/47853950157) passed Docker build/dependency audit and Compose smoke/failover. This CI evidence is not an independent security assessment. |
 
 ## Reviewed scope and confirmed fixes
 

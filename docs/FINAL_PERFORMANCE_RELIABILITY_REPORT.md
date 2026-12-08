@@ -1,14 +1,15 @@
 # Final Performance and Reliability Report
 
 **Report date:** 2026-12-07 (UTC)
-**Current code candidate:** `f6c48e5703607dec1a9c5374668bb738358b1553`
+**Current PR/test candidate:** `64a97f81593a77ba8c783dca6e24f36946702c15`
+**Code-fix commit:** `f6c48e5703607dec1a9c5374668bb738358b1553`
 **Status:** **Production performance/reliability acceptance NOT VERIFIED.**
 
 ## Evidence and limits
 
-A historical automated `tools.launch_readiness` run on baseline `59679c7226862ec38494af7b43b9bb165c1e2ac0` completed its deterministic benchmark with 9/9 jobs, 0 critical alerts, and HTTP p95 104.947 ms (reported as approximately 105 ms in [`FINAL_RELEASE_BASELINE_AUDIT.md`](FINAL_RELEASE_BASELINE_AUDIT.md)). The historical `tools.phase5_release_gate` reported 8 required jobs passing and 37/37 required artifacts. These were controlled automation/staging evidence, **not** a production workload test, and were not rerun as a fresh performance benchmark on `f6c48e5`.
+A historical automated `tools.launch_readiness` run on baseline `59679c7226862ec38494af7b43b9bb165c1e2ac0` completed its deterministic benchmark with 9/9 jobs, 0 critical alerts, and HTTP p95 104.947 ms (reported as approximately 105 ms in [`FINAL_RELEASE_BASELINE_AUDIT.md`](FINAL_RELEASE_BASELINE_AUDIT.md)). The historical `tools.phase5_release_gate` reported 8 required jobs passing and 37/37 required artifacts. These were controlled automation/staging evidence, **not** a production workload test, and were not rerun as a fresh performance benchmark on current candidate `64a97f81593a77ba8c783dca6e24f36946702c15`.
 
-The current PR checks include successful Ubuntu, PostgreSQL, Cloud API/S3/Worker and staging smoke jobs on [Python run 47835508144](https://github.com/ay23-byte/Ai-earn/actions/runs/47835508144) and [staging run 47835508271](https://github.com/ay23-byte/Ai-earn/actions/runs/47835508271). They do not establish live service load, SLO compliance under production traffic, or availability of real monitoring/alerting.
+All configured PR checks passed on exact candidate `64a97f81593a77ba8c783dca6e24f36946702c15`: [Python run #47853950119](https://github.com/ay23-byte/Ai-earn/actions/runs/47853950119) and [staging run #47853950157](https://github.com/ay23-byte/Ai-earn/actions/runs/47853950157) include Ubuntu and Windows CI, PostgreSQL, Cloud API/S3/Worker, Docker build/audit, and Compose staging smoke/failover. These results do not establish live service load, SLO compliance under production traffic, or availability of real monitoring/alerting.
 
 ## Launch targets and current evidence
 

@@ -2,7 +2,7 @@
 
 > **Safety Notice:** Local-first mode and controlled Cloud Staging are technically verified (`ready_for_controlled_staging_soak: true`), while **live payments remain blocked (`live_blocked: true`)** until M11 manual sign-off (`docs/PRODUCTION_READINESS.md`). Any sandbox or local invoice/payment record is **unverified** until settled and explicitly confirmed against external evidence.
 >
-> **Candidate status (2026-12-07):** this guide does not certify a release. PR #122 is still under review/CI; production infrastructure, physical Windows/NVDA acceptance, independent security testing, and real-user pilot remain pending. See `docs/CURRENT_RELEASE_CHECKPOINT.md` before any deployment.
+> **Candidate status (2026-12-07):** this guide does not certify a release. All configured GitHub CI checks, including Windows 3.11/3.13, passed on tested PR #122 head `64a97f81593a77ba8c783dca6e24f36946702c15`; human review is not recorded. Production infrastructure, physical Windows/NVDA acceptance, independent security testing, and real-user pilot remain pending. See `docs/CURRENT_RELEASE_CHECKPOINT.md` before any deployment.
 
 ## Quick start (POSIX)
 

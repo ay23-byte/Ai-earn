@@ -1,14 +1,18 @@
 # Final Windows Acceptance Report
 
 **Report date:** 2026-12-07 (UTC)
-**Code candidate tested:** `f6c48e5703607dec1a9c5374668bb738358b1553`
+**Code-fix commit:** `f6c48e5703607dec1a9c5374668bb738358b1553`
+**Latest PR candidate with Windows CI evidence:** `64a97f81593a77ba8c783dca6e24f36946702c15`
 **Branch:** `arena/b4db1f98-ai-earn`
-**Overall status:** **PHYSICAL ACCEPTANCE NOT PERFORMED — PENDING operator access.**
+**Overall status:** **GitHub Windows CI PASS; PHYSICAL ACCEPTANCE NOT PERFORMED — PENDING operator access.**
 
 ## Evidence available
 
 - This agent ran in a Linux sandbox, not on the owner's physical Windows/ASUS laptop. No claim is made that the local Windows operator drill passed.
-- Latest PR checks for candidate `f6c48e5` show Python 3.11 and Python 3.13 `windows-latest` jobs still pending. The PR workflow is [run 47835508144](https://github.com/ay23-byte/Ai-earn/actions/runs/47835508144). GitHub Windows CI is not a substitute for physical acceptance.
+- On exact PR candidate `64a97f81593a77ba8c783dca6e24f36946702c15`, the [Python tests run #47853950119](https://github.com/ay23-byte/Ai-earn/actions/runs/47853950119) completed successfully:
+  - [Python 3.11 on `windows-latest`](https://github.com/ay23-byte/Ai-earn/actions/runs/47853950119/job/146749728455): **PASS** (42m26s).
+  - [Python 3.13 on `windows-latest`](https://github.com/ay23-byte/Ai-earn/actions/runs/47853950119/job/146749728389): **PASS** (1h57m54s).
+- These GitHub-hosted Windows runners are automated CI evidence only. They do not complete a physical Windows workflow, private local NTFS/ACL operator check, browser walkthrough, or NVDA accessibility review.
 - The local full unittest suite reported 1,253 tests with 22 skipped; 17 Windows Win32 API/ACL-drive tests were skipped on this non-Windows host.
 - The procedural source of truth is [`LOCAL_OPERATOR_ACCEPTANCE_DRILL.md`](LOCAL_OPERATOR_ACCEPTANCE_DRILL.md). Candidate-specific commands are `python -m tools.windows_phase3_gate` and `python -m tools.windows_candidate_smoke` from a fresh disposable checkout.
 

@@ -4,7 +4,9 @@
 **Repository:** `ay23-byte/Ai-earn`
 **Working branch:** `arena/b4db1f98-ai-earn` (active)
 **Pre-change baseline:** `59679c7226862ec38494af7b43b9bb165c1e2ac0`
-**Status:** Two reproduced defects are fixed in the follow-up to PR #122 with regression coverage. The updated patch must pass its GitHub CI and review before merge. This targeted source audit is not an independent penetration test or final launch approval.
+**Code-fix commit:** `f6c48e5703607dec1a9c5374668bb738358b1553`
+**Current PR/test candidate:** `64a97f81593a77ba8c783dca6e24f36946702c15`
+**Status:** Two reproduced defects are fixed with regression coverage; all configured GitHub CI checks passed on the current candidate. PR #122 remains open with human review absent. This targeted source audit is not an independent penetration test or final launch approval.
 
 ## Executive summary
 
@@ -71,7 +73,7 @@ This was **not** classified as a current supported-path defect: the reviewed Pos
 
 | Check | Result |
 |---|---|
-| `/tmp/aiearn-audit-venv/bin/python -m unittest discover -v` | **PASS:** 1,253 tests in 632.168s; 22 skipped. |
+| `/tmp/aiearn-audit-venv/bin/python -m unittest discover -v` | **PASS:** 1,253 tests in 593.311s; 22 skipped on the current code/test tree (CI candidate `64a97f8`). |
 | Focused modules: `tests.test_pr120_cloud_decimal_origin_ux`, `tests.test_frontend_spa`, `tests.test_analytics`, `tests.test_pr5_finance_reconciliation` | **PASS:** 50 tests. |
 | `ruff check ai_earn tests tools` | **PASS.** |
 | `mypy ai_earn` | **PASS:** 173 source files; annotation-unchecked informational notes remain. |
@@ -80,7 +82,7 @@ This was **not** classified as a current supported-path defect: the reviewed Pos
 | `python -m tools.security_verification --json` | **PASS:** 12/12 checks; PostgreSQL FORCE RLS coverage 76 tenant tables/4 auth tables; no secret-scan offenders; `external_pentest_completed=false`; `live_blocked=true`. |
 | `node --check dashboard/app.js` and `git diff --check` | **PASS.** |
 
-The 22 skips remain environmental gates: 17 tests require actual Windows Win32 APIs and an ACL-capable local drive; 5 PostgreSQL tests require disposable/live PostgreSQL DSNs. The complete latest test log is `/tmp/aiearn-full-unittest-postfix-final.log` (temporary evidence, not a repository artifact).
+The 22 skips remain environmental gates: 17 tests require actual Windows Win32 APIs and an ACL-capable local drive; 5 PostgreSQL tests require disposable/live PostgreSQL DSNs. The local test log was captured in the session's temporary workspace and is not a repository artifact. Durable candidate-specific CI logs are available from [Python tests run #47853950119](https://github.com/ay23-byte/Ai-earn/actions/runs/47853950119).
 
 Before the frontend CSV change, axe-core reported zero automated violations on `dashboard/index.html`, `dashboard/app.html`, and `dashboard/connected.html`; several checks were incomplete and require human review. The change is limited to CSV serialization and has no markup effect. This is not Windows/NVDA acceptance.
 
@@ -94,8 +96,8 @@ Before the frontend CSV change, axe-core reported zero automated violations on `
 | Dashboard XSS in reviewed HTML sinks | No defect reproduced by static review; not an independent security assessment. |
 | Pilot/CSRF backend enforcement | Regression tests pass; real-browser stale-token UX remains unverified. |
 | Physical Windows/NVDA acceptance | **PENDING** human/operator execution. |
-| PostgreSQL acceptance for this patch | **PENDING** disposable database/CI run. |
+| PostgreSQL integration acceptance for this candidate | **PASS** on GitHub PostgreSQL 16/RLS job [146749727698](https://github.com/ay23-byte/Ai-earn/actions/runs/47853950119/job/146749727698); 5 local PostgreSQL-DSN tests remain skipped because no local DSN is configured. |
 | Production infrastructure, backup/restore drill, external pentest, real-user pilot | **BLOCKED/PENDING** external evidence and authorization. |
 | M11/live payments | **BLOCKED**; `live_blocked=true`; no credentials or transactions used. |
 
-No production services were contacted or changed. PR #122 must pass checks on its latest head and receive review before merge; this report is not a production certification.
+No production services were contacted or changed. PR #122's configured checks passed on exact candidate `64a97f81593a77ba8c783dca6e24f36946702c15`; no human review is recorded. Any later head requires fresh checks and the required review before merge. This report is not a production certification.

@@ -1,25 +1,26 @@
 # Final Infrastructure Acceptance Report
 
 **Report date:** 2026-12-07 (UTC)
-**Code candidate reviewed:** `f6c48e5703607dec1a9c5374668bb738358b1553`
+**Current PR/test candidate reviewed:** `64a97f81593a77ba8c783dca6e24f36946702c15`
+**Code-fix commit:** `f6c48e5703607dec1a9c5374668bb738358b1553`
 **Overall status:** **BLOCKED — production infrastructure is not provisioned or verified.**
 
 ## Executed, read-only checks
 
-`/tmp/aiearn-audit-venv/bin/python -m tools.production_deploy_gate --check-env --json` returned nonzero with:
+On the current candidate, `python3 -m tools.production_deploy_gate --check-env --json` returned exit code 1 with:
 
 - `infra_provisioned=false`, `env_ready=false`, `live_blocked=true`.
 - Production artifacts/manifests present: 15 required artifacts; static manifest/workflow and secret-scan checks passed.
-- Strict runtime environment check failed because no production environment or infrastructure was configured.
+- Strict runtime environment check failed because no production environment or infrastructure was configured (`ok=false`, strict mode enabled).
 
-`/tmp/aiearn-audit-venv/bin/python -m ai_earn.cloud_api preflight --check-infra` returned nonzero with:
+`python3 -m ai_earn.cloud_api preflight --check-infra` returned exit code 2 with:
 
 - Environment is `development`, not `production`.
 - PostgreSQL backend/DSN and separate production role configuration are absent.
 - S3 artifact backend and provisioned infrastructure are absent.
 - TLS/host/pilot/live-payment configuration guards validated; `live_blocked=true`.
 
-These are expected fail-closed results. No cloud account was accessed, infrastructure was purchased, production credentials were supplied, or service was mutated.
+These are expected fail-closed results. The current PR CI includes a passing PostgreSQL 16/RLS integration job and staging Compose smoke/failover, but those disposable CI services do not prove a real production environment. No cloud account was accessed, infrastructure was purchased, production credentials were supplied, or service was mutated.
 
 ## Acceptance matrix
 

@@ -1,15 +1,16 @@
 # Final Business End-to-End Acceptance Report
 
 **Report date:** 2026-12-07 (UTC)
-**Code candidate:** `f6c48e5703607dec1a9c5374668bb738358b1553`
-**Status:** **Automated suite passes locally; complete real-service/customer-journey acceptance is NOT VERIFIED.**
+**Current PR/test candidate:** `64a97f81593a77ba8c783dca6e24f36946702c15`
+**Code-fix commit:** `f6c48e5703607dec1a9c5374668bb738358b1553`
+**Status:** **Configured local/CI automation passes on the candidate; complete real-service/customer-journey acceptance is NOT VERIFIED.**
 
 ## Current automated evidence
 
-- Local full suite: **1,253 tests run, 22 skipped**, result OK. Skips are environment-dependent Windows Win32/ACL tests and PostgreSQL DSN tests.
+- Local full suite on the current code/test tree: **1,253 tests run, 22 skipped**, result OK. Skips are environment-dependent Windows Win32/ACL tests and PostgreSQL DSN tests.
 - Focused frontend, analytics, rounding, and finance modules: **50 passed**.
-- Current PR run [47835508144](https://github.com/ay23-byte/Ai-earn/actions/runs/47835508144): Ubuntu Python 3.11/3.13, PostgreSQL 16 integration/RLS, and Cloud API/S3/Worker gates passed. Windows 3.11/3.13 checks remain pending.
-- Historical workflow coverage is described in [`END_TO_END_ACCEPTANCE_REPORT.md`](END_TO_END_ACCEPTANCE_REPORT.md), but that report targets an earlier branch/SHA. It is not substituted here for a fresh single-session journey on `f6c48e5`.
+- On exact candidate `64a97f81593a77ba8c783dca6e24f36946702c15`, [PR Python tests run #47853950119](https://github.com/ay23-byte/Ai-earn/actions/runs/47853950119) passed Ubuntu and Windows Python 3.11/3.13, PostgreSQL 16 integration/RLS, and Cloud API/S3/Worker. [Staging run #47853950157](https://github.com/ay23-byte/Ai-earn/actions/runs/47853950157) passed Docker build/audit and Compose staging smoke/failover. The main-only deploy hook was skipped by its condition; no deployment is claimed.
+- Historical workflow coverage is described in [`END_TO_END_ACCEPTANCE_REPORT.md`](END_TO_END_ACCEPTANCE_REPORT.md), but that report targets an earlier branch/SHA. Passing CI is not substituted for a fresh single-session business journey on the current candidate.
 
 ## Journey status
 
