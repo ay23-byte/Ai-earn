@@ -1,8 +1,24 @@
 # Feature Matrix — Ai-earn (actual vs planned)
 
-**Updated:** 2026-11-30, audited against `main` `a6453516d13c4172279b746b184d0fb0334eae7e` (PR #93) + `arena/a94d0c38-ai-earn` reliability & E2E upgrades. Schema v31 (`LATEST_SCHEMA_VERSION = 31`). Historical test counts below remain dated evidence, not a current test result; current matrix CI is linked from `docs/CURRENT_RELEASE_CHECKPOINT.md`.
+**Updated:** 2026-11-30, audited against `main` `a6453516d13c4172279b746b184d0fb0334eae7e` (PR #93) + `arena/a94d0c38-ai-earn` reliability & E2E upgrades. Schema v31 (`LATEST_SCHEMA_VERSION = 31`). Historical test counts below remain dated evidence, not current results; the 2026-12-07 product-factory addendum and linked audit identify the subsystem baseline.
 
-> **Current-main note:** This matrix body is a historical v31 feature snapshot and has not been comprehensively refreshed by PR #122. Current `main` is `9872a620d9498a261b797c1b2d732b0796fcb73b` with schema v33. Use [`CURRENT_RELEASE_CHECKPOINT.md`](CURRENT_RELEASE_CHECKPOINT.md) for current CI and launch posture; do not treat this dated matrix as current release evidence.
+> **Historical scope note (2026-12-07):** This matrix body remains a historical v31 feature snapshot and is not a complete current inventory. Product-factory classifications and evidence at `main` baseline `d6802e0c169808896d76ddab70cde001f8f32ad3` (PR #123, schema v33) are documented in [`AI_PRODUCT_FACTORY_MASTER_AUDIT.md`](AI_PRODUCT_FACTORY_MASTER_AUDIT.md). That audit does not rebaseline every row below. This matrix and older release/checkpoint references must not be treated as current deployment, launch, or revenue evidence; the audit is delivered on branch `arena/7d1f1f12-ai-earn`, PR #124 open and unmerged at the time of this update.
+
+## Product-factory status addendum — 2026-12-07 baseline
+
+This addendum supplements (and does not rewrite) the dated v31 rows below. Statuses describe bounded code/test evidence at `main` SHA `d6802e0c169808896d76ddab70cde001f8f32ad3`; the linked [master audit](AI_PRODUCT_FACTORY_MASTER_AUDIT.md) contains source/test mapping, security findings, and limitations.
+
+| Capability | Status | Evidence boundary |
+|---|---|---|
+| Structured, versioned Product Specification Engine | **NOT_IMPLEMENTED** | Existing ideas, research reports, product docs, and build inputs do not form one provenance-aware, approved spec/version aggregate. |
+| Product research and evidence | **PARTIAL** | Fetch/freshness checks and scoring exist; successful reachability is not claim review or validated demand. |
+| Digital-product packages | **EXPERIMENTAL** | Five deterministic formats are generated and technically checked; this is not proof of unique/commercially complete content or runtime correctness. |
+| Full multi-page website or SaaS generator | **NOT_IMPLEMENTED** | A static website asset pack exists; full frontend/backend/database/auth generation and verified launch are absent. |
+| Isolated arbitrary-code build/runtime and live preview | **NOT_IMPLEMENTED** | Generated Python is AST-parsed, not executed; only static preview assets were found. The Local Agent is a bounded file/Ollama/approved-tool runner, not a development sandbox. |
+| AI business-tool execution | **PARTIAL / DISABLED** | `ToolRegistry` is preview-only. Fixed CloudWorker actions are separate and have an action-bound approval gap. |
+| Marketplace integrations | **EXPERIMENTAL / UNVERIFIED LIVE** | Shopify/Etsy adapter paths and manual export exist; provider tests use fakes, and no live listing is claimed. S3-backed Etsy attachment is a known gap. |
+| Production hosting and live payments | **BLOCKED** | Local gates report production infrastructure unprovisioned and live money blocked; no production deployment or live transaction is evidenced. |
+
 **Legend:** `VERIFIED` = automated tests + evidence on Linux + where noted user-reported Windows gate; `PARTIAL` = code exists but not all acceptance criteria tested; `EXPERIMENTAL` = disposable, not production; `NOT_IMPLEMENTED` = no code; `BLOCKED` = needs external credential/service.
 
 | ID | Feature / Acceptance | Implementation path | Tests | Status | Notes |
