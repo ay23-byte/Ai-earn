@@ -98,7 +98,9 @@ class TestReleaseBundleAndPromotionHardening(unittest.TestCase):
             "tools.security_verification",
             "tools.launch_readiness",
             "tools.release_bundle",
-            "upload-artifact@v4",
+            "actions/checkout@v7",
+            "actions/setup-python@v7",
+            "actions/upload-artifact@v7",
         ):
             self.assertIn(needle, wf_txt)
 

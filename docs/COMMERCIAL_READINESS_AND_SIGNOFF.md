@@ -6,6 +6,10 @@
 
 This document consolidates the **Phases A–E** acceptance program, clearly separating **automated/in-repo verification (complete)** from **external/physical human sign-off gates (pending operator execution)**.
 
+### Subsequent candidate status — 2026-12-07
+
+The dated Phase A–E rows below are historical sign-off evidence, not approval for the current candidate. PR [#122](https://github.com/ay23-byte/Ai-earn/pull/122) contains follow-up rounding and CSV-export fixes and remains open at tested head `64a97f81593a77ba8c783dca6e24f36946702c15`; all configured CI, including Windows 3.11/3.13, passed, but no human review decision is recorded. The current local production gate returns `infra_provisioned=false`, `env_ready=false`, `live_blocked=true`; physical Windows/NVDA acceptance, independent pentest, real-user pilot, and human M11 sign-off remain outstanding. Do not treat this addendum or previous Phase A–E automation as commercial launch authorization.
+
 ---
 
 ## 1. Phase Status Summary (Truthful Boundary)

@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out exact release SHA
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.release_sha }}
 
@@ -42,7 +42,7 @@ jobs:
           fi
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.13"
 
@@ -62,7 +62,7 @@ jobs:
           /tmp/audit-venv/bin/python -m pip_audit --strict
 
       - name: Upload release evidence manifest
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-evidence-${{ inputs.release_sha }}
           path: /tmp/release-evidence.json
@@ -74,7 +74,7 @@ jobs:
     needs: [verify-promotion-gates]
     steps:
       - name: Check out exact release SHA
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.release_sha }}
 
@@ -93,12 +93,12 @@ jobs:
     environment: production
     steps:
       - name: Check out exact release SHA
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.release_sha }}
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.13"
 

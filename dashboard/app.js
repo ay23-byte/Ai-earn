@@ -108,6 +108,13 @@ function initRouter() {
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
+function csvCell(value) {
+  const text = value === null || value === undefined ? "" : String(value);
+  const isFiniteNumber = typeof value === "number" && Number.isFinite(value);
+  const formulaLike = !isFiniteNumber && (/^[\t\r\n]/.test(text) || /^[\s]*[=+\-@]/.test(text));
+  const safeText = formulaLike ? "'" + text : text;
+  return '"' + safeText.replace(/"/g, '""') + '"';
+}
 function setText(id, text) {
   const el = $(id);
   if (el) el.textContent = text;
@@ -747,7 +754,9 @@ function initRevenueHandlers() {
         const rev = currentMetrics.revenue_analytics;
         let csv = "metric,period_from,period_to,value_paise_or_count,verification,note\n";
         const f = rev.from_ts || 0, t = rev.to_ts || 4102444800;
-        const add = (k, v, ver, note) => { csv += k + "," + f + "," + t + "," + v + "," + ver + "," + (note || "").replace(/,/g, ";") + "\n"; };
+        const add = (k, v, ver, note) => {
+          csv += [k, f, t, v, ver, note].map(csvCell).join(",") + "\n";
+        };
         add("total_opportunities", rev.total_opportunities.count, "unverified", rev.total_opportunities.note);
         add("active_opportunities", rev.active_opportunities.count, "unverified", "");
         add("applications_submitted", rev.applications_submitted.count, "unverified", "");

@@ -1,5 +1,8 @@
 """Tests for M14+M15 Frontend SPA (vanilla hash router, 17 sections, real snapshot data, a11y, theme)."""
+import json
 import re
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -182,6 +185,37 @@ class FrontendSPAStructureTests(unittest.TestCase):
         self.assertIn("1048576", js)  # 1 MB limit
         self.assertIn("read_only", js)
         self.assertIn("Unsupported snapshot", js)
+
+    def test_csv_download_escapes_formula_injection_and_csv_syntax(self):
+        js = APP_JS.read_text(encoding="utf-8")
+        self.assertIn("[k, f, t, v, ver, note].map(csvCell)", js)
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js unavailable; CSV helper runtime check requires Node.js")
+        script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const source = fs.readFileSync(process.argv[1], "utf8");
+const match = source.match(/function csvCell\(value\) \{[\s\S]*?^\}/m);
+if (!match) throw new Error("csvCell helper not found");
+const context = {};
+vm.runInNewContext(`${match[0]}\nglobalThis.csvCell = csvCell;`, context);
+const values = ["=1+1", "  =1+1", "a,b\"c\nx", -100, "-100", String.fromCharCode(9) + "=1+1"];
+console.log(JSON.stringify(values.map((value) => context.csvCell(value))));
+"""
+        result = subprocess.run(
+            [node, "-e", script, str(APP_JS)],
+            capture_output=True,
+            check=True,
+            text=True,
+        )
+        cells = json.loads(result.stdout)
+        self.assertEqual(cells[0], "\"'=1+1\"")
+        self.assertEqual(cells[1], "\"'  =1+1\"")
+        self.assertEqual(cells[2], '"a,b""c\nx"')
+        self.assertEqual(cells[3], '"-100"')
+        self.assertEqual(cells[4], "\"'-100\"")
+        self.assertEqual(cells[5], "\"'\t=1+1\"")
 
     def test_js_uses_same_origin_api_without_hardcoded_host(self):
         js = APP_JS.read_text(encoding="utf-8")
