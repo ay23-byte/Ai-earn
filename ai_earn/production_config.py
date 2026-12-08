@@ -256,8 +256,16 @@ def _valid_s3_bucket_name(bucket: str) -> bool:
     return all(ch.islower() or ch.isdigit() or ch in ".-" for ch in bucket) and ".." not in bucket
 
 
-def validate_cloud_production(environ: Mapping[str, str]) -> list[ProductionCheck]:
-    """Validate Cloud API / Worker production deployment config (fail-closed, no secrets echoed)."""
+def validate_cloud_production(
+    environ: Mapping[str, str],
+    *,
+    include_api_controls: bool = True,
+) -> list[ProductionCheck]:
+    """Validate Cloud API / Worker production deployment config without echoing secrets.
+
+    API-only onboarding and ops-auth checks are enabled by default. Migration and
+    worker roles can opt out because they do not serve registration or ops routes.
+    """
     checks: list[ProductionCheck] = []
 
     # 1. Explicit production environment
@@ -470,20 +478,45 @@ def validate_cloud_production(environ: Mapping[str, str]) -> list[ProductionChec
         hosts_provisioned = False
         checks.append(ProductionCheck("cloud_http_tls_security", False, str(exc)))
 
-    # 4b. Controlled pilot onboarding policy (optional; fail-closed if configured)
-    try:
-        from .cloud_api.security import CloudSecurityError, load_pilot_access_config
+    # 4b. Production API onboarding and ops-auth boundaries
+    if include_api_controls:
+        try:
+            from .cloud_api.security import CloudSecurityError, load_pilot_access_config
 
-        pilot_cfg = load_pilot_access_config(environ)
-        checks.append(
-            ProductionCheck(
-                "cloud_pilot_policy",
-                True,
-                f"Controlled pilot onboarding policy '{pilot_cfg.mode}' validated.",
+            pilot_cfg = load_pilot_access_config(environ)
+            if pilot_cfg.mode == "off":
+                raise CloudSecurityError(
+                    "AI_EARN_PILOT_MODE=off is not permitted in production; use invite_only or closed."
+                )
+            if pilot_cfg.mode == "invite_only" and pilot_cfg.max_users is None:
+                raise CloudSecurityError(
+                    "AI_EARN_PILOT_MAX_USERS is required when production registration is invite_only."
+                )
+            checks.append(
+                ProductionCheck(
+                    "cloud_pilot_policy",
+                    True,
+                    f"Bounded production onboarding policy '{pilot_cfg.mode}' validated.",
+                )
             )
+        except CloudSecurityError as exc:
+            checks.append(ProductionCheck("cloud_pilot_policy", False, str(exc)))
+
+        ops_token = environ.get("AI_EARN_OPS_TOKEN", "").strip()
+        ops_token_ok = bool(ops_token) and 32 <= len(ops_token) <= 128
+        if ops_token_ok and any(snippet in ops_token for snippet in _STAGING_FORBIDDEN_SNIPPETS):
+            ops_token_ok = False
+        if ops_token_ok:
+            try:
+                validate_secret("AI_EARN_OPS_TOKEN", ops_token)
+            except ValueError:
+                ops_token_ok = False
+        ops_detail = (
+            "Dedicated production ops bearer token validated."
+            if ops_token_ok
+            else "AI_EARN_OPS_TOKEN is required in production and must satisfy the 32..128 character secret policy."
         )
-    except CloudSecurityError as exc:
-        checks.append(ProductionCheck("cloud_pilot_policy", False, str(exc)))
+        checks.append(ProductionCheck("ops_auth", ops_token_ok, ops_detail))
 
     # 5. Secrets hygiene, logging & proxy binding
     level = environ.get("AI_EARN_LOG_LEVEL", "INFO").strip()
@@ -574,10 +607,14 @@ def validate_cloud_production(environ: Mapping[str, str]) -> list[ProductionChec
     return checks
 
 
-def cloud_production_summary(environ: Mapping[str, str] | None = None) -> dict[str, Any]:
-    """Return redacted Cloud Production deployment validation summary."""
+def cloud_production_summary(
+    environ: Mapping[str, str] | None = None,
+    *,
+    include_api_controls: bool = True,
+) -> dict[str, Any]:
+    """Return a redacted Cloud Production deployment validation summary."""
     env = dict(os.environ) if environ is None else environ
-    checks = validate_cloud_production(env)
+    checks = validate_cloud_production(env, include_api_controls=include_api_controls)
     by_id = {c.id: c for c in checks}
     return {
         "ok": all(c.passed for c in checks),

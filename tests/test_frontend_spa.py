@@ -78,10 +78,10 @@ class FrontendSPAStructureTests(unittest.TestCase):
         css = APP_CSS.read_text(encoding="utf-8")
 
         self.assertIn("Your AI workspace.", html)
-        self.assertIn("Ideas into action.", html)
+        self.assertIn("Ideas into drafts.", html)
         self.assertIn('class="ai-orbit-scene"', html)
         self.assertIn('class="ai-status-grid"', html)
-        self.assertIn("Consequential actions require a separate approval decision.", html)
+        self.assertIn("Approval records consent only; AI tool actions are not executed in this build.", html)
 
         # These IDs are updated by app.js; duplicate IDs can silently target
         # the wrong status card after the legacy rows are removed.
@@ -217,6 +217,50 @@ console.log(JSON.stringify(values.map((value) => context.csvCell(value))));
         self.assertEqual(cells[4], "\"'-100\"")
         self.assertEqual(cells[5], "\"'\t=1+1\"")
 
+    def test_customer_csv_import_reuses_key_for_same_retry_payload(self):
+        js = APP_JS.read_text(encoding="utf-8")
+        handler_start = js.index('const csvForm = $("importCustomersForm");')
+        handler_end = js.index('const connGrid = $("connectorSandboxGrid");', handler_start)
+        handler = js[handler_start:handler_end]
+        self.assertIn("customerCsvImportIdempotencyKey(csvText)", handler)
+        self.assertIn('"Idempotency-Key": idempotencyKey', handler)
+        self.assertIn("clearCustomerCsvImportIdempotencyKey(idempotencyKey)", handler)
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js unavailable; CSV idempotency helper test requires Node.js")
+        script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const source = fs.readFileSync(process.argv[1], "utf8");
+const start = source.indexOf("function liveIdempotencyKey()");
+const end = source.indexOf("function initWorkspaceCrud()", start);
+if (start < 0 || end < 0) throw new Error("idempotency helper block not found");
+const helper = source.slice(start, end);
+let sequence = 0;
+const context = { window: { crypto: { randomUUID: () => `key-${++sequence}` } } };
+vm.runInNewContext(`${helper}\nglobalThis.keyFor = customerCsvImportIdempotencyKey; globalThis.clearKey = clearCustomerCsvImportIdempotencyKey;`, context);
+const first = context.keyFor("same CSV");
+const retry = context.keyFor("same CSV");
+const changed = context.keyFor("edited CSV");
+context.clearKey(first); // an older request must not clear a newer payload's key
+const stillPending = context.keyFor("edited CSV");
+context.clearKey(changed);
+const afterSuccess = context.keyFor("edited CSV");
+console.log(JSON.stringify([first, retry, changed, stillPending, afterSuccess]));
+"""
+        result = subprocess.run(
+            [node, "-e", script, str(APP_JS)],
+            capture_output=True,
+            check=True,
+            text=True,
+        )
+        first, retry, changed, still_pending, after_success = json.loads(result.stdout)
+        self.assertEqual(first, retry)
+        self.assertNotEqual(changed, first)
+        self.assertEqual(still_pending, changed)
+        self.assertNotEqual(after_success, changed)
+
     def test_js_uses_same_origin_api_without_hardcoded_host(self):
         js = APP_JS.read_text(encoding="utf-8")
         # must not fetch from localhost or external CDN
@@ -247,7 +291,7 @@ console.log(JSON.stringify(values.map((value) => context.csvCell(value))));
         self.assertIn('["order_id","Order (optional)","select",false]', js)
         self.assertIn('invoice_id: { resource:"invoices", empty:"Select an issued invoice" }', js)
         self.assertIn('field==="invoice_id"?options.filter(item=>item.status==="issued")', js)
-        self.assertIn('Payment status changes do not prove money was received or settled.', js)
+        self.assertIn('Payment status changes are local records and do not prove money was received, settled, or refunded.', js)
         self.assertIn('k==="verified"?(item[k]===1?"VERIFIED":"UNVERIFIED")', js)
         self.assertIn('field==="order_id" && formResource==="payments"?options.filter(item=>item.status!=="cancelled")', js)
         self.assertIn('const LIVE_SELECTS = {', js)

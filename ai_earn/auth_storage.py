@@ -135,6 +135,14 @@ class AuthStorage:
         except OSError as exc:
             raise StorageError("Authentication database is missing or could not be opened securely.") from exc
 
+    def lock_account_registration_capacity(self, _connection: sqlite3.Connection) -> None:
+        """SQLite transactions already hold a database-wide writer lock.
+
+        ``transaction`` begins with ``BEGIN IMMEDIATE``, so separate API workers
+        and processes serialize before a bounded-registration count is read.
+        """
+        return None
+
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         self._ensure_file()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import sqlite3
 from typing import Any
@@ -17,6 +18,16 @@ from .storage.backend import schema_version as _schema_version
 
 _RESOURCE = "customer"
 _STATUSES = frozenset({"lead", "contacted", "converted", "rejected"})
+_CSV_FORMULA_PREFIX = re.compile(r"^[\s\ufeff]*[=+\-@]")
+
+
+def _spreadsheet_safe_csv_cell(value: str) -> str:
+    """Keep untrusted customer text from becoming a spreadsheet formula."""
+    if value.startswith(("\t", "\r", "\n")) or _CSV_FORMULA_PREFIX.match(value):
+        return "'" + value
+    return value
+
+
 _TRANSITIONS: dict[tuple[Any, str], str] = {
     (None, "customer_created"): "lead",
     ("lead", "customer_contacted"): "contacted",
@@ -256,7 +267,13 @@ class Customers:
             writer = csv.writer(out, lineterminator="\n", quoting=csv.QUOTE_MINIMAL)
             writer.writerow(["name", "contact", "source"])
             for r in rows:
-                writer.writerow([r["name"], r["contact"], r["source"]])
+                writer.writerow(
+                    [
+                        _spreadsheet_safe_csv_cell(r["name"]),
+                        _spreadsheet_safe_csv_cell(r["contact"]),
+                        _spreadsheet_safe_csv_cell(r["source"]),
+                    ]
+                )
             return out.getvalue()
 
     def import_csv(self, token: str, csv_text: str, *, operation_key_prefix: str) -> dict:
@@ -295,39 +312,46 @@ class Customers:
             rows.append(row)
         if not rows:
             return {"created": [], "skipped": []}
-        created: list[str] = []
-        skipped: list[str] = []
+        validated_rows: list[tuple[str, str, str, str, bytes]] = []
         for idx, (name, contact, source) in enumerate(rows):
-            # Validate each field; if invalid, skip with error? For import we fail entire batch if any invalid? Better to collect errors but still create valid rows? Spec says validated; we will raise on first invalid to fail fast (consistent with opportunity import).
             try:
                 name_v = _name(name)
                 contact_v = _contact(contact)
                 source_v = _source(source)
             except CustomerError as exc:
                 raise CustomerError(f"CSV row {idx+1}: {exc}") from exc
-            # Derive per-row operation key: prefix_idx_hash8
+
+            # Keep the retry key stable for this exact row at this position.
             payload = json.dumps([name_v, contact_v, source_v], ensure_ascii=True, separators=(",", ":"))
             digest_hex = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:8]
-            op_key = f"{operation_key_prefix}_{idx}_{digest_hex}"
-            if len(op_key) > 128:
-                raise CustomerError("Derived operation key too long.")
-            try:
-                ident = self.create(token, name_v, contact_v, source_v, operation_key=op_key)
-                # Determine if created or existing by checking if this op_key was used before? Our create returns existing id if idempotent. We can detect by checking if this is first time: we can't easily know. We'll treat all as created for simplicity, but track skipped if already existed? To distinguish, check operation before: we need to peek.
-                # Alternative: try to detect duplicate by checking state_operations before create? Simpler: consider every successful create as created; idempotency will return same id on retry, but we report as created on first run and skipped on retry? For now report all as created.
-                # To properly report skipped, we could check if ident was already present before this import's transaction? That's complex.
-                # We'll populate created with ident; caller can deduplicate.
-                created.append(ident)
-            except CustomerError as exc:
-                # If operation key conflict with different request, report as error
-                if "already used for a different request" in str(exc):
-                    raise
-                raise
-        # Deduplicate created ids while preserving order
+            operation_key = _input(_key, f"{operation_key_prefix}_{idx}_{digest_hex}")
+            request_digest = _request("customer_create", [name_v, contact_v, source_v])
+            validated_rows.append((name_v, contact_v, source_v, operation_key, request_digest))
+
+        # Validate the entire file before writing, then commit all rows together.
+        # This prevents both validation failures and storage errors from leaving
+        # a partially imported file behind.
+        imported_ids: list[str] = []
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            _version_check(conn)
+            for name_v, contact_v, source_v, operation_key, request_digest in validated_rows:
+                ident = _retry(conn, owner, operation_key, request_digest)
+                if ident is None:
+                    ident = secrets.token_hex(16)
+                    conn.execute(
+                        "INSERT INTO customers(id, owner_id, name, contact, source, status, created_at, updated_at) "
+                        "VALUES(?,?,?,?,?, 'lead', ?, ?)",
+                        (ident, owner, name_v, contact_v, source_v, now, now),
+                    )
+                    _audit(conn, now, owner, "customer_created", ident)
+                    _remember(conn, owner, operation_key, request_digest, ident)
+                imported_ids.append(ident)
+
+        # Preserve API semantics: an idempotent replay returns the same IDs.
         seen = set()
-        uniq_created = []
-        for ident in created:
+        unique_ids = []
+        for ident in imported_ids:
             if ident not in seen:
                 seen.add(ident)
-                uniq_created.append(ident)
-        return {"created": uniq_created, "skipped": skipped}
+                unique_ids.append(ident)
+        return {"created": unique_ids, "skipped": []}

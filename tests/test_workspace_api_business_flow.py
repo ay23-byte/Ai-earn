@@ -247,6 +247,7 @@ class WorkspaceAPIBusinessFlowTests(unittest.TestCase):
         self.request(
             "POST",
             f"/api/v1/workspace/proposals/{proposal_id}/actions/send",
+            payload={"submitted_externally": True},
             key="flow-proposal-send",
         )
         self.request(

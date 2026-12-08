@@ -61,6 +61,10 @@ def _check_cloud_production_guards() -> dict[str, Any]:
         "AI_EARN_S3_BUCKET": "ai-earn-prod-artifacts",
         "AI_EARN_S3_SSE": "aws:kms",
         "AI_EARN_S3_KMS_KEY_ID": "alias/ai-earn-prod-s3",
+        "AI_EARN_PILOT_MODE": "invite_only",
+        "AI_EARN_PILOT_INVITE_CODES": "prod-pilot-invite-code-01",
+        "AI_EARN_PILOT_MAX_USERS": "25",
+        "AI_EARN_OPS_TOKEN": "prod-ops-token-value-0123456789-ABCD",
     }
     good = cloud_production_summary(base_prod_env)
     bad_sqlite = {c.id: c.passed for c in validate_cloud_production({**base_prod_env, "AI_EARN_STORAGE_BACKEND": "sqlite"})}
@@ -78,6 +82,19 @@ def _check_cloud_production_guards() -> dict[str, Any]:
         c.id: c.passed
         for c in validate_cloud_production({**base_prod_env, "AI_EARN_LIVE_PAYMENTS_ENABLED": "1"})
     }
+    bad_open_registration = {
+        c.id: c.passed
+        for c in validate_cloud_production({**base_prod_env, "AI_EARN_PILOT_MODE": "off"})
+    }
+    unbounded_invite_only_env = {
+        key: value for key, value in base_prod_env.items() if key != "AI_EARN_PILOT_MAX_USERS"
+    }
+    bad_unbounded_cohort = {
+        c.id: c.passed
+        for c in validate_cloud_production(unbounded_invite_only_env)
+    }
+    no_ops_token_env = {key: value for key, value in base_prod_env.items() if key != "AI_EARN_OPS_TOKEN"}
+    bad_missing_ops_token = {c.id: c.passed for c in validate_cloud_production(no_ops_token_env)}
 
     policy = build_private_s3_bucket_policy("ai-earn-prod-artifacts", require_kms=True)
     sids = {stmt.get("Sid") for stmt in policy.get("Statement", [])}
@@ -90,9 +107,18 @@ def _check_cloud_production_guards() -> dict[str, Any]:
         and not bad_pg_tls["postgres_tls"]
         and not bad_s3_sse["s3_encryption_and_tls"]
         and not bad_live["live_payments_blocked"]
+        and not bad_open_registration["cloud_pilot_policy"]
+        and not bad_unbounded_cohort["cloud_pilot_policy"]
+        and not bad_missing_ops_token["ops_auth"]
         and {"DenyInsecureTransport", "DenyUnencryptedObjectUploads", "DenyPublicAclGrants"} <= sids
     )
-    return {"ok": ok, "live_blocked": True}
+    return {
+        "ok": ok,
+        "live_blocked": True,
+        "rejects_open_registration": not bad_open_registration["cloud_pilot_policy"],
+        "rejects_unbounded_invite_cohort": not bad_unbounded_cohort["cloud_pilot_policy"],
+        "requires_dedicated_ops_token": not bad_missing_ops_token["ops_auth"],
+    }
 
 
 def evaluate_production_foundation(

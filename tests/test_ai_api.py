@@ -38,7 +38,12 @@ class FakeQueue:
 
 class FakeRegistry:
     def list(self):
-        return [{"name": "draft_summary", "scope": "draft"}]
+        return [{
+            "name": "draft_summary",
+            "scope": "draft",
+            "execution_available": False,
+            "execution_note": "Preview/approval only; no action is executed in this build.",
+        }]
 
 
 class FakeAssistant:
@@ -60,6 +65,8 @@ class FakeAssistant:
             "tool": tool_name,
             "scope": "consequential",
             "requires_approval": True,
+            "execution_available": False,
+            "note": "Approval records consent only; no action is executed in this build.",
             "approval_id": "approval-1",
         }
 
@@ -72,6 +79,8 @@ class AIWorkspaceAPITests(unittest.TestCase):
         status, body = self.api.dispatch("GET", "/api/v1/ai/status", "session")
         self.assertEqual(status, 200)
         self.assertEqual(body["data"]["provider"]["provider"], "stub")
+        self.assertFalse(body["data"]["tool_execution_enabled"])
+        self.assertFalse(body["data"]["tools"][0]["execution_available"])
         status, body = self.api.dispatch(
             "GET", "/api/v1/ai/approvals", "session", query="limit=20"
         )
@@ -99,6 +108,19 @@ class AIWorkspaceAPITests(unittest.TestCase):
         )
         self.assertEqual(status, 201)
         self.assertEqual(body["data"]["proposal"]["approval_id"], "approval-1")
+        self.assertFalse(body["data"]["proposal"]["execution_available"])
+        self.assertIn("consent only", body["data"]["proposal"]["note"])
+
+    def test_ai_execution_route_is_not_exposed(self):
+        status, body = self.api.dispatch(
+            "POST",
+            "/api/v1/ai/execute",
+            "session",
+            {"tool_name": "publish_service", "args": {"service_id": "svc-1"}},
+            operation_key="ai-execute-disabled-001",
+        )
+        self.assertEqual(status, 404)
+        self.assertEqual(body["error"]["code"], "not_found")
 
     def test_decision_requires_explicit_confirmation(self):
         status, _ = self.api.dispatch(
@@ -236,6 +258,8 @@ class RealAIProviderConfigAPITests(unittest.TestCase):
             self.assertEqual(status, 200, summary)
             self.assertEqual(summary["data"]["usage"]["calls"], 1)
             self.assertEqual(summary["data"]["usage"]["total_tokens"], 20)
+            self.assertFalse(summary["data"]["tool_execution_enabled"])
+            self.assertTrue(all(not tool["execution_available"] for tool in summary["data"]["tools"]))
 
     def test_remote_provider_and_api_key_are_rejected(self):
         status, body = self.api.dispatch(

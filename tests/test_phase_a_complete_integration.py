@@ -321,7 +321,14 @@ class LocalServerCompleteWorkflowE2ETests(unittest.TestCase):
                     payload={"customer_id": cust_id, "channel": "email", "body": "Sent milestone proposal."},
                 )
                 self.assertEqual(st, 201, comm)
-                self.assertEqual(a.request("POST", f"/api/v1/workspace/communications/{comm['data']['id']}/actions/send", payload={})[0], 200)
+                self.assertEqual(
+                    a.request(
+                        "POST",
+                        f"/api/v1/workspace/communications/{comm['data']['id']}/actions/send",
+                        payload={"sent_externally": True},
+                    )[0],
+                    200,
+                )
 
                 # Opp-Agent analyze & draft + Proposal -> Order -> Invoice -> PDF
                 st, ana, _ = a.request("POST", "/api/v1/workspace/opp-agent/analyze", payload={"opportunity_id": opp_id})
@@ -333,8 +340,22 @@ class LocalServerCompleteWorkflowE2ETests(unittest.TestCase):
                 )
                 self.assertEqual(st, 201, drf)
                 prop_id = drf["data"]["proposal"]["id"]
-                for act in ("approve", "send", "accept"):
-                    self.assertEqual(a.request("POST", f"/api/v1/workspace/proposals/{prop_id}/actions/{act}", payload={})[0], 200)
+                self.assertEqual(
+                    a.request("POST", f"/api/v1/workspace/proposals/{prop_id}/actions/approve", payload={})[0],
+                    200,
+                )
+                self.assertEqual(
+                    a.request(
+                        "POST",
+                        f"/api/v1/workspace/proposals/{prop_id}/actions/send",
+                        payload={"submitted_externally": True, "submission_ref": "synthetic-phase-a-submission"},
+                    )[0],
+                    200,
+                )
+                self.assertEqual(
+                    a.request("POST", f"/api/v1/workspace/proposals/{prop_id}/actions/accept", payload={})[0],
+                    200,
+                )
 
                 st, ord_resp, _ = a.request("POST", "/api/v1/workspace/orders", payload={"proposal_id": prop_id})
                 self.assertEqual(st, 201, ord_resp)

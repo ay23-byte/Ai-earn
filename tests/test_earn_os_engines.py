@@ -401,10 +401,12 @@ class EarnOSEnginesTests(unittest.TestCase):
 
         # Profile + Product Research (live verify_report_evidence via mocked opener) + Product + Factory ZIP + Marketplace + Marketing + Agents + Earnings Intel
         req("POST", "/api/v1/workspace/intel/profile", {"skills": ["python", "xlsx"], "bio": "Solo Engineer"}, csrf)
+        # This route validates evidence URLs even when fetching is disabled;
+        # use a public IP literal so the HTTP integration test does not depend on DNS.
         _, _, pr_raw = req("POST", "/api/v1/workspace/product-research", {
             "customer_problem": "Consulting budget tracker",
             "target_buyer": "Freelancers",
-            "evidence_urls": ["https://example.org/evidence"],
+            "evidence_urls": ["https://8.8.8.8/evidence"],
             "verify_evidence": False,
         }, csrf)
         pr_rep = json.loads(pr_raw)["data"]["report"]

@@ -86,6 +86,7 @@ class AIWorkspaceAPI:
                         "provider_config": self._provider_config(token),
                         "usage": usage,
                         "tools": self.assistant.registry.list(),
+                        "tool_execution_enabled": False,
                         "emergency_stopped": self.assistant.queue.is_stopped(token),
                         "approvals": {"count": len(rows)}})
                 if parts == ["api", "v1", "ai", "approvals"]:

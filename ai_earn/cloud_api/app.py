@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import re
 import secrets
-import threading
 import time
 from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Mapping
 
@@ -20,7 +19,7 @@ from ..agent.agent_hub import (
     LocalAgentHub,
 )
 from ..ai_api import AIWorkspaceAPI
-from ..auth import AccessDenied, AuthError, RateLimitError
+from ..auth import AccessDenied, AuthError, RateLimitError, RegistrationCapacityError
 from ..dashboard_metrics import DashboardMetrics
 from ..json_utils import to_json_safe
 from ..observability import ObservabilityCollector
@@ -37,6 +36,7 @@ from .security import (
     SECURITY_HEADERS,
     SESSION_MAX_AGE,
     CloudSecurityConfig,
+    CloudSecurityError,
     PilotAccessConfig,
     SlidingWindowRateLimiter,
     load_cloud_security_config,
@@ -102,6 +102,15 @@ def create_cloud_app(
     env = os.environ if environ is None else environ
     sec = security_config if security_config is not None else load_cloud_security_config(env)
     pilot_cfg = pilot_config if pilot_config is not None else load_pilot_access_config(env)
+    if str(env.get("AI_EARN_ENV", "")).strip() == "production":
+        if pilot_cfg.mode == "off":
+            raise CloudSecurityError(
+                "AI_EARN_PILOT_MODE=off is not permitted in production; use invite_only or closed."
+            )
+        if pilot_cfg.mode == "invite_only" and pilot_cfg.max_users is None:
+            raise CloudSecurityError(
+                "AI_EARN_PILOT_MAX_USERS is required when production registration is invite_only."
+            )
     obs = observability if observability is not None else ObservabilityCollector()
     cookie_name = sec.session_cookie_name
     default_dash = Path(__file__).resolve().parent.parent.parent / "dashboard"
@@ -126,7 +135,6 @@ def create_cloud_app(
     app.state.worker = cloud_worker
     auth_limiter = SlidingWindowRateLimiter(max_requests=20, window_seconds=60.0)
     agent_pair_limiter = SlidingWindowRateLimiter(max_requests=10, window_seconds=60.0)
-    pilot_reg_lock = threading.Lock()
 
     async def _observability_middleware(request: Any, call_next: Any) -> Any:
         raw_req_id = str(request.headers.get("x-request-id", "") or "").strip()
@@ -348,6 +356,8 @@ def create_cloud_app(
                 if hmac.compare_digest(presented.encode("utf-8"), ops_secret.encode("utf-8")):
                     return None
             return _error(401, "authentication_required", "Present a valid ops token.")
+        if str(env.get("AI_EARN_ENV", "")).strip() == "production":
+            return _error(503, "ops_auth_unavailable", "Operations access is not configured.")
         try:
             auth_service.profile(_session_token(request))
             return None
@@ -504,15 +514,6 @@ def create_cloud_app(
             )
             return _error(503, "metrics_unavailable", "Dashboard metrics are temporarily unavailable.")
 
-    def _count_registered_accounts() -> int:
-        auth_storage = getattr(auth_service, "storage", None)
-        tx = getattr(auth_storage, "transaction", None)
-        if not callable(tx):
-            return 0
-        with tx() as aconn:
-            row = aconn.execute("SELECT COUNT(*) FROM accounts").fetchone()
-            return int(row[0] or 0) if row is not None else 0
-
     async def auth_register(request: FastAPIRequest) -> Any:
         guard = _check_api_guards(request, mutating=True)
         if guard is not None:
@@ -546,18 +547,12 @@ def create_cloud_app(
                 )
         try:
             if pilot_cfg.max_users is not None:
-                with pilot_reg_lock:
-                    if _count_registered_accounts() >= pilot_cfg.max_users:
-                        return _error(
-                            403,
-                            "pilot_capacity_reached",
-                            "Pilot cohort capacity has been reached.",
-                        )
-                    recovery_code = auth_service.register(
-                        payload["username"],
-                        payload["password"],
-                        payload.get("display_name") or None,
-                    )
+                recovery_code = auth_service.register(
+                    payload["username"],
+                    payload["password"],
+                    payload.get("display_name") or None,
+                    max_accounts=pilot_cfg.max_users,
+                )
             else:
                 recovery_code = auth_service.register(
                     payload["username"],
@@ -569,6 +564,12 @@ def create_cloud_app(
             resp = _ok({"account": profile, "recovery_code": recovery_code}, status=201)
             _set_session_cookie(resp, token)
             return resp
+        except RegistrationCapacityError:
+            return _error(
+                403,
+                "pilot_capacity_reached",
+                "Pilot cohort capacity has been reached.",
+            )
         except RateLimitError:
             return _rate_limited_error(60)
         except AuthError as exc:

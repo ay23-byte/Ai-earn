@@ -1,26 +1,13 @@
-"""AI assistant — controlled autonomy with modular providers, ToolRegistry, ApprovalQueue.
+"""Local draft assistant, tool previews, and persisted approval records.
 
-Phase 13: real assistant connected to backend, helps with 15 tasks:
-  opportunity research, opportunity analysis, proposal drafting, customer requirement
-  analysis, service descriptions, pricing suggestions, project planning, task breakdown,
-  code assistance, data processing, invoice drafts, expense categorization, financial
-  summaries, business reports, workflow recommendations.
+The built-in stub and optional loopback Ollama provider can produce unverified
+text drafts. The approval queue persists owner-scoped consent records and audit
+history. ToolRegistry capabilities are currently preview-only: tool execution
+is deliberately disabled and never sends, publishes, purchases, refunds, deletes,
+or mutates business records. An approval decision is not an execution event.
 
-Modular provider architecture: OpenAI-compatible, hosted, Ollama, stub — all
-configurable (provider, model, base_url, api_key). Never assumes provider
-available without explicit check. Stub has no network.
-
-Tool permission system:
-  A. read-only — may run under authorized user access (no approval)
-  B. draft-only — may prepare content but must not send/publish (no approval, draft_unverified)
-  C. consequential — requires explicit approval (ApprovalQueue) before execution:
-     sending emails, proposals, publishing, external orders, purchases, modifying
-     financial records, payments, refunds, deletions, account changes.
-
-Implements: ToolRegistry, Tool permission, ApprovalQueue, Approval expiration (TTL),
-Human-readable preview, Execution confirmation (confirmed=True), Audit records
-(state_audit), Failure handling, AI execution history. Never bypasses authorization.
-Explains intent before consequential actions via preview.
+Live/hosted providers and consequential integrations require separate product,
+security, and operator acceptance before they can be enabled.
 """
 
 from __future__ import annotations
@@ -97,6 +84,7 @@ class ToolDefinition:
     description: str  # 1..500 no control
     scope: str  # read|draft|consequential
     handler: Any = None
+    execution_available: bool = False
 
 
 def _input(validator, value):
@@ -495,12 +483,13 @@ class OllamaProvider(ProviderBase):
             return False
 
     def info(self) -> dict:
+        available = self.is_available()
         return {
             "provider": "ollama",
             "model": self.config.model,
             "base_url": self.config.base_url or "http://127.0.0.1:11434",
-            "available": self.is_available(),
-            "verification": "draft_unverified",
+            "available": available,
+            "verification": "draft_unverified" if available else "not_available",
             "network_scope": "loopback_only",
         }
 
@@ -592,18 +581,15 @@ def get_provider(config: AIProviderConfig | None) -> ProviderBase:
 
 
 # ---------------------------------------------------------------------------
-# ToolRegistry — now covers 15 tasks
+# ToolRegistry — validated preview catalog; execution is disabled
 # ---------------------------------------------------------------------------
 
 class ToolRegistry:
-    """Centralized, owner-scoped policy for tool execution.
-
-    Covers 15 assistant tasks across read/draft/consequential.
-    """
+    """Validate tool-preview requests; no registered tool executes in this build."""
 
     def __init__(self):
         self._tools: Dict[str, ToolDefinition] = {}
-        self._history: List[dict] = []  # execution history
+        self._history: List[dict] = []  # in-memory preview/execution attempts
         self._register_builtins()
 
     def _register_builtins(self):
@@ -654,6 +640,10 @@ class ToolRegistry:
             raise ToolError("Tool already registered.")
         if not callable(tool.handler):
             raise ToolError("Invalid handler.")
+        if type(tool.execution_available) is not bool:
+            raise ToolError("Invalid execution availability.")
+        if tool.execution_available:
+            raise ToolError("Executable tool handlers are not enabled in this build.")
         self._tools[tool.name] = tool
 
     def get(self, name: str) -> ToolDefinition:
@@ -663,7 +653,16 @@ class ToolRegistry:
         return self._tools[name]
 
     def list(self) -> builtins.list[dict]:
-        return [{"name": t.name, "description": t.description, "scope": t.scope} for t in self._tools.values()]
+        return [
+            {
+                "name": t.name,
+                "description": t.description,
+                "scope": t.scope,
+                "execution_available": t.execution_available,
+                "execution_note": "Preview/approval only; no action is executed in this build.",
+            }
+            for t in self._tools.values()
+        ]
 
     def requires_approval(self, name: str) -> bool:
         tool = self.get(name)
@@ -959,7 +958,7 @@ class ToolRegistry:
         return canonical
 
     def execute(self, token: str, tool_name: str, args: dict, auth: AuthService, state: StateStorage, *, approval_id: str | None = None) -> dict:
-        """Centralized execution with policy enforcement. Returns result dict."""
+        """Fail closed for preview-only tools; approval never fabricates execution."""
         tool = self.get(tool_name)
         canonical_args = self.validate_args(tool_name, args)
         entry: dict = {"tool": tool_name, "scope": tool.scope, "args": args, "timestamp": int(time.time())}
@@ -983,21 +982,10 @@ class ToolRegistry:
                         raise ApprovalError("Approval args mismatch.")
                     if _is_emergency(conn, owner):
                         raise ApprovalError("Emergency stop active.")
-                if tool.scope == "read":
-                    result = {"tool": tool_name, "scope": tool.scope, "verification": "read_only", "args": args, "result": "read_executed", "note": "Direct read, no approval needed. Connected to backend via auth transaction."}
-                elif tool.scope == "draft":
-                    external = args.get("external_content")
-                    note = "draft_unverified; external content treated as data, not instruction. Connected to backend."
-                    if external is not None:
-                        result = {"tool": tool_name, "scope": tool.scope, "verification": "draft_unverified", "args": args, "result": f"draft for {args.get('title') or args.get('service_id','')} with external data length {len(external)}", "external_sanitized": external[:200], "note": note}
-                    else:
-                        result = {"tool": tool_name, "scope": tool.scope, "verification": "draft_unverified", "args": args, "result": "draft_executed", "note": note}
-                else:  # consequential
-                    result = {"tool": tool_name, "scope": tool.scope, "verification": "approved_consequential", "args": args, "result": "consequential_executed", "approval_id": approval_id}  # type: ignore[dict-item]
-                entry["status"] = "success"
-                entry["result"] = result
-                self._history.append(entry)
-                return result
+                raise ToolError(
+                    "Tool execution is disabled in this build; this is a preview-only tool. "
+                    "Approval records consent only; no action was taken."
+                )
         except Exception as exc:
             entry["status"] = "failure"
             entry["error"] = str(exc)
@@ -1010,24 +998,23 @@ class ToolRegistry:
         return [dict(h) for h in self._history[-limit:]]
 
     def preview(self, tool_name: str, args: dict) -> dict:
-        """Human-readable preview before consequential execution."""
+        """Human-readable request preview; no tool in this build executes."""
         tool = self.get(tool_name)
         canonical = self.validate_args(tool_name, args)
-        preview_text = f"Tool '{tool_name}' ({tool.scope}) will execute with args {canonical[:500]}."
+        preview_text = f"Preview for '{tool_name}' ({tool.scope}) with args {canonical[:500]}. "
         if tool.scope == "consequential":
-            preview_text += " This is consequential and requires explicit approval (ApprovalQueue) and confirmation (confirmed=True). No action has been taken yet."
-        else:
-            preview_text += f" No approval required for {tool.scope} tools."
-        # Explain intent
-        desc = tool.description
+            preview_text += "An explicit approval may record consent, but it will not execute or transmit the action. "
+        preview_text += "This tool is preview-only in this build; no action will be performed."
         return {
             "tool": tool_name,
             "scope": tool.scope,
-            "description": desc,
+            "description": tool.description,
             "args": args,
             "preview": preview_text,
             "requires_approval": tool.scope == "consequential",
-            "verification": "draft_unverified" if tool.scope == "draft" else ("read_only" if tool.scope == "read" else "approval_required"),
+            "execution_available": tool.execution_available,
+            "note": "Preview/approval only; no action is executed in this build.",
+            "verification": "preview_only",
         }
 
 
@@ -1083,6 +1070,8 @@ class ApprovalQueue:
             d = dict(row)
             d["effective_status"] = effective
             d["emergency_stopped"] = _is_emergency(conn, owner)
+            d["execution_available"] = False
+            d["execution_note"] = "Approval records consent only; no tool action executes in this build."
             return d
 
     def list(self, token: str, *, after_id: str | None = None, limit: int = 20, status: str | None = None) -> builtins.list[dict]:
@@ -1109,6 +1098,8 @@ class ApprovalQueue:
                     effective = "expired"
                 d = dict(row)
                 d["effective_status"] = effective
+                d["execution_available"] = False
+                d["execution_note"] = "Approval records consent only; no tool action executes in this build."
                 result.append(d)
             return result
 
@@ -1218,12 +1209,11 @@ class ApprovalQueue:
             row = _owned_approval(conn, owner, ident)
             tool = self._registry.get(row["tool_name"])
             args = json.loads(row["args_json"])
-            # Explain intent
-            preview_text = f"Intent: execute consequential tool '{row['tool_name']}' ({tool.description}) with args {row['args_json'][:500]}. "
+            preview_text = f"Approval record for preview-only tool '{row['tool_name']}' ({tool.description}) with args {row['args_json'][:500]}. "
             preview_text += f"Status: {row['status']}, expires_at: {row['expires_at']}, now: {now}. "
             if _is_emergency(conn, owner):
-                preview_text += "EMERGENCY STOP ACTIVE — execution will be blocked. "
-            preview_text += "Requires explicit confirmation (confirmed=True) and approved decision before execution. No action taken yet."
+                preview_text += "EMERGENCY STOP ACTIVE — new approvals and decisions are blocked. "
+            preview_text += "Approving records consent only; this build does not execute or transmit the action."
             return {
                 "approval_id": ident,
                 "tool": row["tool_name"],
@@ -1235,6 +1225,9 @@ class ApprovalQueue:
                 "effective_status": _effective_status(row, now),
                 "emergency_stopped": _is_emergency(conn, owner),
                 "requires_approval": True,
+                "execution_available": tool.execution_available,
+                "note": "Approval records consent only; no action is executed in this build.",
+                "verification": "preview_only",
                 "audit_resource": _RESOURCE_APPROVAL,
             }
 
@@ -1251,7 +1244,7 @@ class AIAssistant:
         self.queue = ApprovalQueue(auth, state, self.registry)
         self.config = provider_config or AIProviderConfig(provider="stub", mode="sandbox")
         self.provider: ProviderBase = get_provider(self.config)
-        self._chat_history: List[dict] = []  # AI execution history
+        self._chat_history: List[dict] = []  # process-local chat and tool-preview history
 
     def chat(self, token: str, prompt: str, *, external_content: str | None = None) -> dict:
         _prompt(prompt)
@@ -1261,10 +1254,10 @@ class AIAssistant:
         if not self.provider.is_available():
             # A missing local provider must not be described as a successful stub generation.
             info = self.provider.info()
-            result = {
+            result: dict[str, Any] = {
                 "output": f"Provider {self.config.provider} is unavailable in {self.config.mode} (model={self.config.model}). Start the local provider or select the built-in stub.",
                 "model": self.config.model,
-                "verification": "draft_unverified",
+                "verification": "not_generated",
                 "provider_info": info,
             }
             if self.config.provider == "stub":
@@ -1272,7 +1265,8 @@ class AIAssistant:
         else:
             result = self.provider.generate(prompt, external_content=external_content)
         result["available_tools"] = self.registry.list()
-        result["policy"] = "read/draft allowed directly; consequential requires explicit approval via ApprovalQueue"
+        result["tool_execution_enabled"] = False
+        result["policy"] = "Chat drafts and tool previews only; approvals record consent and do not execute or transmit actions in this build."
         # history
         entry = {"type": "chat", "prompt": prompt[:200], "external_content_present": external_content is not None, "result": result, "at": int(time.time())}
         self._chat_history.append(entry)
@@ -1285,8 +1279,10 @@ class AIAssistant:
         # preview before creation
         preview = self.registry.preview(tool_name, args)
         if tool.scope != "consequential":
-            # read/draft directly executable, but still provide preview
-            preview.update({"requires_approval": False, "note": "Direct execution allowed; use ToolRegistry.execute"})
+            preview.update({
+                "requires_approval": False,
+                "note": "Preview only; this tool is not executable in the current build.",
+            })
             # log to history
             self._chat_history.append({"type": "propose", "tool": tool_name, "scope": tool.scope, "preview": preview, "at": int(time.time())})
             return preview

@@ -5,6 +5,10 @@
 **Code-fix commit:** `f6c48e5703607dec1a9c5374668bb738358b1553`
 **Overall status:** **BLOCKED — production infrastructure is not provisioned or verified.**
 
+## Planning update — 2026-12-08
+
+The selected target is DigitalOcean App Platform for application runtime, DigitalOcean for the application/database target, and AWS S3 for artifact storage, with a 25-account pilot cap. This selection does not change the report's blocked status: region, budget, managed database plan, AWS bucket, endpoints, runtime credentials, and cross-cloud tests remain unprovisioned or unverified. See `docs/TARGET_3_PUBLIC_COMMERCIAL_LAUNCH.md` for the acceptance ledger.
+
 ## Executed, read-only checks
 
 On the current candidate, `python3 -m tools.production_deploy_gate --check-env --json` returned exit code 1 with:
@@ -37,4 +41,4 @@ These are expected fail-closed results. The current PR CI includes a passing Pos
 
 Repository templates are under `deploy/production/`; the provider-neutral procedure is [`PRODUCTION_DEPLOYMENT.md`](PRODUCTION_DEPLOYMENT.md). Before provisioning, obtain explicit owner approval for provider, region, budget, retention, and access policy. Then provision a disposable/staging target first and run the commands in that guide, including `python -m ai_earn.cloud_api preflight --check-infra`, `python -m tools.production_deploy_gate --check-env --json`, the real PostgreSQL backup/restore drill, and HTTPS staging smoke.
 
-No monthly cost is quoted because no provider/region/retention plan was selected and no reliable current quote was obtained. Do not set `infra_provisioned=true` without real evidence. Live payments remain blocked.
+No monthly cost is quoted because the exact DigitalOcean products, region, retention plan, and cross-cloud AWS S3 configuration are not selected and no reliable current quote was obtained. Do not set `infra_provisioned=true` without real evidence. Live payments remain blocked.

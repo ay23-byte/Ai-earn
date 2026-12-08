@@ -1,6 +1,6 @@
 # Payments — Ai-earn (2026-11-22; local payment boundary)
 
-**Status:** Local finance records and sandbox provider HMAC workflows are implemented; **live provider transactions remain blocked** and no card data is stored. Razorpay/Stripe configurations are sandbox candidates, not verified merchant integrations. PR #69 adds server-side payment verification guardrails.
+**Status:** Local finance records and sandbox provider HMAC workflows are implemented; **live provider transactions remain blocked** and no card data is stored. Razorpay is selected as the future live-provider evaluation target, but it is not an approved or verified merchant integration; Razorpay/Stripe flows in this repository remain sandbox-only. PR #69 adds server-side payment verification guardrails.
 
 ## Current finance and verification behavior (after PR #69)
 
@@ -37,9 +37,9 @@
 
 Manual settled records may carry an operator verification annotation, but this is not independent settlement evidence. Provider-backed records remain sandbox-only and do not become verified income. Any live provider treatment remains blocked by M11.
 
-## Future provider (Razorpay candidate, per `DECISIONS.md`)
+## Selected future provider target — Razorpay (2026-12-08)
 
-- **Selected but not verified:** Eligibility, KYC, sandbox access, credentials all `NOT STARTED` (blocked, M9 live).
+- **Selected for evaluation only, not approved or enabled:** Eligibility, KYC, production account, sandbox access, and credentials have not been verified; no live credentials or approval have been supplied (M11 remains blocked).
 - **Implemented sandbox (M9 v21):** `PaymentProviders` `ProviderConfig` `provider=razorpay|stripe` `mode=sandbox` `webhook_secret` 32..128, `create_order` local, `handle_webhook` raw-body HMAC before JSON parse (Razorpay hex, Stripe `t=,v1=`), reject extra/duplicate fields, amount/currency strictly equals `payment_provider_orders`, idempotency via `operation_key` + `event_id` `raw_body_hash`, replay 300s, transition `created→authorized→captured→settled→refunded/failed`, `compare_snapshot` `provider_events`, `dashboard` `provider_orders` `sandbox_only`, `reconcile` local-only.
 - **Required before any live (M11 gate):** Real Razorpay/Stripe webhook secret verified against live provider, `live` mode enablement after explicit approval, settlement polling, bank reconciliation, `PAYMENTS.md` checklist signed, `live` transactions still blocked.
 

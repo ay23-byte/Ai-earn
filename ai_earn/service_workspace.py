@@ -927,6 +927,11 @@ class Proposals:
         follow_up_at: int = 0,
         notes: str = "",
     ) -> str:
+        """Record a manually completed external submission; never sends the proposal.
+
+        Callers must submit the proposal through the destination themselves before
+        using this local workflow transition.
+        """
         pid = _input(_record_id, proposal_id)
         key = _input(_key, operation_key)
         channel_v = _input(_submission_channel, channel)

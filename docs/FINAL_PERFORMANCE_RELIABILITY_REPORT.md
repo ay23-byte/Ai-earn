@@ -30,8 +30,8 @@ The preceding exact code/test candidate `64a97f81593a77ba8c783dca6e24f36946702c1
 
 | Target / scenario | Status |
 |---|---|
-| HTTP 5xx rate <= 1% | NOT VERIFIED on a production target; no production 5xx measurement. |
-| HTTP p95 <= 2000 ms | Local synthetic p95 was 63.567 ms; production-target load test and SLO compliance NOT VERIFIED. |
+| Pilot HTTP 5xx rate <= 1% (after >= 20 requests) | NOT VERIFIED on a production target; no production 5xx measurement. |
+| Pilot HTTP p95 < 1500 ms | Local synthetic p95 was 63.567 ms; production-target load test and pilot SLO compliance NOT VERIFIED. |
 | Critical alerts = 0 | Local synthetic benchmark reported 0; live monitoring and alert delivery NOT VERIFIED. |
 | Expired worker leases = 0 | Exactly-once check passed for 9 synthetic jobs; production queue/lease monitoring NOT VERIFIED. |
 | Concurrent tenants, queue backlog, memory/CPU/storage growth | 3 synthetic tenants exercised; production workload and resource growth NOT VERIFIED. |

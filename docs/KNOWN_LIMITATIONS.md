@@ -1,6 +1,6 @@
 # Known Limitations — Ai-earn (2026-11-30, Schema v33)
 
-This document lists verified functional, security, and operational boundaries of the current Ai-earn codebase (`arena/9f34c88e-ai-earn` from `main` `d2d4e89`).
+The numbered limitations were originally recorded against historical baseline `arena/9f34c88e-ai-earn` / `main` `d2d4e89`. The post-merge current-main status and new audit findings are appended below; consult that section for the present release posture.
 
 1. **Live Payments Disabled (`live_blocked: true`):**
    - `ProviderConfig(mode="live")` raises `ProviderError` in `ai_earn/payment_providers.py`.
@@ -21,6 +21,12 @@ This document lists verified functional, security, and operational boundaries of
 7. **Estimated Cost Telemetry Only:**
    - `ObservabilityCollector` cost metrics (`cost_basis: "local_telemetry"`, `estimated_only: true`) track local runtime units and `ai_token_usage`; reconcile actual spend against cloud/AI provider billing dashboards.
 
-## Subsequent candidate update — 2026-12-07
+## Historical pre-merge candidate snapshot — 2026-12-07 (preserved; superseded below)
 
 The historical baseline above is `arena/9f34c88e-ai-earn` / `d2d4e89`; do not mistake it for the current PR candidate. Follow-up PR [#122](https://github.com/ay23-byte/Ai-earn/pull/122) is open at tested head `64a97f81593a77ba8c783dca6e24f36946702c15` (code fixes in `f6c48e5703607dec1a9c5374668bb738358b1553`) and contains two regression-tested corrections: average project value now rounds exact integer-paise aggregates half-up, and browser revenue CSV fields are quoted/escaped with formula-like text neutralized. All configured CI including Windows 3.11/3.13 passed; human review is not recorded. Current `production_deploy_gate`/Cloud API preflight confirm infrastructure is still unprovisioned; external pentest, physical Windows/NVDA walkthrough, real-user pilot and M11 remain pending/blocked. No live payments are enabled. See [`FINAL_CODE_AUDIT.md`](FINAL_CODE_AUDIT.md) and the other `FINAL_*_REPORT.md` files for candidate-specific evidence.
+
+## Current-main status and additional audit findings
+
+PR #122 is now merged; current `main` is `9872a620d9498a261b797c1b2d732b0796fcb73b`. Exact-SHA Python CI passed six jobs and Cloud Staging CI passed three. The isolated Compose smoke/failover passed, but the successful deploy-hook job does not prove a remote deployment because its workflow can cleanly skip when `STAGING_DEPLOY_WEBHOOK` is unset; the log was unavailable. No remote staging deployment or sustained soak is verified. Production infrastructure remains unprovisioned, external pentest not performed, physical Windows/NVDA and human accessibility walkthrough incomplete, real-user pilot incomplete, and M11 unsigned. `ready_for_controlled_staging_soak` is true; `ready_for_public_launch` is false; keep `live_blocked: true`. See [`CURRENT_RELEASE_CHECKPOINT.md`](CURRENT_RELEASE_CHECKPOINT.md).
+
+**Customer CSV import idempotency is key-scoped, not content deduplication.** `Customers.import_csv` derives per-row operation keys from the caller's prefix, row index, and normalized-row digest. Repeating the same rows in the same order with the same prefix returns the same customer IDs and does not add duplicate records (covered by `tests.test_followups.FollowupTests.test_csv_import_export`). A different prefix, changed row, or changed row position may produce new records; there is no natural-key deduplication, and the response's `created` list includes IDs returned by an idempotent replay. The current audit branch now validates the full CSV before writing and commits all rows in one state transaction, so validation or storage failure rolls back the batch. The HTTP route derives the prefix from `Idempotency-Key`; this branch's dashboard reuses its key for an unchanged payload while a request is pending or failed, then clears it after success. These atomicity and UI retry improvements are local audit changes, not part of the main SHA above. A browser reload before the outcome is confirmed loses this in-memory key, so cross-reload retries are not guaranteed idempotent. This remains a scoped, request-key guarantee—not exactly-once or cross-import deduplication.

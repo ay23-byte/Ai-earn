@@ -62,6 +62,16 @@ def run_harness(
 
     targets = [p for p in (providers or list(_ALL_PROVIDERS)) if p in _ALL_PROVIDERS]
     selected = [p for p in targets if p in avail]
+    missing = [p for p in targets if p not in avail]
+    if require_configured and missing:
+        return {
+            "ok": False,
+            "skipped": False,
+            "configured_providers": avail,
+            "missing_providers": missing,
+            "results": [],
+            "message": f"Credentials are not configured for requested provider(s): {', '.join(missing)}.",
+        }
     if not selected:
         return {
             "ok": not require_configured,
@@ -153,7 +163,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Controlled marketplace live test-store verification harness.")
     parser.add_argument("--provider", action="append", dest="providers", help="Target provider(s) (shopify, etsy, gumroad, lemonsqueezy)")
     parser.add_argument("--allow-live-write", action="store_true", help="Create a draft-only test listing and verify GET read-back")
-    parser.add_argument("--require-configured", action="store_true", help="Fail if no marketplace credentials are configured")
+    parser.add_argument(
+        "--require-configured",
+        action="store_true",
+        help="Fail if any requested provider lacks credentials",
+    )
     args = parser.parse_args(argv)
     report = run_harness(
         providers=args.providers,

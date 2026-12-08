@@ -302,7 +302,10 @@ class DashboardPR7HTTPEndToEndTests(unittest.TestCase):
         self.assertEqual(edited["price_paise"], 200000)
 
         self.owner.post(f"/api/v1/workspace/proposals/{prop_id}/actions/approve")
-        self.owner.post(f"/api/v1/workspace/proposals/{prop_id}/actions/send")
+        self.owner.post(
+            f"/api/v1/workspace/proposals/{prop_id}/actions/send",
+            {"submitted_externally": True, "submission_ref": "synthetic-pr7-submission"},
+        )
         self.owner.post(f"/api/v1/workspace/proposals/{prop_id}/actions/accept")
 
         # 2. Order -> Invoice -> Payment (settled, unverified)

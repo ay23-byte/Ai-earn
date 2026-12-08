@@ -242,7 +242,7 @@ docker compose -f docker-compose.staging.yml run --rm --no-deps \
 - **Readiness & Health:**
   - `GET /healthz` — process liveness probe.
   - `GET /readyz` — fail-closed PostgreSQL + Auth + S3 readiness probe returning `schema_version`, `db_latency_ms`, `storage_ok`, and `storage_latency_ms` (`503` if degraded).
-- **Protected Ops Metrics & Alerts** (require Host allowlist + TLS + either an authenticated session cookie or `Authorization: Bearer <AI_EARN_OPS_TOKEN>` with length `>= 32`):
+- **Protected Ops Metrics & Alerts** (require Host allowlist + TLS; production requires the exclusive `Authorization: Bearer <AI_EARN_OPS_TOKEN>` token with length `32..128`. Session-cookie fallback is development-only; missing production configuration returns `503` and production validation blocks startup):
   - `GET /api/v1/ops/metrics` — full JSON snapshot (HTTP p50/p95/p99 latency & 4xx/5xx error rate, worker cycle & queue depth/age/expired-lease counts, DB/S3 health & latency, local cost/usage telemetry, active alerts).
   - `GET /api/v1/ops/metrics.prom` — Prometheus text exposition (`ai_earn_db_up`, `ai_earn_db_probe_latency_ms`, `ai_earn_storage_up`, `ai_earn_http_requests_total`, `ai_earn_http_errors_5xx_total`, `ai_earn_http_latency_ms_p95`, `ai_earn_worker_queue_depth`, `ai_earn_worker_expired_leases`, `ai_earn_estimated_cost_paise`, `ai_earn_alerts_active`).
   - `GET /api/v1/ops/alerts` — active threshold alerts and severity summary.
@@ -266,8 +266,8 @@ python -m tools.ops_status --check-alerts --dispatch-alerts
 |---|---|---|---|
 | `db_unavailable` | `critical` (P1) | `health.db_ok == False` | Check managed PostgreSQL connectivity, TLS `sslmode=verify-full`, `ai_earn_app` role grants, and connection limits. Run `python -m ai_earn.cloud_api preflight --check-live`. |
 | `storage_unavailable` | `critical` (P1) | `health.storage_ok == False` | Verify S3 bucket reachability, IAM role credentials, KMS key policy, and `AI_EARN_S3_*` env vars. |
-| `http_5xx_rate_high` | `critical` (P1) | `> 5%` (`>= 20` reqs) | Inspect redacted `http_error` logs by `request_id`; check recent deploy SHA, DB readiness, and roll back via `cloud_production.yml` (`action=rollback`) if persistent. |
-| `http_p95_latency_high` | `warning` (P2) | `p95 > 1500ms` | Compare `db_latency_ms` vs `storage_latency_ms` in `/readyz` and `/api/v1/ops/metrics` (`routes` breakdown) to isolate slow query vs S3 latency. |
+| `http_5xx_rate_high` | `critical` (P1) | `> 1%` (`>= 20` reqs; pilot SLO) | Inspect redacted `http_error` logs by `request_id`; check recent deploy SHA, DB readiness, and roll back via `cloud_production.yml` (`action=rollback`) if persistent. |
+| `http_p95_latency_high` | `warning` (P2) | `p95 >= 1500ms` (pilot target is below 1,500ms) | Compare `db_latency_ms` vs `storage_latency_ms` in `/readyz` and `/api/v1/ops/metrics` (`routes` breakdown) to isolate slow query vs S3 latency. |
 | `worker_queue_backlog` / `worker_queue_stale` | `warning` (P2) | `> 100` queued or `> 300s` old | Verify `worker` container liveness (`docker compose ps`), check `worker_job_failed` logs, and scale worker replica or pause noisy schedule (`POST /api/v1/worker/schedules/{id}/pause`). |
 | `worker_expired_leases_detected` / `worker_failed_jobs_high` | `warning` (P2) | `>= 1` expired / `>= 5` failed | Confirm automatic lease recovery in next `CloudWorker.claim_next_job()` cycle; inspect failed job `failure_class` (`transient` vs `permanent`). See Runbook 11. |
 
@@ -291,5 +291,5 @@ python -m tools.release_bundle --skip-load-benchmark --output /tmp/release-evide
 python -m tools.release_bundle --verify /tmp/release-evidence.json --json
 ```
 
-- When `AI_EARN_OPS_TOKEN` is set in production (`>= 32` chars), `/api/v1/ops/{metrics,metrics.prom,alerts,pilot}` require `Authorization: Bearer <AI_EARN_OPS_TOKEN>`.
-- Controlled pilot registration uses `PilotAccessConfig` (`AI_EARN_PILOT_MODE`, `AI_EARN_PILOT_INVITE_CODES`, `AI_EARN_PILOT_MAX_USERS`) and exposes public non-secret status at `GET /api/v1/pilot/policy`.
+- Production requires `AI_EARN_OPS_TOKEN` (`32..128` chars); `/api/v1/ops/{metrics,metrics.prom,alerts,pilot}` accept only `Authorization: Bearer <AI_EARN_OPS_TOKEN>`. A signed-in tenant session is never sufficient.
+- Production API preflight rejects `AI_EARN_PILOT_MODE=off`; invite-only mode requires valid codes and `AI_EARN_PILOT_MAX_USERS`. The cap is enforced in a database transaction serialized across replicas (SQLite `BEGIN IMMEDIATE`, PostgreSQL transaction-scoped advisory lock). Public status remains non-secret at `GET /api/v1/pilot/policy`.

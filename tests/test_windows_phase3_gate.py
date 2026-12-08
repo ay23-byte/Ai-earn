@@ -50,6 +50,16 @@ class WindowsPhase3GateTests(unittest.TestCase):
         self.assertFalse(gate._valid_result(expected, result(count=2, expected_failures=[("case", "reason")]), required, strict))
         self.assertFalse(gate._valid_result(expected, result(count=2, unexpected_successes=["case"]), required, strict))
 
+    def test_optional_pr119_cloud_api_skips_are_explicitly_allowlisted(self):
+        expected = {
+            "tests.test_pr119_phase7_pilot_guardrails.TestPhase7PilotGuardrailsAndTelemetry.test_cloud_api_invite_only_and_user_cap_and_ops_pilot",
+            "tests.test_pr119_phase7_pilot_guardrails.TestPhase7PilotGuardrailsAndTelemetry.test_cloud_api_closed_pilot_mode_blocks_registration",
+            "tests.test_pr119_phase7_pilot_guardrails.TestPhase7PilotGuardrailsAndTelemetry.test_production_cloud_app_factory_rejects_open_registration",
+            "tests.test_pr119_phase7_pilot_guardrails.TestPhase7PilotGuardrailsAndTelemetry.test_registration_cap_is_atomic_across_independent_api_instances",
+            "tests.test_pr119_phase7_pilot_guardrails.TestPhase7PilotGuardrailsAndTelemetry.test_production_ops_endpoints_do_not_fall_back_to_session_auth",
+        }
+        self.assertLessEqual(expected, gate._ALLOWED_FOCUS_SKIPS)
+
     def test_only_explicit_posix_skips_are_permitted(self):
         windows = "tests.test_windows_auth.WindowsAuthenticationTests.test_acl"
         skipped = "tests.test_state_storage.StateStorageTests.test_unsafe_parent_and_symlink_refused"

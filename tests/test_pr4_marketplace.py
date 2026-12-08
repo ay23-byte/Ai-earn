@@ -10,6 +10,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from ai_earn.auth import AccessDenied, AuthService
 from ai_earn.auth_storage import AuthStorage
@@ -427,6 +428,9 @@ class PR4MarketplaceTests(unittest.TestCase):
             skipped = run_harness(require_configured=False)
             self.assertTrue(skipped["ok"])
             self.assertTrue(skipped["skipped"])
+            missing_pair = run_harness(providers=["shopify", "etsy"], require_configured=True)
+            self.assertFalse(missing_pair["ok"])
+            self.assertEqual(missing_pair["missing_providers"], ["shopify", "etsy"])
             self.assertEqual(harness_main(["--require-configured"]), 1)
         finally:
             for k, v in saved.items():
@@ -456,6 +460,15 @@ class PR4MarketplaceTests(unittest.TestCase):
 
         sh_pub = ShopifyAdminPublisher(shop="sandbox-shop", access_token="sh_sandbox_secret", opener=shopify_opener, sleep_fn=lambda _s: None)
         sh_fetch = ShopifyOrdersFetcher(shop="sandbox-shop", access_token="sh_sandbox_secret", opener=shopify_opener, sleep_fn=lambda _s: None)
+        with patch.dict(os.environ, {}, clear=True):
+            partial_pair = run_harness(
+                providers=["shopify", "etsy"],
+                require_configured=True,
+                publishers={"shopify": sh_pub},
+            )
+        self.assertFalse(partial_pair["ok"])
+        self.assertEqual(partial_pair["missing_providers"], ["etsy"])
+
         report = run_harness(
             providers=["shopify"],
             allow_live_write=True,

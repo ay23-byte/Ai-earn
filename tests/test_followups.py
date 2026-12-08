@@ -205,6 +205,39 @@ class FollowupTests(unittest.TestCase):
         self.assertEqual(len(self.followups.list(self.alice_token)), 1)
         self.assertEqual(len(self.followups.list(self.bob_token)), 1)
 
+    def test_csv_export_neutralizes_spreadsheet_formula_cells(self):
+        import csv
+        import io
+
+        self.customers.create(
+            self.alice_token,
+            "=1+1",
+            "+SUM(1,1)",
+            "  -1+1",
+            operation_key="formula_cells",
+        )
+        self.customers.create(
+            self.alice_token,
+            "@SUM(1,1)",
+            "ordinary contact",
+            "ordinary source",
+            operation_key="formula_at_cell",
+        )
+        self.customers.create(
+            self.alice_token,
+            "\ufeff=1+1",
+            "ordinary contact",
+            "ordinary source",
+            operation_key="formula_bom_cell",
+        )
+
+        rows = list(csv.reader(io.StringIO(self.customers.export_csv(self.alice_token))))
+        exported = {row[0]: row for row in rows[1:]}
+        self.assertEqual(exported["'=1+1"], ["'=1+1", "'+SUM(1,1)", "'  -1+1"])
+        self.assertEqual(exported["'@SUM(1,1)"], ["'@SUM(1,1)", "ordinary contact", "ordinary source"])
+        self.assertEqual(exported["'\ufeff=1+1"], ["'\ufeff=1+1", "ordinary contact", "ordinary source"])
+        self.assertEqual(exported["Alice Co"], ["Alice Co", "alice@example.com", "src"])
+
     def test_csv_import_export(self):
         # Export empty
         csv_empty = self.customers.export_csv(self.alice_token)
@@ -229,6 +262,13 @@ class FollowupTests(unittest.TestCase):
         bad_csv = f"name,contact,source\n{long_name},contact,source\n"
         with self.assertRaises(Exception):
             self.customers.import_csv(self.alice_token, bad_csv, operation_key_prefix="imp3")
+        # Validation failure in a later row must not leave an earlier row committed.
+        partial_csv = f"name,contact,source\nPartial Client,partial@example.com,import\n{long_name},bad@example.com,import\n"
+        count_before_partial_import = len(self.customers.list(self.alice_token))
+        with self.assertRaises(Exception):
+            self.customers.import_csv(self.alice_token, partial_csv, operation_key_prefix="imp_partial")
+        self.assertEqual(len(self.customers.list(self.alice_token)), count_before_partial_import)
+        self.assertNotIn("Partial Client", self.customers.export_csv(self.alice_token))
         # CSV isolation: bob's import doesn't affect alice
         csv_bob = "name,contact,source\nBob2,bob2@example.com,src\n"
         res_bob = self.customers.import_csv(self.bob_token, csv_bob, operation_key_prefix="imp1")

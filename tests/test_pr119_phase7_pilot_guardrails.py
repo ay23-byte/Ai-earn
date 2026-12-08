@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import os
 from pathlib import Path
+import threading
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -24,6 +26,7 @@ from ai_earn.production_config import validate_cloud_production
 from ai_earn.service_workspace import Proposals
 from ai_earn.services import Services
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage
+from ai_earn.storage.postgres_backend import PostgresAuthStorage, PostgresConnectionAdapter
 from ai_earn.worker.cloud_worker import CloudWorker
 from tools.pilot_status import main as pilot_status_main
 
@@ -113,18 +116,78 @@ class TestPhase7PilotGuardrailsAndTelemetry(unittest.TestCase):
         bad = {c.id: c for c in validate_cloud_production({**base_env, "AI_EARN_PILOT_MODE": "invite_only"})}
         self.assertFalse(bad["cloud_pilot_policy"].passed)
 
-        good = {
+        open_registration = {
             c.id: c
+            for c in validate_cloud_production({**base_env, "AI_EARN_PILOT_MODE": "off"})
+        }
+        self.assertFalse(open_registration["cloud_pilot_policy"].passed)
+
+        missing_cap = {
+            c.id
             for c in validate_cloud_production(
                 {
                     **base_env,
                     "AI_EARN_PILOT_MODE": "invite_only",
                     "AI_EARN_PILOT_INVITE_CODES": "pilot-invite-alpha-01",
-                    "AI_EARN_PILOT_MAX_USERS": "20",
                 }
             )
+            if not c.passed
         }
+        self.assertIn("cloud_pilot_policy", missing_cap)
+
+        pilot_env = {
+            **base_env,
+            "AI_EARN_PILOT_MODE": "invite_only",
+            "AI_EARN_PILOT_INVITE_CODES": "pilot-invite-alpha-01",
+            "AI_EARN_PILOT_MAX_USERS": "20",
+        }
+        good = {c.id: c for c in validate_cloud_production(pilot_env)}
         self.assertTrue(good["cloud_pilot_policy"].passed)
+        self.assertTrue(good["ops_auth"].passed)
+
+        missing_ops = {
+            c.id: c
+            for c in validate_cloud_production(
+                {key: value for key, value in pilot_env.items() if key != "AI_EARN_OPS_TOKEN"}
+            )
+        }
+        self.assertFalse(missing_ops["ops_auth"].passed)
+
+    @unittest.skipIf(TestClient is None, "fastapi/httpx not installed")
+    def test_production_cloud_app_factory_rejects_open_registration(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            _, _, state_store, auth = _setup_stores(tmp)
+            env = {
+                "AI_EARN_ENV": "production",
+                "AI_EARN_ALLOWED_HOSTS": "testserver",
+                "AI_EARN_ALLOWED_ORIGINS": "https://testserver",
+            }
+            with self.assertRaises(CloudSecurityError):
+                create_cloud_app(
+                    auth,
+                    state_store,
+                    security_config=load_cloud_security_config(env),
+                    environ=env,
+                )
+
+    def test_postgres_pilot_capacity_lock_is_transaction_scoped_and_first(self) -> None:
+        class RecordingConnection:
+            def __init__(self) -> None:
+                self.calls: list[tuple[str, tuple[object, ...]]] = []
+
+            def execute(self, sql: str, params: tuple[object, ...] = ()) -> object:
+                self.calls.append((sql, params))
+                return object()
+
+        raw = RecordingConnection()
+        adapter = PostgresConnectionAdapter(raw)  # type: ignore[arg-type]
+        storage = object.__new__(PostgresAuthStorage)
+        storage.lock_account_registration_capacity(adapter)
+
+        self.assertEqual(raw.calls[0], ("SET TRANSACTION ISOLATION LEVEL READ COMMITTED", ()))
+        self.assertEqual(raw.calls[1][0], "SELECT pg_advisory_xact_lock(%s)")
+        self.assertEqual(len(raw.calls[1][1]), 1)
+        self.assertIsInstance(raw.calls[1][1][0], int)
 
     def test_collect_pilot_telemetry_anonymized_activation_funnel(self) -> None:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -227,9 +290,17 @@ class TestPhase7PilotGuardrailsAndTelemetry(unittest.TestCase):
         compose_txt = (_ROOT / "deploy" / "production" / "docker-compose.prod.yml").read_text(encoding="utf-8")
         for var in ("AI_EARN_PILOT_MODE", "AI_EARN_PILOT_INVITE_CODES", "AI_EARN_PILOT_MAX_USERS"):
             self.assertGreaterEqual(compose_txt.count(var), 2)
+        self.assertNotIn("${AI_EARN_PILOT_MODE:-off}", compose_txt)
+        self.assertNotIn("${AI_EARN_OPS_TOKEN:-}", compose_txt)
+        self.assertGreaterEqual(compose_txt.count("${AI_EARN_PILOT_MODE:?"), 2)
+        self.assertGreaterEqual(compose_txt.count("${AI_EARN_OPS_TOKEN:?"), 2)
+        self.assertGreaterEqual(compose_txt.count("${AI_EARN_PILOT_MAX_USERS:-25}"), 2)
 
         playbook = (_ROOT / "docs" / "PHASE_7_PILOT_PLAYBOOK.md").read_text(encoding="utf-8")
         self.assertIn("AI_EARN_PILOT_MODE", playbook)
+        self.assertIn("DigitalOcean", playbook)
+        self.assertIn("AI_EARN_PILOT_MAX_USERS", playbook)
+        self.assertIn("25", playbook)
         self.assertIn("/api/v1/ops/pilot", playbook)
         self.assertIn("live_blocked: true", playbook)
 
@@ -360,6 +431,90 @@ class TestPhase7PilotGuardrailsAndTelemetry(unittest.TestCase):
             )
             self.assertEqual(res.status_code, 403)
             self.assertEqual(res.json()["error"]["code"], "registration_closed")
+
+    @unittest.skipIf(TestClient is None, "fastapi/httpx not installed")
+    def test_registration_cap_is_atomic_across_independent_api_instances(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            _, auth_store, state_store, auth_a = _setup_stores(tmp)
+            auth_b = AuthService(AuthStorage(auth_store.path))
+            env = {
+                "AI_EARN_ALLOWED_HOSTS": "testserver",
+                "AI_EARN_ALLOWED_ORIGINS": "https://testserver",
+                "AI_EARN_ALLOW_INSECURE_HTTP_COOKIES": "1",
+                "AI_EARN_PILOT_MODE": "invite_only",
+                "AI_EARN_PILOT_INVITE_CODES": "multi-replica-pilot-code-01",
+                "AI_EARN_PILOT_MAX_USERS": "1",
+            }
+            security = load_cloud_security_config(env)
+            pilot = load_pilot_access_config(env)
+            apps = [
+                create_cloud_app(
+                    auth_a,
+                    state_store,
+                    security_config=security,
+                    pilot_config=pilot,
+                    environ=env,
+                ),
+                create_cloud_app(
+                    auth_b,
+                    state_store,
+                    security_config=security,
+                    pilot_config=pilot,
+                    environ=env,
+                ),
+            ]
+            barrier = threading.Barrier(2)
+
+            def register(app: object, username: str) -> tuple[int, str]:
+                assert TestClient is not None
+                with TestClient(app, base_url="https://testserver") as client:
+                    csrf = client.get("/api/v1/csrf").json()["data"]["csrf_token"]
+                    barrier.wait(timeout=10)
+                    response = client.post(
+                        "/api/v1/auth/register",
+                        json={
+                            "username": username,
+                            "password": "AtomicPilotPass!1234",
+                            "invite_code": "multi-replica-pilot-code-01",
+                        },
+                        headers={"Origin": "https://testserver", "X-CSRF-Token": csrf},
+                    )
+                    return response.status_code, response.json()["error"]["code"] if not response.json()["ok"] else "ok"
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(register, apps, ("replica_user_a", "replica_user_b")))
+
+            self.assertEqual(sorted(code for _, code in results), ["ok", "pilot_capacity_reached"])
+            self.assertEqual(sorted(status for status, _ in results), [201, 403])
+            with auth_store.transaction() as conn:
+                count = int(conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0])
+            self.assertEqual(count, 1)
+
+    @unittest.skipIf(TestClient is None, "fastapi/httpx not installed")
+    def test_production_ops_endpoints_do_not_fall_back_to_session_auth(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            _, _, state_store, auth = _setup_stores(tmp)
+            with patch("ai_earn.auth.PASSWORD_ITERATIONS", 1000):
+                auth.register("ops_tenant", "OpsTenantPass!1234")
+                session_token = auth.login("ops_tenant", "OpsTenantPass!1234")
+            env = {
+                "AI_EARN_ENV": "production",
+                "AI_EARN_ALLOWED_HOSTS": "testserver",
+                "AI_EARN_ALLOWED_ORIGINS": "https://testserver",
+                "AI_EARN_PILOT_MODE": "closed",
+            }
+            security = load_cloud_security_config(env)
+            app = create_cloud_app(
+                auth,
+                state_store,
+                security_config=security,
+                environ=env,
+            )
+            with TestClient(app, base_url="https://testserver") as client:
+                client.cookies.set(security.session_cookie_name, session_token, path="/")
+                response = client.get("/api/v1/ops/metrics")
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.json()["error"]["code"], "ops_auth_unavailable")
 
 
 if __name__ == "__main__":

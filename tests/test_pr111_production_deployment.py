@@ -48,6 +48,10 @@ def _valid_prod_env() -> dict[str, str]:
         "AI_EARN_S3_REGION": "ap-south-1",
         "AI_EARN_S3_SSE": "aws:kms",
         "AI_EARN_S3_KMS_KEY_ID": "alias/ai-earn-prod-s3",
+        "AI_EARN_PILOT_MODE": "invite_only",
+        "AI_EARN_PILOT_INVITE_CODES": "prod-pilot-invite-code-01",
+        "AI_EARN_PILOT_MAX_USERS": "25",
+        "AI_EARN_OPS_TOKEN": "prod-ops-token-value-0123456789-ABCD",
     }
 
 
@@ -135,6 +139,27 @@ class TestCloudProductionValidation(unittest.TestCase):
         self.assertTrue(summary["ok"], json.dumps(summary, indent=2))
         self.assertTrue(summary["infra_provisioned"])
         self.assertTrue(summary["live_blocked"])
+
+    def test_api_only_production_controls_do_not_leak_into_worker_and_migration_roles(self) -> None:
+        env = {
+            key: value
+            for key, value in _valid_prod_env().items()
+            if key
+            not in {
+                "AI_EARN_PILOT_MODE",
+                "AI_EARN_PILOT_INVITE_CODES",
+                "AI_EARN_PILOT_MAX_USERS",
+                "AI_EARN_OPS_TOKEN",
+            }
+        }
+        api_checks = {c.id: c for c in validate_cloud_production(env)}
+        self.assertFalse(api_checks["cloud_pilot_policy"].passed)
+        self.assertFalse(api_checks["ops_auth"].passed)
+
+        role_checks = {c.id: c for c in validate_cloud_production(env, include_api_controls=False)}
+        self.assertNotIn("cloud_pilot_policy", role_checks)
+        self.assertNotIn("ops_auth", role_checks)
+        self.assertTrue(all(check.passed for check in role_checks.values()))
 
     def test_cloud_production_validation_fails_closed_and_redacts_secrets(self) -> None:
         base = _valid_prod_env()
@@ -277,6 +302,10 @@ class TestProductionDeploymentGateAndManifests(unittest.TestCase):
             self.assertTrue(report["ok"], json.dumps(report, indent=2))
             self.assertFalse(report["infra_provisioned"])
             self.assertTrue(report["live_blocked"])
+            guards = report["checks"]["fail_closed_guards"]
+            self.assertTrue(guards["rejects_open_registration"])
+            self.assertTrue(guards["rejects_unbounded_invite_cohort"])
+            self.assertTrue(guards["requires_dedicated_ops_token"])
             self.assertEqual(prod_gate_cli(["--json"]), 0)
             # Strict --check-env must fail closed when production env is unprovisioned
             self.assertEqual(prod_gate_cli(["--check-env", "--json"]), 1)

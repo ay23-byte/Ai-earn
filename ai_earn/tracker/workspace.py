@@ -5,7 +5,7 @@ from pathlib import Path
 from ai_earn.auth import AuthService
 from ai_earn.auth_storage import AuthStorage
 from ai_earn.state_storage import StateStorage
-from .helpers import _read, _paise, _key
+from .helpers import _read, _paise, _key, _confirm_yes
 
 
 def handle_workspace(choice, token, stdin, out, **deps):
@@ -224,17 +224,25 @@ def handle_workspace(choice, token, stdin, out, **deps):
                 pid = _read(stdin, out, "Proposal ID: ").strip()
                 cur = proposals.get(token, pid)
                 out.write(f"Current: {cur['title']} | {cur['status']} | ai:{cur['ai_generated']}\n")
-                out.write("Transitions: 1 send  2 accept  3 reject  4 cancel  5 archive\n")
+                out.write("Local statuses only: this tracker never sends a proposal or verifies a client decision.\n")
+                out.write("Transitions: 1 record external submission  2 record client acceptance  3 record client rejection  4 cancel  5 archive\n")
                 tc = _read(stdin, out, "Choice (1-5): ").strip()
                 if tc == "1":
-                    proposals.send(token, pid, operation_key=_key())
-                    out.write("Sent.\n")
+                    if not _confirm_yes(
+                        stdin,
+                        out,
+                        "Have you already submitted this proposal outside Ai-earn? Type YES to record it locally: ",
+                    ):
+                        out.write("No change.\n")
+                    else:
+                        proposals.send(token, pid, operation_key=_key())
+                        out.write("External submission recorded locally; Ai-earn did not send it.\n")
                 elif tc == "2":
                     proposals.accept(token, pid, operation_key=_key())
-                    out.write("Accepted.\n")
+                    out.write("Client acceptance recorded locally.\n")
                 elif tc == "3":
                     proposals.reject(token, pid, operation_key=_key())
-                    out.write("Rejected.\n")
+                    out.write("Client rejection recorded locally.\n")
                 elif tc == "4":
                     proposals.cancel(token, pid, operation_key=_key())
                     out.write("Cancelled.\n")

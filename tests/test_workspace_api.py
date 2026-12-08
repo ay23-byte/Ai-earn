@@ -146,12 +146,43 @@ class WorkspaceAPITests(unittest.TestCase):
             operation_key="comm-key-1",
         )
         self.assertEqual(status, 201)
+        before = len(self.domain.calls)
         status, body = self.api.dispatch(
             "POST", "/api/v1/workspace/communications/c1/actions/send", "session", {},
+            operation_key="comm-send-missing-confirmation",
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("does not transmit", body["error"]["message"])
+        self.assertEqual(len(self.domain.calls), before)
+        status, body = self.api.dispatch(
+            "POST", "/api/v1/workspace/communications/c1/actions/send", "session", {"sent_externally": True},
             operation_key="comm-send-1",
         )
         self.assertEqual(status, 200)
         self.assertEqual(body["data"]["action"], "send")
+        self.assertEqual(self.domain.calls[-1][0], "sent")
+
+    def test_proposal_submission_must_be_manually_confirmed(self):
+        self.api.proposals = self.domain
+        before = len(self.domain.calls)
+        status, body = self.api.dispatch(
+            "POST", "/api/v1/workspace/proposals/p1/actions/send", "session", {},
+            operation_key="proposal-send-missing-confirmation",
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("does not send proposals", body["error"]["message"])
+        self.assertEqual(len(self.domain.calls), before)
+        status, body = self.api.dispatch(
+            "POST",
+            "/api/v1/workspace/proposals/p1/actions/send",
+            "session",
+            {"submitted_externally": True, "submission_ref": "ticket-7"},
+            operation_key="proposal-send-1",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["data"]["action"], "send")
+        self.assertEqual(self.domain.calls[-1][0], "send")
+        self.assertEqual(self.domain.calls[-1][2]["submission_ref"], "ticket-7")
 
     def test_opportunity_archive_and_invoice_lifecycle_actions(self):
         status, body = self.api.dispatch(

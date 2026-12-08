@@ -30,7 +30,7 @@
    - Verified v33 SQLite/PostgreSQL parity (`78` state + `4` auth = `82` tables, `76` RLS tables with `ENABLE/FORCE ROW LEVEL SECURITY`).
    - Verified `create_backup` → `verify_backup` → `encrypt_backup` → `decrypt_backup` → `verify_backup` and `redact_dsn` credential stripping.
 3. **Concurrency & Load Benchmarks (`tools/launch_readiness.py`):**
-   - 3-tenant / 9-job benchmark (`tools.launch_readiness --with-load-benchmark --json`): `ok: true`, `exactly_once_ok: true`, `critical_alerts: 0`, `http_p50_ms: 23.759`, `http_p95_ms: 107.724` (< `2000ms` SLO), `worker_cycle_p95_ms: 390.597`.
+   - 3-tenant / 9-job benchmark (`tools.launch_readiness --with-load-benchmark --json`): `ok: true`, `exactly_once_ok: true`, `critical_alerts: 0`, `http_p50_ms: 23.759`, `http_p95_ms: 107.724` (the historical benchmark used a `< 2000ms` limit; this measured result is also below the current `< 1500ms` pilot target), `worker_cycle_p95_ms: 390.597`.
    - 4-tenant / 16-job benchmark (`run_load_benchmark(tenants=4, jobs_per_tenant=4)`): `ok: true`, `exactly_once_ok: true`, `jobs_completed: 16/16`, `critical_alerts: 0`, `http_p50_ms: 35.336`, `http_p95_ms: 215.751`, `worker_cycle_p95_ms: 333.635`.
 4. **Static Analysis, Accessibility, Security & Release Gates:**
    - `ruff check ai_earn tests tools` (`exit 0`), `mypy` (`173` files, `exit 0`), `mypy --strict` (`55` + `28` files, `exit 0`), `compileall` (`exit 0`), `node --check dashboard/app.js` (`exit 0`).

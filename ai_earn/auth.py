@@ -31,6 +31,10 @@ class AccessDenied(AuthError):
     pass
 
 
+class RegistrationCapacityError(AuthError):
+    """The configured registration cap has been reached."""
+
+
 def _username(value: str) -> str:
     if not isinstance(value, str) or not _USERNAME.fullmatch(value):
         raise AuthError("Username must be 3–32 lowercase ASCII letters, numbers or underscores.")
@@ -106,31 +110,64 @@ class AuthService:
         self.storage = storage
         self.clock = clock
 
-    def register(self, username: str, password: str, display_name: str | None = None) -> str:
+    def register(
+        self,
+        username: str,
+        password: str,
+        display_name: str | None = None,
+        *,
+        max_accounts: int | None = None,
+    ) -> str:
+        """Register an account, optionally enforcing a database-serialized cap.
+
+        ``max_accounts`` is used by the controlled cloud pilot. The capacity lock,
+        account count, and insert all live in the same transaction so concurrent
+        API replicas cannot exceed the cohort limit.
+        """
         username = _username(username)
         secret = _password(password)
         # display_name is UI only, never used for login or isolation
         display_name = _display_name(display_name)
+        if max_accounts is not None and (type(max_accounts) is not int or max_accounts < 1):
+            raise AuthError("Account capacity must be a positive integer.")
         recovery = secrets.token_urlsafe(32)
         result = "ok"
         with self.storage.transaction() as conn:
             now = int(self.clock())
+            if max_accounts is not None:
+                acquire_capacity_lock = getattr(self.storage, "lock_account_registration_capacity", None)
+                if not callable(acquire_capacity_lock):
+                    raise RuntimeError("Atomic account capacity enforcement is unavailable.")
+                # This must be the first database operation in the transaction.
+                # PostgreSQL uses READ COMMITTED before taking its advisory lock;
+                # SQLite's transaction starts with BEGIN IMMEDIATE.
+                acquire_capacity_lock(conn)
             if not _attempt(conn, "register", _subject(username), now):
                 result = "limited"
-            elif conn.execute("SELECT 1 FROM accounts WHERE username=?", (username,)).fetchone():
-                _audit(conn, now, "registration_rejected")
-                result = "exists"
             else:
-                account_id = secrets.token_hex(16)
-                salt = secrets.token_bytes(16)
-                password_hash = _derive(secret, salt, PASSWORD_ITERATIONS)
-                conn.execute(
-                    "INSERT INTO accounts(id,username,display_name,password_salt,password_hash,password_iterations,recovery_hash,created_at) VALUES(?,?,?,?,?,?,?,?)",
-                    (account_id, username, display_name, salt, password_hash, PASSWORD_ITERATIONS, _token_hash(recovery), now),
-                )
-                _audit(conn, now, "registration", account_id)
+                if max_accounts is not None:
+                    row = conn.execute("SELECT COUNT(*) FROM accounts").fetchone()
+                    account_count = int(row[0] or 0) if row is not None else 0
+                    if account_count >= max_accounts:
+                        result = "capacity"
+                if result == "ok" and conn.execute(
+                    "SELECT 1 FROM accounts WHERE username=?", (username,)
+                ).fetchone():
+                    _audit(conn, now, "registration_rejected")
+                    result = "exists"
+                elif result == "ok":
+                    account_id = secrets.token_hex(16)
+                    salt = secrets.token_bytes(16)
+                    password_hash = _derive(secret, salt, PASSWORD_ITERATIONS)
+                    conn.execute(
+                        "INSERT INTO accounts(id,username,display_name,password_salt,password_hash,password_iterations,recovery_hash,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                        (account_id, username, display_name, salt, password_hash, PASSWORD_ITERATIONS, _token_hash(recovery), now),
+                    )
+                    _audit(conn, now, "registration", account_id)
         if result == "limited":
             raise RateLimitError("Too many attempts. Try again later.")
+        if result == "capacity":
+            raise RegistrationCapacityError("Pilot cohort capacity has been reached.")
         if result != "ok":
             raise AuthError("Unable to register this account.")
         return recovery

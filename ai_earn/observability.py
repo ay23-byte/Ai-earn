@@ -40,7 +40,7 @@ def _percentile(sorted_values: list[float], pct: float) -> float:
 class AlertThresholds:
     """Configurable SLO & operational alert thresholds."""
 
-    max_5xx_rate: float = 0.05
+    max_5xx_rate: float = 0.01
     min_5xx_samples: int = 20
     max_p95_latency_ms: float = 1500.0
     max_queue_depth: int = 100
@@ -428,7 +428,7 @@ class ObservabilityCollector:
             )
 
         p95_ms = float(http.get("p95_ms") or 0.0)
-        if total_req >= 5 and p95_ms > cfg.max_p95_latency_ms:
+        if total_req >= 5 and p95_ms >= cfg.max_p95_latency_ms:
             alerts.append(
                 {
                     "id": "http_p95_latency_high",
@@ -437,7 +437,7 @@ class ObservabilityCollector:
                     "current_value": p95_ms,
                     "threshold": cfg.max_p95_latency_ms,
                     "runbook_ref": "docs/OPERATIONAL_RUNBOOKS.md#runbook-12",
-                    "summary": f"HTTP p95 latency {p95_ms}ms exceeds {cfg.max_p95_latency_ms}ms.",
+                    "summary": f"HTTP p95 latency {p95_ms}ms meets or exceeds {cfg.max_p95_latency_ms}ms.",
                 }
             )
 

@@ -6,13 +6,29 @@
 
 This document consolidates the **Phases A–E** acceptance program, clearly separating **automated/in-repo verification (complete)** from **external/physical human sign-off gates (pending operator execution)**.
 
-### Subsequent candidate status — 2026-12-07
+### Historical pre-merge candidate snapshot — 2026-12-07 (preserved; superseded below)
 
 The dated Phase A–E rows below are historical sign-off evidence, not approval for the current candidate. PR [#122](https://github.com/ay23-byte/Ai-earn/pull/122) contains follow-up rounding and CSV-export fixes and remains open at tested head `64a97f81593a77ba8c783dca6e24f36946702c15`; all configured CI, including Windows 3.11/3.13, passed, but no human review decision is recorded. The current local production gate returns `infra_provisioned=false`, `env_ready=false`, `live_blocked=true`; physical Windows/NVDA acceptance, independent pentest, real-user pilot, and human M11 sign-off remain outstanding. Do not treat this addendum or previous Phase A–E automation as commercial launch authorization.
 
+### Current main status after PR #122 merge
+
+Current `main` is `9872a620d9498a261b797c1b2d732b0796fcb73b`; PR #122 is merged, and GitHub records no submitted PR reviews. Exact-SHA CI passed all six Python jobs and all three Cloud Staging workflow jobs. The Compose smoke/failover passed, but the deploy-hook job can exit successfully when `STAGING_DEPLOY_WEBHOOK` is unset, and its log was unavailable during this audit; **no remote staging deployment or sustained soak is verified**.
+
+| Gate | Current status |
+|---|---|
+| Controlled staging | `ready_for_controlled_staging_soak: true` (readiness only); remote deployment/soak not verified |
+| Public launch | `ready_for_public_launch: false` |
+| Production infrastructure | `infra_provisioned: false`, `env_ready: false` |
+| External pentest | Not performed (`external_pentest_completed: false`) |
+| Human acceptance | Physical Windows/NVDA, browser accessibility, and operator recovery walkthrough incomplete; automated CI/axe checks do not close these gates |
+| Real-user pilot | Incomplete |
+| M11/live payments | M11 not signed; offline automated checklist 11/11 is not human approval; retain `live_blocked: true` |
+
+The 2026-12-04 Phase A–E table below remains a dated snapshot. This current update is status evidence only—not commercial launch authorization or production certification. The Target 3 acceptance ledger is `docs/TARGET_3_PUBLIC_COMMERCIAL_LAUNCH.md`; it remains blocked pending independent security assessment, production infrastructure, human acceptance, approved payment configuration, and operational evidence.
+
 ---
 
-## 1. Phase Status Summary (Truthful Boundary)
+## 1. Historical Phase Status Summary (2026-12-04 snapshot; retained)
 
 | Phase | Scope | Automated / Code Status | External / Human Action Required |
 |---|---|---|---|
@@ -55,7 +71,7 @@ python -m tools.release_bundle --verify /tmp/release-evidence.json --expected-sh
 ### 3.1 Operator & Pilot User Onboarding
 1. **Local Desktop Mode:** Follow `docs/USER_GUIDE.md` (`ai_earn auth register` -> `ai_earn tracker init` -> `ai_earn serve` -> `ai_earn onboarding`).
 2. **Hosted Pilot Mode (`AI_EARN_PILOT_MODE=invite_only`):**
-   - Generate cohort invite codes (`12..128` chars) in runtime secrets (`AI_EARN_PILOT_INVITE_CODES`) and set `AI_EARN_PILOT_MAX_USERS`.
+   - Generate cohort invite codes (`12..128` chars) in runtime secrets (`AI_EARN_PILOT_INVITE_CODES`) and set `AI_EARN_PILOT_MAX_USERS=25` for the selected DigitalOcean App Platform pilot target (AWS S3 artifact storage).
    - New users register on `/app.html` (`GET /api/v1/pilot/policy` automatically reveals the `invite_code` input) and complete the core workflow tracked in anonymized form via `GET /api/v1/ops/pilot` (`tools.pilot_status`).
 
 ### 3.2 Production Monitoring & SLO Targets
@@ -64,7 +80,7 @@ python -m tools.release_bundle --verify /tmp/release-evidence.json --expected-sh
   - `GET /api/v1/ops/metrics` & `GET /api/v1/ops/metrics.prom`
   - `GET /api/v1/ops/alerts` & `python -m tools.ops_status --json --check-alerts`
   - `GET /api/v1/ops/pilot?window_days=7` & `python -m tools.pilot_status --json`
-- **SLOs:** `http_5xx_rate <= 0.01`, `http_p95_ms <= 2000`, `critical_alerts == 0`, `expired_leases == 0`.
+- **Pilot SLOs:** `http_5xx_rate <= 0.01` (after at least 20 requests), `http_p95_ms < 1500`, `critical_alerts == 0`, `expired_leases == 0`.
 - **Alert Webhook Safety:** `AI_EARN_ALERT_WEBHOOK_URL` enforces HTTPS and SSRF/no-redirect validation (`validate_alert_webhook_url`).
 
 ### 3.3 Support & Incident Escalation Matrix

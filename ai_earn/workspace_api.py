@@ -1152,12 +1152,23 @@ class WorkspaceAPI:
                 raise WorkspaceAPIError("note is required.")
             return fn(token, ident, operation_key=key, **values)
         if resource == "proposals" and action == "send":
-            return fn(
-                token,
-                ident,
-                operation_key=key,
-                **self._only(payload, {"channel", "submission_ref", "submission_url", "follow_up_at", "notes"}),
+            values = self._only(
+                payload,
+                {"submitted_externally", "channel", "submission_ref", "submission_url", "follow_up_at", "notes"},
             )
+            if values.get("submitted_externally") is not True:
+                raise WorkspaceAPIError(
+                    "Ai-earn does not send proposals externally. Submit it yourself first, then confirm submitted_externally=true to record the submission."
+                )
+            values.pop("submitted_externally")
+            return fn(token, ident, operation_key=key, **values)
+        if resource == "communications" and action == "send":
+            values = self._only(payload, {"sent_externally"})
+            if values.get("sent_externally") is not True:
+                raise WorkspaceAPIError(
+                    "Ai-earn does not transmit messages. Send it outside the app first, then confirm sent_externally=true to record the local status."
+                )
+            return fn(token, ident, operation_key=key)
         if resource == "proposals" and action == "track_submission":
             values = self._only(
                 payload,

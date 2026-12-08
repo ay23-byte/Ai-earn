@@ -142,6 +142,8 @@ def _check_cloud_production_fail_closed() -> dict[str, Any]:
         "artifact_backend",
         "s3_encryption_and_tls",
         "cloud_http_tls_security",
+        "cloud_pilot_policy",
+        "ops_auth",
         "live_payments_blocked",
     }
     ok = (not bad_summary["ok"]) and expected_failed.issubset(failed_ids)

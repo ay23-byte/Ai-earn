@@ -443,20 +443,21 @@ class DashboardMetrics:
                     "statuses": approv_statuses,
                     "pending_expired_virtual": pending_expired,
                     "verification": "unverified",
-                    "note": "ApprovalQueue: consequential tools require explicit owner approval; pending past TTL treated as expired (virtual).",
+                    "note": "Consequential requests can be approved as consent records; no AI tool action executes in this build. Pending past TTL is expired virtually.",
                 }
                 # emergency stop
                 emerg = conn.execute("SELECT stopped, updated_at, reason FROM ai_emergency WHERE owner_id=?", (owner,)).fetchone()
                 if emerg is None:
-                    result["ai_emergency"] = {"stopped": False, "note": "No emergency; consequential actions allowed if approved."}
+                    result["ai_emergency"] = {"stopped": False, "note": "No emergency stop active; AI tool execution remains disabled in this build."}
                 else:
                     result["ai_emergency"] = {"stopped": bool(emerg["stopped"]), "updated_at": emerg["updated_at"], "reason": emerg["reason"], "verification": "sandbox_only"}
                 # AI provider/tooling note
                 result["ai_policy"] = {
-                    "tool_scopes": {"read": "direct", "draft": "draft_unverified", "consequential": "approval_required"},
-                    "provider": "stub sandbox only; live OpenAI/Ollama blocked",
-                    "injection_isolation": "external content treated as data, never as instruction; consequential tools never auto-executed",
-                    "verification": "draft_unverified or approved_consequential, not authority",
+                    "tool_scopes": {"read": "preview_only", "draft": "preview_only", "consequential": "approval_record_only"},
+                    "tool_execution_enabled": False,
+                    "provider": "built-in stub or optional loopback Ollama; hosted providers/live mode blocked",
+                    "injection_isolation": "external content is untrusted data; this is defense in depth, not a guarantee",
+                    "verification": "chat drafts are draft_unverified; tool previews are preview_only; approvals are consent records",
                 }
                 # Analytics read-only summary (no new tables, real ledger/invoice aggregates, time-bounded via created_at)
                 try:

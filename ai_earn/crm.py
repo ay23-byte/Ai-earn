@@ -1148,6 +1148,12 @@ class CRMCommunications:
         operation_key: str,
         approval_id: str | None = None,
     ) -> str:
+        """Record a locally approved send; no email, SMS, or chat is transmitted.
+
+        The caller remains responsible for sending the message through an
+        external channel and should invoke this transition only to record that
+        completed action.
+        """
         cid = _input(_record_id, communication_id)
         key = _input(_key, operation_key)
         if approval_id is not None:

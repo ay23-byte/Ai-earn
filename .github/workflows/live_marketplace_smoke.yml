@@ -4,11 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       provider:
-        description: "Provider to verify (all, shopify, etsy, gumroad, lemonsqueezy)"
+        description: "Provider set to verify (all, shopify_etsy, or one provider)"
         required: false
-        default: "all"
+        default: "shopify_etsy"
         type: choice
         options:
+          - shopify_etsy
           - all
           - shopify
           - etsy
@@ -46,10 +47,12 @@ jobs:
           AI_EARN_GUMROAD_TOKEN: ${{ secrets.AI_EARN_GUMROAD_TOKEN }}
           AI_EARN_LEMONSQUEEZY_API_KEY: ${{ secrets.AI_EARN_LEMONSQUEEZY_API_KEY }}
         run: |
-          args=()
-          if [ "${{ inputs.provider }}" != "all" ]; then
-            args+=(--provider "${{ inputs.provider }}")
-          fi
+          args=(--require-configured)
+          case "${{ inputs.provider }}" in
+            all) ;;
+            shopify_etsy) args+=(--provider shopify --provider etsy) ;;
+            *) args+=(--provider "${{ inputs.provider }}") ;;
+          esac
           if [ "${{ inputs.allow_live_write }}" = "true" ]; then
             args+=(--allow-live-write)
           fi

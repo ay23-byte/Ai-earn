@@ -1,8 +1,8 @@
-# User Guide — Ai-earn (2026-12-04, Schema v33)
+# User Guide — Ai-earn (2026-12-07, Schema v33)
 
-> **Safety Notice:** Local-first mode and controlled Cloud Staging are technically verified (`ready_for_controlled_staging_soak: true`), while **live payments remain blocked (`live_blocked: true`)** until M11 manual sign-off (`docs/PRODUCTION_READINESS.md`). Any sandbox or local invoice/payment record is **unverified** until settled and explicitly confirmed against external evidence.
+> **Safety Notice:** Current-main CI passed isolated Compose staging smoke/failover checks, and the readiness gate reports `ready_for_controlled_staging_soak: true`. This is a readiness decision, not proof of a remote staging deployment or sustained soak. **Live payments remain blocked (`live_blocked: true`)** until M11 human sign-off (`docs/PRODUCTION_READINESS.md`). Any sandbox or local invoice/payment record is **unverified** until settled and explicitly confirmed against external evidence.
 >
-> **Candidate status (2026-12-07):** this guide does not certify a release. All configured GitHub CI checks, including Windows 3.11/3.13, passed on tested PR #122 head `64a97f81593a77ba8c783dca6e24f36946702c15`; human review is not recorded. Production infrastructure, physical Windows/NVDA acceptance, independent security testing, and real-user pilot remain pending. See `docs/CURRENT_RELEASE_CHECKPOINT.md` before any deployment.
+> **Current-main status:** PR #122 is merged at `9872a620d9498a261b797c1b2d732b0796fcb73b`; exact-SHA CI passed all six Python jobs and all three Cloud Staging jobs. Production infrastructure is unprovisioned; the external pentest has not been performed; physical Windows/NVDA and human accessibility walkthroughs are incomplete; the real-user pilot is incomplete; and M11 is unsigned. Public launch remains not ready. See `docs/CURRENT_RELEASE_CHECKPOINT.md`; this guide does not certify a release or authorize deployment.
 
 ## Quick start (POSIX)
 
@@ -36,10 +36,11 @@ When connecting to a hosted staging/pilot Cloud API (`AI_EARN_STORAGE_BACKEND=po
 - **List opportunities:** `6` → optional status/risk filters → pages 50.
 - **Manage opportunity:** `7` → ID → 1 vetted / 2 pursuing / 3 archived / 4 dismissed → YES (transitions `discovered→vetted→pursuing→archived/dismissed` etc).
 - **Ranked opportunities:** `8` → limit (default 20) → draft heuristic (budget desc, risk low→high, deadline asc), unverified.
-- **Add service (v16):** `9` → title → scope → deliverable → price INR → revisions 0-100. Stored as `draft` (unverified catalog, not verified offering).
+- **Add service (v16):** `9` → title → scope → deliverable → price INR → revisions 0-100. Stored as `draft` (unverified catalog, not verified offering). Publishing changes the local catalog status only.
+- **Proposals:** `53` creates a local draft, `54` prepares an unverified AI draft, and `55` lists/manages proposals. “Record external submission” is a local status transition only; the app does not send or upload proposals. Record it only after you submit through the destination yourself.
 - **Add product (v17):** `13` → title → description → version `[A-Za-z0-9._-]` → price INR. Stored as `draft` (unverified).
 - **Add customer (v17):** `16` → name → contact → source. Stored as `lead` (unverified). Then `15` manage product publish/archive, `18` manage customer contacted/converted/rejected. `14`/`17` list with filters.
-- **Add communication (v18):** `19` → customer ID → channel 1-30 → body 1-2000. Stored as `draft` (unverified). `20` list, `21` sent/archive.
+- **Communications (local-only):** `19` creates a message draft; `20` lists records; `21` can mark a message sent only after you have sent it outside Ai-earn and confirm the prompt. Nothing is transmitted by this tracker.
 - **Ledger (v18):** `22` → 1 add (kind income/expense/refund/fee, amount INR, note 0-500), 2 list, 3 net (income - expense - refund - fee, unverified). For 11-concept:
 - **Invoices (v20):** `28` → order ID → creates `draft` (invoice_number auto `INV-...`, amount snapshot). `29` list (status draft/issued/paid/overdue/void + order filter, pages 50). `30` manage → 1 issued (stores PDF stub SHA-256), 2 paid, 3 overdue, 4 void, 5 pdf (prints stub, checks hash) — all require `YES` except pdf.
 - **Ledger 11-concept (v20):** `Ledger.eleven_concepts` / `DashboardMetrics.ledger_11` / `dashboard` `11-CONCEPT` — 11 buckets: proposed, quoted, contracted, invoiced_asserted, invoiced_drafts, invoices_issued (PDF stub), payment_initiated (all unverified), payment_received_verified (`not_implemented` 0), payment_settled (`synthetic`), refunds/expenses/fees (unverified), ledger_net_unverified, net_realized_synthetic = settled(synthetic) - refunds - fees - costs (not bank-verified).
@@ -48,7 +49,7 @@ When connecting to a hosted staging/pilot Cloud API (`AI_EARN_STORAGE_BACKEND=po
 - **Provider sandbox (v21):** `31` create order (amount INR, generates `order_...` sandbox), `32` list (provider/status filters), `33` webhook (paste JSON + sig, verified HMAC raw-body before parse, amount binding, idempotent event_id).
 - **Connectors (v22):** `46` list (gmail/drive/github/manual, stub sandbox), `47` fetch (choose gmail/drive/github, limit 1-100, bounded normalize, throttle 10/min), `48` import via connector (choose connector + prefix 1-64, limit, `import_from_connector` idempotent, manual fallback).
 - **Analytics (v22):** `42` summary (funnel+conversion+MRR+workload all-time glance), `43` funnel (by-status in window), `44` MRR monthly (ledger income buckets UTC), `45` export CSV (1M cap, header metric,period_from,period_to,value,verification,note).
-- **AI assistant (v22):** `34` list tools (read/draft/consequential), `35` request approval (consequential only, bounded JSON, TTL 15m), `36` list approvals (status filter), `37` decide (approved/rejected, explicit YES), `38` revoke (pending/approved), `39` AI chat (draft_unverified, external content as data, no auto-execution), `40` emergency stop/clear (explicit YES, blocks consequential), `41` execute tool (approval binding, emergency check).
+- **AI assistant:** `34` lists tool previews (all `execution_available=false`), `35` records a consequential approval request, `36` lists approvals, `37` records an approved/rejected consent decision, `38` revokes a request, `39` generates an unverified draft, and `40` controls the approval stop. Choice `41` is disabled. Approval never executes a tool; chat/tool preview history is not persisted, while approval records are.
 - **List services:** `10` → optional status filter draft/published/archived → pages 50.
 - **Manage service:** `11` → ID → 1 publish / 2 archive → YES (transitions `draft→published→archived` etc, `draft→archived` allowed).
 - **Portfolio:** `12` → 1 add item (service ID + title + description) / 2 list items (service filter, pages 50). Items are demo only, linked via FK `service_id`.

@@ -347,7 +347,7 @@ class PR2OpportunityProposalTests(unittest.TestCase):
         st, _ = self._http(
             "POST",
             f"/api/v1/workspace/proposals/{prop_id}/actions/send",
-            {},
+            {"submitted_externally": True},
             session=s1,
             csrf=c1,
         )
@@ -365,7 +365,7 @@ class PR2OpportunityProposalTests(unittest.TestCase):
         st, _ = self._http(
             "POST",
             f"/api/v1/workspace/proposals/{prop_id}/actions/send",
-            {},
+            {"submitted_externally": True},
             session=s1,
             csrf=c1,
         )
@@ -407,7 +407,7 @@ class PR2OpportunityProposalTests(unittest.TestCase):
         st, _ = self._http(
             "POST",
             f"/api/v1/workspace/proposals/{prop_id}/actions/send",
-            {},
+            {"submitted_externally": True},
             session=s1,
             csrf=c1,
         )
@@ -426,6 +426,7 @@ class PR2OpportunityProposalTests(unittest.TestCase):
             "POST",
             f"/api/v1/workspace/proposals/{prop_id}/actions/send",
             {
+                "submitted_externally": True,
                 "channel": "github_comment",
                 "submission_ref": "issue-42-comment-9",
                 "submission_url": "https://github.com/org/repo/issues/42#issuecomment-9",

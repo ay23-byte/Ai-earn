@@ -199,7 +199,17 @@ class WorkspaceHTTPEndToEndTests(unittest.TestCase):
             },
             expected=201,
         )["data"]["id"]
-        self.owner.post(f"/api/v1/workspace/proposals/{proposal_id}/actions/send")
+        send_path = f"/api/v1/workspace/proposals/{proposal_id}/actions/send"
+        missing_confirmation = self.owner.post(send_path, {}, expected=400)
+        self.assertIn("submitted_externally", missing_confirmation["error"]["message"])
+        self.assertEqual(
+            self.owner.get(f"/api/v1/workspace/proposals/{proposal_id}")["data"]["item"]["status"],
+            "draft",
+        )
+        self.owner.post(
+            send_path,
+            {"submitted_externally": True, "submission_ref": "synthetic-e2e-submission"},
+        )
         self.owner.post(f"/api/v1/workspace/proposals/{proposal_id}/actions/accept")
 
         order_id = self.owner.post(
@@ -296,7 +306,14 @@ class WorkspaceHTTPEndToEndTests(unittest.TestCase):
             {"customer_id": customer_id, "channel": "email", "body": "Sent project update"},
             expected=201,
         )["data"]["id"]
-        self.owner.post(f"/api/v1/workspace/communications/{comm_id}/actions/send", {})
+        comm_send_path = f"/api/v1/workspace/communications/{comm_id}/actions/send"
+        missing_confirmation = self.owner.post(comm_send_path, {}, expected=400)
+        self.assertIn("sent_externally", missing_confirmation["error"]["message"])
+        self.assertEqual(
+            self.owner.get(f"/api/v1/workspace/communications/{comm_id}")["data"]["item"]["status"],
+            "draft",
+        )
+        self.owner.post(comm_send_path, {"sent_externally": True})
         self.assertEqual(
             self.owner.get(f"/api/v1/workspace/communications/{comm_id}")["data"]["item"]["status"],
             "sent",
