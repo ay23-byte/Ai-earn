@@ -125,7 +125,10 @@ class TestDockerAndWorkflowConsolidation(unittest.TestCase):
         self.assertFalse((ROOT / ".github" / "workflows" / "marketplace_live_harness.yml").exists())
         smoke_wf = (ROOT / ".github" / "workflows" / "live_marketplace_smoke.yml").read_text(encoding="utf-8")
         self.assertIn("provider:", smoke_wf)
+        self.assertIn('default: "shopify_etsy"', smoke_wf)
         self.assertIn("allow_live_write:", smoke_wf)
+        self.assertIn("--require-configured", smoke_wf)
+        self.assertIn("--provider shopify --provider etsy", smoke_wf)
         self.assertIn("tools.marketplace_live_harness", smoke_wf)
 
         staging_wf = (ROOT / ".github" / "workflows" / "cloud_staging.yml").read_text(encoding="utf-8")

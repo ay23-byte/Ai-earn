@@ -155,7 +155,7 @@ def _menu(
         segments.append("31 Add provider order  32 List provider orders  33 Webhook")
     if has_ai:
         segments.append("34 List tools  35 Request approval  36 List approvals  37 Decide approval")
-        segments.append("38 Revoke approval  39 AI chat (draft)  40 Emergency stop/clear  41 Execute tool")
+        segments.append("38 Revoke approval  39 AI chat (draft)  40 Emergency stop/clear  41 Execution disabled (preview only)")
     if has_an:
         segments.append("42 Analytics summary  43 Funnel  44 MRR monthly  45 Export CSV")
     if has_conn:

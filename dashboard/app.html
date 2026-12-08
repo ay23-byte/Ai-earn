@@ -272,21 +272,22 @@
     <section class="view" id="view-proposals" data-view="proposals" aria-labelledby="h-proposals" hidden>
       <div class="panel">
         <div class="panel-head">
-          <h2 id="h-proposals">Proposals — sent &amp; accepted</h2>
+          <h2 id="h-proposals">Proposals — tracked status</h2>
           <span class="pill" id="propStatus">No snapshot loaded</span>
         </div>
+        <p class="muted" role="note">Ai-earn does not submit proposals or verify client decisions. These statuses and counts are local records entered by the operator.</p>
         <div class="rows">
-          <div class="row"><div><b>Applications submitted</b><small>sent / accepted / rejected</small></div><strong id="propSubmitted">—</strong></div>
+          <div class="row"><div><b>Applications submitted</b><small>manually recorded sent / accepted / rejected</small></div><strong id="propSubmitted">—</strong></div>
           <div class="row"><div><b>Proposals accepted</b><small>accepted</small></div><strong id="propAccepted">—</strong></div>
           <div class="row"><div><b>Conversion</b><small>accepted / total</small></div><strong id="propConversion">—</strong></div>
         </div>
         <h3>Recent activity</h3>
-        <div class="rows" id="propByStatus"><div class="empty">No snapshot loaded — draft and send proposals below.</div></div>
+        <div class="rows" id="propByStatus"><div class="empty">No snapshot loaded — create proposal drafts below and submit them manually through the destination.</div></div>
       </div>
       <div class="panel">
         <div class="panel-head">
           <h2>AI draft proposal</h2>
-          <span class="pill">Draft-only · owner-reviewed before sending</span>
+          <span class="pill">Draft-only · manually submit after review</span>
         </div>
         <form id="proposalAiDraftForm" class="live-form-grid">
           <label class="live-field">Service<select id="aiProposalService" name="service_id" data-live-select="service_id" required aria-label="Service for AI proposal"><option value="">Select a service</option></select></label>
@@ -359,9 +360,9 @@
       <div class="ai-hero">
         <div class="ai-hero-copy">
           <div class="ai-kicker"><span class="ai-live-dot"></span> EARN OS INTELLIGENCE</div>
-          <h2 id="h-ai-assistant">Your AI workspace.<br><span>Ideas into action.</span></h2>
-          <p>Draft, analyze and prepare work with your local AI. You stay in control of every consequential action.</p>
-          <div class="ai-hero-tags"><span>PRIVATE BY DEFAULT</span><span>HUMAN APPROVAL</span><span>LOCAL INFERENCE</span></div>
+          <h2 id="h-ai-assistant">Your AI workspace.<br><span>Ideas into drafts.</span></h2>
+          <p>Generate unverified drafts and inspect local tool previews. Approval records consent only; AI tool actions are not executed in this build.</p>
+          <div class="ai-hero-tags"><span>PRIVATE BY DEFAULT</span><span>HUMAN REVIEW</span><span>LOCAL INFERENCE</span></div>
         </div>
         <div class="ai-orbit-scene" aria-hidden="true">
           <div class="ai-orbit ai-orbit-one"></div><div class="ai-orbit ai-orbit-two"></div>
@@ -375,7 +376,7 @@
         <article class="ai-status-card"><span class="ai-status-icon" aria-hidden="true">⌁</span><div><small>APPROVAL QUEUE</small><strong id="aiCount">—</strong><span id="aiStatus">Owner-scoped approval queue</span></div></article>
         <article class="ai-status-card ai-safety-card"><span class="ai-status-icon" aria-hidden="true">⛨</span><div><small>SAFETY SYSTEM</small><strong id="emergencyState">—</strong><span id="emergencyStatus">Safety control</span></div></article>
       </div>
-      <div class="ai-safety-note">AI output is draft-only and unverified. Consequential actions require a separate approval decision. Approving an item records consent; it does not send, publish, purchase, refund, delete, or modify external systems.</div>
+      <div class="ai-safety-note">AI output is draft-only and unverified. Tool entries and approval requests are preview-only in this build. Approving records consent; no AI tool action is executed or transmitted.</div>
       <div class="panel ai-panel">
         <h3>Local AI provider</h3>
         <p class="muted">Use the built-in stub or a model served by Ollama on this computer. Remote AI providers remain disabled.</p>
@@ -396,6 +397,7 @@
         </form><pre class="ai-output" id="aiChatOutput" aria-live="polite">No AI response yet.</pre>
       </div>
       <div class="panel ai-panel"><h3>Prepare a tool preview / approval request</h3>
+        <p class="muted" role="note">The catalog is preview-only. Approval status is a saved consent record, not an instruction that will execute.</p>
         <form id="aiProposalForm" class="ai-form">
           <label class="live-field">Tool<select id="aiToolName" required><option value="">Load tools after sign-in</option></select></label>
           <label class="live-field">Arguments (JSON)<textarea id="aiToolArgs" rows="4" required spellcheck="false">{}</textarea></label>
@@ -406,7 +408,7 @@
         <div id="aiApprovalList"><div class="empty">Sign in to load your approvals.</div></div>
       </div>
       <div class="panel ai-panel ai-emergency"><h3>Emergency control</h3>
-        <p class="muted">The stop blocks new approval requests and consequential execution through the existing approval engine. Clearing it requires explicit confirmation.</p>
+        <p class="muted">The stop blocks new approval requests and approval decisions. Tool execution is disabled in this build; clearing the stop requires explicit confirmation.</p>
         <div class="live-record-actions"><button class="button danger" type="button" id="aiEmergencyStop">Activate emergency stop</button><button class="button ghost" type="button" id="aiEmergencyClear">Clear emergency stop</button></div>
       </div>
       <div class="panel ai-panel" id="agentOrchestratorPanel">

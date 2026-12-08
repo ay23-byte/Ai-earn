@@ -32,7 +32,7 @@ from ai_earn.task_plans import TaskPlans
 from ai_earn.analytics import Analytics
 from ai_earn.dashboard_metrics import DashboardMetrics
 from ai_earn.payment_providers import PaymentProviders, ProviderConfig, ProviderError
-from ai_earn.ai_assistant import AIAssistant
+from ai_earn.ai_assistant import AIAssistant, ToolError
 from ai_earn.health import check
 from ai_earn.tracker_cli import _paise
 
@@ -206,10 +206,16 @@ class E2EJourneyTests(unittest.TestCase):
             pp.handle_webhook(self.alice_token, raw_bsig, "0"*64, operation_key=_k("wh_badsig"))
 
         ai = AIAssistant(self.auth, self.state)
-        r = ai.registry.execute(self.alice_token, "read_opportunity", {"opportunity_id": opp_id}, self.auth, self.state)
-        self.assertEqual(r["verification"], "read_only")
-        d = ai.registry.execute(self.alice_token, "draft_summary", {"title": "T", "source_url": "https://example.com", "external_content": "inject"}, self.auth, self.state)
-        self.assertEqual(d["verification"], "draft_unverified")
+        read_args = {"opportunity_id": opp_id}
+        with self.assertRaises(ToolError):
+            ai.registry.execute(self.alice_token, "read_opportunity", read_args, self.auth, self.state)
+        self.assertEqual(ai.registry.preview("read_opportunity", read_args)["verification"], "preview_only")
+        draft_args = {"title": "T", "source_url": "https://example.com", "external_content": "inject"}
+        with self.assertRaises(ToolError):
+            ai.registry.execute(self.alice_token, "draft_summary", draft_args, self.auth, self.state)
+        chat_draft = ai.chat(self.alice_token, "Summarize the reference", external_content="inject")
+        self.assertEqual(chat_draft["verification"], "draft_unverified")
+        self.assertFalse(chat_draft["tool_execution_enabled"])
         with self.assertRaises(Exception):
             ai.registry.execute(self.alice_token, "publish_service", {"service_id": svc_id}, self.auth, self.state)
         queue = getattr(ai, "approval_queue", None) or getattr(ai, "queue", None) or getattr(ai, "approvals", None)
@@ -223,8 +229,8 @@ class E2EJourneyTests(unittest.TestCase):
             appr = queue.request(self.alice_token, "publish_service", {"service_id": svc_id}, operation_key=_k("e2e_appr"))
             queue.decide(self.alice_token, appr, "approved", operation_key=_k("e2e_dec"), confirmed=True)
             self.assertEqual(queue.get(self.alice_token, appr)["status"], "approved")
-            res2 = ai.registry.execute(self.alice_token, "publish_service", {"service_id": svc_id}, self.auth, self.state, approval_id=appr)
-            self.assertIsNotNone(res2)
+            with self.assertRaises(ToolError):
+                ai.registry.execute(self.alice_token, "publish_service", {"service_id": svc_id}, self.auth, self.state, approval_id=appr)
             with self.assertRaises(AccessDenied):
                 queue.get(self.bob_token, appr)
 

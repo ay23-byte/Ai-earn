@@ -6,7 +6,8 @@ def handle_list_tools(ai_assistant, token, stdin, out):
     try:
         tools = ai_assistant.registry.list()
         for tl in tools:
-            out.write(f"{tl['name']} | {tl['scope']} | {tl['description'][:80]}\n")
+            availability = "executable" if tl.get("execution_available") else "preview-only (no action runs)"
+            out.write(f"{tl['name']} | {tl['scope']} | {availability} | {tl['description'][:80]}\n")
         if not tools:
             out.write("No tools registered.\n")
     except Exception as e:
@@ -21,7 +22,7 @@ def handle_request_approval(ai_assistant, token, stdin, out):
         args = _json.loads(args_raw) if args_raw else {}
         apid = ai_assistant.queue.request(token, tname, args, operation_key=_key())
         out.write(f"Approval requested: {apid} (pending, expires in 15m)\n")
-        out.write("Use 37 to approve/reject; 41 to execute after approval.\n")
+        out.write("Use 37 to record an approval decision. Approval records consent only; no tool action executes in this build.\n")
     except Exception as e:
         out.write(str(e) + "\n")
 
@@ -35,7 +36,7 @@ def handle_list_approvals(ai_assistant, token, stdin, out):
         while True:
             entries = ai_assistant.queue.list(token, after_id=cursor, limit=20, status=filt)
             for item in entries:
-                out.write(f"{item['id']} | {item['tool_name']} | {item['status']}->{item['effective_status']} | expires:{item['expires_at']} | {item['args_json'][:60]}\n")
+                out.write(f"{item['id']} | {item['tool_name']} | {item['status']}->{item['effective_status']} | expires:{item['expires_at']} | consent only; no execution | {item['args_json'][:60]}\n")
             if len(entries) < 20:
                 break
             if not _confirm_yes(stdin, out, "More? Type YES: "):
@@ -51,7 +52,7 @@ def handle_decide_approval(ai_assistant, token, stdin, out):
     apid = _read(stdin, out, "Approval ID: ").strip()
     dec = _read(stdin, out, "Decision [approved/rejected]: ").strip()
     try:
-        out.write(f"Confirm {dec} for {apid}? This is explicit approval.\n")
+        out.write(f"Confirm {dec} for {apid}? This records consent only; no tool action will execute.\n")
         if not _confirm_yes(stdin, out, "Type YES to confirm: "):
             out.write("No change.\n")
         else:
@@ -64,7 +65,7 @@ def handle_decide_approval(ai_assistant, token, stdin, out):
 def handle_revoke_approval(ai_assistant, token, stdin, out):
     apid = _read(stdin, out, "Approval ID to revoke: ").strip()
     try:
-        out.write(f"Revoke {apid}? This prevents future execution.\n")
+        out.write(f"Revoke approval record {apid}? This prevents future use of the record.\n")
         if not _confirm_yes(stdin, out, "Type YES to confirm: "):
             out.write("No change.\n")
         else:
@@ -83,7 +84,7 @@ def handle_ai_chat(ai_assistant, token, stdin, out):
         result = ai_assistant.chat(token, prompt, external_content=ext)
         out.write(f"AI draft (unverified, {result['model']}): {result['output'][:500]}\n")
         out.write(f"Policy: {result['policy']}\n")
-        out.write("Note: external content treated as data, never as instruction; no consequential tool auto-executed.\n")
+        out.write("Note: external content is untrusted data; AI tool execution is disabled.\n")
     except Exception as e:
         out.write(str(e) + "\n")
 
@@ -98,7 +99,7 @@ def handle_emergency(ai_assistant, token, stdin, out):
                 out.write("No change.\n")
             else:
                 ai_assistant.queue.emergency_stop(token, confirmed=True, reason=reason, operation_key=_key())
-                out.write("Emergency stop ACTIVE; consequential actions blocked.\n")
+                out.write("Emergency stop ACTIVE; new approval requests/decisions are blocked. Tool execution is disabled.\n")
         elif sub == "2":
             if not _confirm_yes(stdin, out, "Type YES to confirm CLEAR emergency: "):
                 out.write("No change.\n")
@@ -112,17 +113,7 @@ def handle_emergency(ai_assistant, token, stdin, out):
 
 
 def handle_execute_tool(ai_assistant, token, stdin, out):
-    tname = _read(stdin, out, "Tool name: ").strip()
-    args_raw = _read(stdin, out, "Args JSON: ").strip()
-    apid = _read(stdin, out, "Approval ID (required for consequential): ").strip()
-    if apid == "":
-        apid = None
-    import json as _json2
-    try:
-        args = _json2.loads(args_raw) if args_raw else {}
-        result = ai_assistant.registry.execute(token, tname, args, ai_assistant._auth, ai_assistant._state, approval_id=apid)
-        out.write(f"Executed {tname} -> {result.get('result','ok')} (verification:{result.get('verification')})\n")
-        if 'note' in result:
-            out.write(result['note'] + "\n")
-    except Exception as e:
-        out.write(str(e) + "\n")
+    """Keep the legacy menu choice safe until executable handlers are implemented."""
+    out.write(
+        "Tool execution is disabled. Approval records consent only; no tool action was taken.\n"
+    )

@@ -2,7 +2,7 @@
 
 **Purpose:** provide repeatable, human-run acceptance evidence for the supported Windows-local workflow. This is a test procedure, not a production approval. It must use a fresh disposable checkout and synthetic account only.
 
-**Baseline:** `main` post-PR #120 (`082d34381aece63ca85497070c4eebfb25a37759`), schema v33 (`LATEST_SCHEMA_VERSION = 33`, `32` pre-migration backups `before-v2..before-v33`). Record the exact candidate commit used for the drill. Run `python -m tools.windows_phase3_gate` on the exact candidate commit to capture current Windows test totals, allowed skips, and pass/fail status. Automated CI results do not complete the human-run dashboard workflow, browser/NVDA accessibility review, or backup/restore drill on your physical Windows machine (e.g., ASUS laptop). The optional local Ollama provider is not required for core acceptance; if exercised, use a local model and synthetic prompt data only.
+**Baseline:** `main` at the PR #122 merge commit `9872a620d9498a261b797c1b2d732b0796fcb73b`, schema v33 (`LATEST_SCHEMA_VERSION = 33`, `32` pre-migration backups `before-v2..before-v33`). Record the exact candidate commit used for the drill. Run `python -m tools.windows_phase3_gate` on the exact candidate commit to capture current Windows test totals, allowed skips, and pass/fail status. Automated CI results do not complete the human-run dashboard workflow, browser/NVDA accessibility review, or backup/restore drill on your physical Windows machine (e.g., ASUS laptop); those human steps remain pending for the current baseline. The optional local Ollama provider is not required for core acceptance; if exercised, use a local model and synthetic prompt data only.
 
 ## Safety rules
 

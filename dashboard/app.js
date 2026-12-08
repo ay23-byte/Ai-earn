@@ -937,10 +937,47 @@ function liveItemSummary(item) {
   }).join("");
 }
 
+function liveActionLabel(resource, action) {
+  const labels = {
+    services: { publish: "Publish locally" },
+    proposals: { send: "Record submission" },
+    customers: { contacted: "Mark contacted", converted: "Mark converted" },
+    communications: { send: "Mark sent locally" },
+    products: { publish: "Publish locally" },
+    invoices: { issue: "Issue locally", paid: "Mark paid (unverified)", overdue: "Mark overdue", void: "Void locally" },
+    payments: { received: "Record received (unverified)", settled: "Record settled (unverified)", refunded: "Record refunded (unverified)" },
+  };
+  return labels[resource]?.[action] || action.replaceAll("_", " ");
+}
+
+function liveStatusLabel(resource, item) {
+  if (resource === "communications" && item.status === "sent") return "marked sent locally (not transmitted)";
+  if (resource === "proposals" && item.status === "sent") return "submission recorded locally (not sent by Ai-earn)";
+  if (resource === "invoices" && item.status === "issued") return "issued locally (not delivered)";
+  if (resource === "invoices" && item.status === "paid") return "marked paid (unverified)";
+  if (resource === "payments" && item.status === "settled" && item.verified !== 1) return "settled status recorded (unverified)";
+  return item.status || item.kind || "record";
+}
+
+function liveResourceNote(resource) {
+  const notes = {
+    opportunities: "Opportunity records and rankings are operator-reviewed leads; no application is submitted and no income is guaranteed.",
+    services: "Publish changes only this local catalog. Nothing is listed on a marketplace or sent to customers.",
+    proposals: "Ai-earn does not send or upload proposals. Submit through the destination yourself, then use Record submission to track it; approval and client outcomes are local records.",
+    customers: "Customer status is a local workflow record. It does not send outreach or independently verify a sale.",
+    communications: "Messages stay local. Ai-earn does not send email, SMS, or chat; send outside the app first, then mark it sent here.",
+    "product-ideas": "Validation status reflects your recorded checklist only; it does not establish market demand.",
+    products: "Publish changes only the local product status. Marketplace listing and sales sync are separate workflows.",
+    invoices: "Issuing creates a local invoice/PDF record only; it is not delivered, tax-reviewed, or proof of payment. Paid status is unverified.",
+    payments: "Payment status changes are local records and do not prove money was received, settled, or refunded. Live payments are disabled; verify only against external evidence.",
+  };
+  return notes[resource] ? '<p class="live-action-note muted" role="note">' + escapeHtml(notes[resource]) + "</p>" : "";
+}
+
 function liveActionButtons(resource, item) {
   const actions = LIVE_RESOURCES[resource].actions || {};
   const names = actions[item.status] || [];
-  let html = names.map((action) => '<button type="button" class="button ghost" data-live-action="' + escapeHtml(action) + '" data-live-id="' + escapeHtml(item.task_id || item.id) + '" data-live-resource="' + resource + '">' + escapeHtml(action.replaceAll("_", " ")) + "</button>").join("");
+  let html = names.map((action) => '<button type="button" class="button ghost" data-live-action="' + escapeHtml(action) + '" data-live-id="' + escapeHtml(item.task_id || item.id) + '" data-live-resource="' + resource + '">' + escapeHtml(liveActionLabel(resource, action)) + "</button>").join("");
   if (resource === "payments" && item.status === "settled" && item.verified === 0) {
     html += '<button type="button" class="button" data-settlement-confirm="' + escapeHtml(item.id) + '">Confirm CSV settlement</button>';
   }
@@ -991,7 +1028,7 @@ async function loadLiveResource(resource) {
       ? rows.map((item) =>
           '<article class="live-record" data-record-id="' + escapeHtml(item.id) + '"><div class="live-record-main"><strong>' +
           escapeHtml(item.title || item.name || item.invoice_number || item.channel || item.note || item.id) +
-          "</strong><small>" + escapeHtml(item.status || item.kind || "record") + " · " + escapeHtml(item.id) +
+          "</strong><small>" + escapeHtml(liveStatusLabel(resource, item)) + " · " + escapeHtml(item.id) +
           '</small><div class="live-record-details">' + liveItemSummary(item) +
           '</div></div><div class="live-record-actions">' + liveActionButtons(resource, item) +
           (resource === "services" ? '<button type="button" class="button ghost" data-live-edit="' + escapeHtml(item.id) + '">Edit service</button>' : "") +
@@ -1163,13 +1200,27 @@ function liveIdempotencyKey() {
     : String(Date.now()) + "-" + Math.random().toString(36).slice(2);
 }
 
+let pendingCustomerCsvImport = null;
+function customerCsvImportIdempotencyKey(csvText) {
+  if (!pendingCustomerCsvImport || pendingCustomerCsvImport.csvText !== csvText) {
+    pendingCustomerCsvImport = { csvText, key: liveIdempotencyKey() };
+  }
+  return pendingCustomerCsvImport.key;
+}
+
+function clearCustomerCsvImportIdempotencyKey(key) {
+  if (pendingCustomerCsvImport && pendingCustomerCsvImport.key === key) {
+    pendingCustomerCsvImport = null;
+  }
+}
+
 function initWorkspaceCrud() {
   document.querySelectorAll("[data-live-resource]").forEach((root) => {
     const resource = root.getAttribute("data-live-resource"), config = LIVE_RESOURCES[resource];
     if (!config) return;
     root.innerHTML =
       '<div class="panel-head"><h2>' + escapeHtml(config.title) + '</h2><span class="muted live-resource-status">Sign in to load live records.</span></div>' +
-      (resource === "payments" ? '<p class="muted payment-safety-note" role="note">Payment status changes do not prove money was received or settled. Sandbox/provider records remain unverified. Live payments are disabled.</p>' : "") +
+      liveResourceNote(resource) +
       '<form class="live-create-form" data-live-create="' + resource + '"><div class="live-form-grid">' + config.fields.map(liveFieldHtml).join("") + '</div><button class="button primary" type="submit">Create record</button></form>' +
       '<h3>Account records</h3><div class="live-record-list"><div class="empty">Sign in to load records from your local database.</div></div>' +
       (resource === "customers" ? '<section class="customer-detail-workspace" aria-live="polite" hidden></section>' : "");
@@ -1237,7 +1288,7 @@ function initWorkspaceCrud() {
             headers: { "Content-Type": "application/json", "X-CSRF-Token": apiState.csrf, "Idempotency-Key": liveIdempotencyKey() },
             body: JSON.stringify(payload),
           });
-          showToast("Proposal updated (human approval required before sending).", "success");
+          showToast("Proposal updated. Submit it manually through your destination after review.", "success");
           await loadLiveResource("proposals");
           await refreshAuditAndDiagnostics();
         } catch (err) {
@@ -1504,13 +1555,27 @@ function initWorkspaceCrud() {
       if (!apiState.account) { showToast("Sign in to modify records.", "error"); return; }
       const id = action.dataset.liveId;
       const verb = action.dataset.liveAction;
+      const manualAction = resource === "proposals" && verb === "send"
+        ? {
+            confirmation: "Ai-earn will not send or upload this proposal. Have you already submitted it outside the app and want to record that submission locally?",
+            payload: { submitted_externally: true },
+            success: "External submission recorded locally; Ai-earn did not send it.",
+          }
+        : resource === "communications" && verb === "send"
+          ? {
+              confirmation: "Ai-earn will not send this message. Have you already sent it outside the app and want to mark it sent locally?",
+              payload: { sent_externally: true },
+              success: "Message marked sent locally; Ai-earn did not transmit it.",
+            }
+          : null;
+      if (manualAction && !window.confirm(manualAction.confirmation)) return;
       try {
         await apiJson("/api/v1/workspace/" + resource + "/" + encodeURIComponent(id) + "/actions/" + encodeURIComponent(verb), {
           method: "POST",
           headers: { "Content-Type": "application/json", "X-CSRF-Token": apiState.csrf, "Idempotency-Key": liveIdempotencyKey() },
-          body: "{}",
+          body: JSON.stringify(manualAction ? manualAction.payload : {}),
         });
-        showToast("Record updated.", "success");
+        showToast(manualAction ? manualAction.success : "Record updated.", "success");
         await loadLiveResource(resource);
         await refreshLiveDashboard(false);
         await refreshOnboarding();
@@ -1556,11 +1621,11 @@ async function refreshAiWorkspace(showErrors) {
     setText("aiCount", pending + " pending / " + (queue.count || 0) + " total");
     const stopped = !!status.emergency_stopped;
     setText("emergencyState", stopped ? "STOPPED" : "Clear");
-    setText("emergencyStatus", stopped ? "Consequential actions blocked" : "No emergency stop active");
+    setText("emergencyStatus", stopped ? "Approval requests and decisions blocked" : "AI tool execution is disabled");
     const select = $("aiToolName");
     if (select) {
       const old = select.value;
-      select.innerHTML = '<option value="">Choose a tool</option>' + (status.tools || []).map((t) => '<option value="' + escapeHtml(t.name) + '">' + escapeHtml(t.name) + " · " + escapeHtml(t.scope) + "</option>").join("");
+      select.innerHTML = '<option value="">Choose a tool preview</option>' + (status.tools || []).map((t) => '<option value="' + escapeHtml(t.name) + '">' + escapeHtml(t.name) + " · " + escapeHtml(t.scope) + " · " + (t.execution_available ? "executable" : "preview-only") + "</option>").join("");
       if (old) select.value = old;
     }
     const list = $("aiApprovalList");
@@ -1824,12 +1889,14 @@ function initPlatformEnhancements() {
       if (!apiState.account) { showToast("Sign in to import customers.", "error"); return; }
       const csvText = $("importCustomersCsvText") ? $("importCustomersCsvText").value.trim() : "";
       if (!csvText) return;
+      const idempotencyKey = customerCsvImportIdempotencyKey(csvText);
       try {
         const res = await apiJson("/api/v1/workspace/customers/import", {
           method: "POST",
-          headers: { "Content-Type": "application/json", "X-CSRF-Token": apiState.csrf, "Idempotency-Key":liveIdempotencyKey() },
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": apiState.csrf, "Idempotency-Key": idempotencyKey },
           body: JSON.stringify({ csv_text: csvText }),
         });
+        clearCustomerCsvImportIdempotencyKey(idempotencyKey);
         csvForm.reset();
         showToast("Imported " + count(res.count) + " customer(s).", "success");
         await Promise.all([loadLiveResource("customers"), refreshLiveDashboard(false), refreshOnboarding()]);
@@ -2684,7 +2751,7 @@ function initEarnOsEngines() {
             body: JSON.stringify({ opportunity_id: drBtn.dataset.oppDraft }),
           });
           if (out) out.textContent = res.proposal ? (res.proposal.description || JSON.stringify(res, null, 2)) : JSON.stringify(res, null, 2);
-          showToast("Editable proposal draft saved (human approval required before sending).", "success");
+          showToast("Editable proposal draft saved. Submit it manually through your destination after review.", "success");
           await Promise.all([loadLiveResource("proposals"), refreshAuditAndDiagnostics()]);
         } catch (err) { showToast(err.message, "error"); }
       }

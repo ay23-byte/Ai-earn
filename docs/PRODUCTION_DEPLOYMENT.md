@@ -6,6 +6,12 @@ Ai-earn supports two strictly isolated deployment modes:
 
 > **Truthful Infrastructure Status:** This repository provides the validated production deployment foundation, fail-closed config guards, policies, and promotion/rollback automation. It does **not** pretend unprovisioned external cloud infrastructure is live (`infra_provisioned: false` until operator credentials/endpoints are provisioned), and **live payments remain blocked (`live_blocked: true`)** pending M11 sign-off.
 
+### Selected pilot destination — DigitalOcean + AWS S3
+
+DigitalOcean App Platform is the selected application-runtime target, DigitalOcean is the application/database provider target, AWS S3 is selected for artifact storage, and the initial cohort cap is **25 accounts** (`AI_EARN_PILOT_MAX_USERS=25`). The region, budget, managed PostgreSQL plan, and production endpoints remain undecided. This is a planning decision only: no DigitalOcean or AWS resources, endpoints, or credentials have been provisioned or tested. DigitalOcean Spaces is not the selected artifact store. Compatibility of App Platform with the current Compose-based preflight/migration/API/worker deployment topology is not verified and must be validated before choosing a deployment mechanism.
+
+The current artifact-store security checks and policy template are AWS-S3-specific (Public Access Block, versioning/encryption, AWS bucket-policy APIs, AWS ARNs, `aws:SecureTransport`, and KMS). Before provisioning, verify that the selected DigitalOcean PostgreSQL plan meets the production requirements in this document (including PostgreSQL version, TLS, PITR retention, and runtime-role isolation), and verify secure cross-cloud connectivity from DigitalOcean to AWS S3. Keep AWS credentials/role material in a runtime secret or identity mechanism with least-privilege access; do not commit credentials or weaken the existing S3 controls.
+
 ---
 
 ## 1. Local-First Operator Steps
@@ -43,6 +49,6 @@ Ai-earn supports two strictly isolated deployment modes:
 
 ---
 
-## Current environment verification — 2026-12-07
+## Current environment verification — post-merge main `9872a620d9498a261b797c1b2d732b0796fcb73b`
 
-On current PR candidate `64a97f81593a77ba8c783dca6e24f36946702c15`, `python3 -m tools.production_deploy_gate --check-env --json` returned nonzero with `infra_provisioned=false`, `env_ready=false`, and `live_blocked=true`. `python3 -m ai_earn.cloud_api preflight --check-infra` failed closed because the environment is development, no PostgreSQL DSN/production role is configured, the S3 artifact backend is not configured, and infrastructure is not provisioned. Static production artifacts were present, but they do not prove a deployed service. No cloud account or production credentials were accessed. Provisioning and a real restore drill remain pending explicit owner approval and actual infrastructure.
+On the current main baseline, `python -m tools.production_deploy_gate --check-env --json` returns nonzero with `infra_provisioned=false`, `env_ready=false`, and `live_blocked=true`. `python -m ai_earn.cloud_api preflight --check-infra` fails closed: the environment is development, no PostgreSQL DSN/production role is configured, the S3 artifact backend is not configured, and production infrastructure is not provisioned. Exact-SHA GitHub [Cloud Staging run #47979928135](https://github.com/ay23-byte/Ai-earn/actions/runs/47979928135) passed its Docker audit and Compose smoke/failover checks, but the deploy-hook job can exit successfully when `STAGING_DEPLOY_WEBHOOK` is unset; its log was unavailable in this audit. No remote staging deployment, sustained soak, or production service is verified. No cloud account or production credentials were accessed. Provisioning and a real restore drill remain pending explicit owner approval and actual infrastructure.

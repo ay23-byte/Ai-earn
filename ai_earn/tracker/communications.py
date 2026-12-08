@@ -21,7 +21,8 @@ def handle_list_comms(communications, token, stdin, out):
     while True:
         entries = communications.list(token, after_id=cursor, limit=50, customer_id=cid_f, status=status_f)
         for item in entries:
-            out.write(f"{item['id']} | cust:{item['customer_id'][:8]} | {item['channel']} | {item['status']} | {item['body'][:40]}\n")
+            status = "marked sent locally (not transmitted)" if item["status"] == "sent" else item["status"]
+            out.write(f"{item['id']} | cust:{item['customer_id'][:8]} | {item['channel']} | {status} | {item['body'][:40]}\n")
         if len(entries) < 50:
             break
         if not _confirm_yes(stdin, out, "More? Type YES: "):
@@ -34,19 +35,23 @@ def handle_list_comms(communications, token, stdin, out):
 def handle_manage_comm(communications, token, stdin, out):
     ident = _read(stdin, out, "Communication ID: ").strip()
     item = communications.get(token, ident)
-    out.write(f"Current: {item['channel']} | {item['status']} | cust:{item['customer_id'][:8]} | {item['body'][:40]}\n")
-    out.write("Transitions: 1 sent  2 archive\n")
+    status = "marked sent locally (not transmitted)" if item["status"] == "sent" else item["status"]
+    out.write(f"Current: {item['channel']} | {status} | cust:{item['customer_id'][:8]} | {item['body'][:40]}\n")
+    out.write("Transitions: 1 mark sent locally (no message sent by Ai-earn)  2 archive\n")
     tchoice = _read(stdin, out, "Choose (1-2) or empty to cancel: ").strip()
     if tchoice == "":
         out.write("No change.\n")
         return
     if tchoice == "1":
-        out.write("Send communication? Unverified local record.\n")
-        if not _confirm_yes(stdin, out, "Type YES to confirm: "):
+        if not _confirm_yes(
+            stdin,
+            out,
+            "Have you already sent this message outside Ai-earn? Nothing will be transmitted here. Type YES to record it locally: ",
+        ):
             out.write("No change.\n")
             return
         communications.sent(token, ident, operation_key=_key())
-        out.write("Communication sent (unverified).\n")
+        out.write("Message marked sent locally; Ai-earn did not transmit it.\n")
     elif tchoice == "2":
         out.write("Archive communication? Unverified.\n")
         if not _confirm_yes(stdin, out, "Type YES to confirm: "):

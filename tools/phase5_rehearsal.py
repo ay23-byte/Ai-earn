@@ -236,11 +236,16 @@ def run_phase5_rehearsal(
     prop_id = prop["data"]["id"]
 
     for action in ("approve", "send", "accept"):
+        action_payload = {"operation_key": f"p5-prop-{action}-{suffix}"}
+        if action == "send":
+            # This disposable rehearsal records a synthetic manual confirmation;
+            # the API does not transmit the proposal to an external destination.
+            action_payload["submitted_externally"] = True
         st, act_res = _request_json(
             opener_a,
             "POST",
             f"{base}/api/v1/workspace/proposals/{prop_id}/actions/{action}",
-            payload={"operation_key": f"p5-prop-{action}-{suffix}"},
+            payload=action_payload,
             headers=headers_a,
         )
         assert st == 200, f"Proposal {action} failed: {st} {act_res}"

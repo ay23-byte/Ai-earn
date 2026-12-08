@@ -30,6 +30,8 @@ class TestReleaseBundleAndPromotionHardening(unittest.TestCase):
         self.assertGreaterEqual(manifest["postgres_parity"]["rls_tables"], 76)
         self.assertTrue(manifest["live_blocked"])
         self.assertFalse(manifest["ready_for_public_launch"])
+        self.assertIn("payment_configuration_approved", manifest["public_launch_blockers"])
+        self.assertIn("operational_readiness_confirmed", manifest["public_launch_blockers"])
         self.assertEqual(manifest["missing_artifacts"], [])
         self.assertEqual(set(manifest["artifact_digests"].keys()), set(CRITICAL_RELEASE_ARTIFACTS))
         self.assertEqual(len(str(manifest["bundle_digest_sha256"])), 64)

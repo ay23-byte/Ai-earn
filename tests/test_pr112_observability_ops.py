@@ -49,6 +49,29 @@ def _make_migrated_state_store(priv: Path) -> StateStorage:
 
 
 class TestObservabilityAndOps(unittest.TestCase):
+    def test_default_5xx_alert_threshold_matches_pilot_slo(self) -> None:
+        thresholds = AlertThresholds()
+        self.assertEqual(thresholds.max_5xx_rate, 0.01)
+        snapshot = {
+            "health": {"db_ok": True, "storage_configured": False},
+            "http": {"total_requests": 100, "error_5xx_rate": 0.02, "p95_ms": 1000.0},
+            "queue": {"available": False},
+        }
+        alerts = ObservabilityCollector().evaluate_alerts(snapshot)
+        five_xx = next(alert for alert in alerts if alert["id"] == "http_5xx_rate_high")
+        self.assertEqual(five_xx["threshold"], 0.01)
+
+        snapshot["http"]["error_5xx_rate"] = 0.01
+        alerts_at_limit = ObservabilityCollector().evaluate_alerts(snapshot)
+        self.assertNotIn("http_5xx_rate_high", {alert["id"] for alert in alerts_at_limit})
+
+        snapshot["http"].update(error_5xx_rate=0.0, p95_ms=1499.0)
+        latency_ok = ObservabilityCollector().evaluate_alerts(snapshot)
+        self.assertNotIn("http_p95_latency_high", {alert["id"] for alert in latency_ok})
+        snapshot["http"]["p95_ms"] = 1500.0
+        latency_at_limit = ObservabilityCollector().evaluate_alerts(snapshot)
+        self.assertIn("http_p95_latency_high", {alert["id"] for alert in latency_at_limit})
+
     def test_structured_logging_redacts_secrets_and_normalizes_routes(self) -> None:
         buf = io.StringIO()
         logger = StructuredLogger(stream=buf)

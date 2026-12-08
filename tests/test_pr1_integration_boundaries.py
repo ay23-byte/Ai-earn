@@ -219,13 +219,13 @@ class PR1IntegrationBoundaryTests(unittest.TestCase):
         st, _ = self._http(
             "POST",
             f"/api/v1/workspace/proposals/{prop_id}/actions/send",
-            {},
+            {"submitted_externally": True},
             session=s1,
             csrf=c1,
         )
         self.assertEqual(st, 400)
 
-        # Approve, then send proposal and verify post-send editing is blocked while history replay stays intact
+        # Approve, then record a manually submitted proposal and verify post-send editing is blocked
         st, _ = self._http(
             "POST",
             f"/api/v1/workspace/proposals/{prop_id}/actions/approve",
@@ -237,7 +237,7 @@ class PR1IntegrationBoundaryTests(unittest.TestCase):
         st, sent = self._http(
             "POST",
             f"/api/v1/workspace/proposals/{prop_id}/actions/send",
-            {},
+            {"submitted_externally": True},
             session=s1,
             csrf=c1,
         )

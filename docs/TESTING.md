@@ -1,6 +1,18 @@
-# Baseline testing report
+# Testing history and current validation
 
-Audit date: 2026-10-30. Working tree initially clean at `16bd10f091398cb191d455e1349164c731bbf713`.
+> The baseline audit and dated phase results below are historical evidence, not a description of current behavior or the current test total. Current `main` is `9872a620d9498a261b797c1b2d732b0796fcb73b` (schema v33); active branch `arena/8388f7c5-ai-earn` carries unmerged Target 1 changes.
+
+## Current branch validation — 2026-12-07 (active worktree; not merged)
+
+- **Behavior under test:** AI tools are preview-only and fail closed on execution; the status API reports execution disabled and there is no AI execute route. Approval decisions record consent only. Proposal and communication send actions reject missing external-submission confirmation and, when confirmed, change only local tracking status for an action the operator says already occurred elsewhere.
+- **AI regressions:** `tests/test_ai_assistant.py` covers preview-only chat/proposals, unavailable-provider behavior, execution attempts failing even after consent, and unchanged service state/audit/operation counts. `tests/test_ai_api.py` asserts disabled execution status and the absent execute route. `tests/test_workspace_http_e2e.py` verifies missing confirmation leaves proposal/message drafts unchanged and explicit confirmation records the local transition.
+- **Full suite:** `.venv/bin/python -m unittest discover -v` ran **1,259 tests in 541.828s — OK (skipped=22)**. Skipped tests are not counted as passes; this Linux run is not Windows operator acceptance or a production/security sign-off.
+- **Additional checks:** Ruff on the changed Python source/test set; Mypy on `ai_earn/ai_assistant.py`, `ai_earn/ai_api.py`, `ai_earn/dashboard_metrics.py`, `ai_earn/workspace_api.py`, and `ai_earn/customers.py`; `python -m compileall -q ai_earn tests tools/phase5_rehearsal.py`; `node --check dashboard/app.js`; and `git diff --check` all passed.
+- **Scope limits:** No live provider, customer communication, marketplace publication, bank settlement, Windows gate, or production-readiness claim was exercised by this branch validation.
+
+## Historical baseline audit (2026-10-30)
+
+The working tree was initially clean at `16bd10f091398cb191d455e1349164c731bbf713`.
 
 | Check | Command or method | Observed result | Meaning |
 |---|---|---|---|
@@ -372,7 +384,7 @@ Linux tracker/CLI/assertions/draft/gate group: 63 tests passed. Full discovery: 
 
 All new tests assert failure conditions via `assertRaises` (`AccessDenied`, `ProviderError`, `LedgerError`, `OpportunityError`, `ApprovalError`, `StateStorageError`, `ConfigurationError`, `ValueError`, generic `Exception` for revoked/expired) and success paths via equality + shape checks. No existing assertion was weakened; new tests are additive and use isolated `tempfile` + `PASSWORD_ITERATIONS=1000` only in test setup.
 
-**Coverage matrix (required categories → representative test files, failure example):**
+**Historical coverage matrix at the Phase 16/DoD checkpoint (2026-11-17; not current AI behavior):**
 
 | Category | Representative files | Failure conditions tested |
 |---|---|---|
@@ -430,9 +442,9 @@ All 20 assert failure via `assertRaises` and success via equality; no existing a
 
 - Windows: `17` skipped tests are `test_windows_auth` 17 cases requiring Win32 ACL APIs and a local ACL-capable drive; they are not executed on Linux. A skipped test is not a passing test. Windows verification requires `python -m unittest discover -v` on a clean Windows checkout (NTFS fixed drive, `create_private_directory`, Python 3.11/3.13) plus `tools/windows_phase3_gate` / `tools/windows_candidate_smoke` as documented in `docs/WINDOWS_TESTING.md`. Latest user-reported Windows gate was at `f26c6b9` (pre-Phase 16, 611 tests 564 passed 47 skipped); Phase 16 Windows gate not yet user-reported.
 
-**Known limitations (not weakened):** Suite is disposable-data only (temporary `private` dirs, never real user data). Audit is not tamper-evident; coordinated raw DB edits can evade checks. `auth`/`state` are separate commits, so ambiguity after `state` commit remains (retry with same `operation_key` acknowledges). Financial amounts are owner-asserted/local `unverified`, payment is Razorpay/Stripe sandbox HMAC-only (no bank settlement, live blocked). AI tools are stub drafts (`draft_unverified`), require explicit `ApprovalQueue` for consequential. Health `production_ready` stays `false` until `docs/PRODUCTION_READINESS.md` 11-item manual sign-off. `pip-audit` placeholder reports clean because `stdlib-only`. Windows ACL and recovery not verified on Linux. No network, no external secret vault, no `GET /healthz` listener yet.
+**Historical known limitations at the Phase 16/DoD checkpoint (2026-11-17):** Suite was disposable-data only (temporary `private` dirs, never real user data). Audit was not tamper-evident; coordinated raw DB edits could evade checks. `auth`/`state` were separate commits, so ambiguity after `state` commit remained (retry with same `operation_key` acknowledges). Financial amounts were owner-asserted/local `unverified`, payment was Razorpay/Stripe sandbox HMAC-only (no bank settlement, live blocked). At that checkpoint AI tools were described as stub drafts (`draft_unverified`) with approval required for consequential execution; this wording is historical and is superseded for the active branch by the preview-only, fail-closed behavior above. Health `production_ready` stayed `false` until `docs/PRODUCTION_READINESS.md` 11-item manual sign-off. `pip-audit` placeholder reported clean because `stdlib-only`. Windows ACL and recovery were not verified on Linux. No network, no external secret vault, no `GET /healthz` listener yet.
 
-**Re-run instructions (local, no secrets in output):**
+**Historical Phase 16 re-run instructions (local, no secrets in output; expected totals are from the 2026-11-17 checkpoint):**
 
 ```sh
 python -m compileall -q ai_earn tests tools

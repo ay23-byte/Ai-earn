@@ -73,9 +73,13 @@ def verify_postgres_app_role(conn: Any, app_role: str = "ai_earn_app") -> dict[s
     }
 
 
-def require_cloud_production_ready(environ: Mapping[str, str]) -> dict[str, Any]:
-    """Fail closed when AI_EARN_ENV=production and cloud production env checks fail."""
-    summary = cloud_production_summary(environ)
+def require_cloud_production_ready(
+    environ: Mapping[str, str],
+    *,
+    include_api_controls: bool = True,
+) -> dict[str, Any]:
+    """Fail closed when the production checks for this Cloud role are not met."""
+    summary = cloud_production_summary(environ, include_api_controls=include_api_controls)
     if not summary["ok"]:
         failed = [c["id"] for c in summary["checks"] if not c["passed"]]
         raise StorageBackendError(
@@ -137,7 +141,7 @@ def run_cloud_migrations(environ: Mapping[str, str] | None = None) -> dict[str, 
     """Run idempotent PostgreSQL v33, auth, worker, RLS, and app-role grants."""
     env = os.environ if environ is None else environ
     if env.get("AI_EARN_ENV", "").strip() == "production":
-        require_cloud_production_ready(env)
+        require_cloud_production_ready(env, include_api_controls=False)
     require_postgres_backend(env)
 
     app_dsn = env.get("AI_EARN_POSTGRES_DSN", "").strip()

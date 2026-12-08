@@ -30,11 +30,11 @@ class TestLaunchReadinessAndLoadBenchmark(unittest.TestCase):
             def record_http_request(self, method, path, status_code, duration_ms, **kwargs):
                 super().record_http_request(method, path, status_code, self.latency_ms, **kwargs)
 
-        for latency_ms, expected_ok in ((2000.0, True), (2001.0, False)):
+        for latency_ms, expected_ok in ((1499.0, True), (1500.0, False)):
             with self.subTest(latency_ms=latency_ms):
                 with patch("tools.launch_readiness.ObservabilityCollector",
                            return_value=FixedLatencyCollector(latency_ms)):
-                    result = run_load_benchmark(tenants=3, jobs_per_tenant=3, p95_slo_ms=2000.0)
+                    result = run_load_benchmark(tenants=3, jobs_per_tenant=3)
                 self.assertEqual(result["ok"], expected_ok, f"Unexpected result: {result}")
                 self.assertTrue(result["exactly_once_ok"])
                 self.assertEqual(result["jobs_expected"], 9)
@@ -56,7 +56,18 @@ class TestLaunchReadinessAndLoadBenchmark(unittest.TestCase):
         self.assertFalse(gates["infra_provisioned"])
         self.assertFalse(gates["external_pentest_completed"])
         self.assertFalse(gates["human_accessibility_walkthrough_completed"])
+        self.assertFalse(gates["documented_acceptance_completed"])
+        self.assertFalse(gates["payment_configuration_approved"])
+        self.assertFalse(gates["operational_readiness_confirmed"])
         self.assertFalse(gates["m11_live_payments_signed_off"])
+        self.assertIn("payment_configuration_approved", report["public_launch_blockers"])
+        self.assertIn("documented_acceptance_completed", report["public_launch_blockers"])
+        self.assertIn("operational_readiness_confirmed", report["public_launch_blockers"])
+        self.assertFalse(report["public_launch_gates"]["m11_live_payments_signed_off"])
+        self.assertEqual(
+            report["public_launch_blockers"],
+            [key for key, passed in report["public_launch_gates"].items() if not passed],
+        )
 
         for key in (
             "phase5_release_gate",
@@ -80,6 +91,11 @@ class TestLaunchReadinessAndLoadBenchmark(unittest.TestCase):
         self.assertIn("tools.launch_readiness", doc)
         self.assertIn("live_blocked: true", doc)
         self.assertIn("Stage D — Live Payments (`M11`", doc)
+        target3 = (_ROOT / "docs" / "TARGET_3_PUBLIC_COMMERCIAL_LAUNCH.md").read_text(encoding="utf-8")
+        self.assertIn("BLOCKED", target3)
+        self.assertIn("DigitalOcean", target3)
+        self.assertIn("AWS S3", target3)
+        self.assertIn("payment provider", target3.lower())
 
 
 if __name__ == "__main__":

@@ -1,6 +1,10 @@
 # Architecture — current implementation and historical boundaries
 
-## Current implementation snapshot (2026-11-22; main baseline after PR #74)
+> **Current-main note:** The detailed v30 architecture text below is preserved as a historical snapshot, not a current implementation inventory. Current `main` is `9872a620d9498a261b797c1b2d732b0796fcb73b` (PR #122 merged), with state schema v33. See [`CURRENT_RELEASE_CHECKPOINT.md`](CURRENT_RELEASE_CHECKPOINT.md) for current CI and readiness evidence.
+>
+> **Active-branch Target 1 boundary (2026-12-07; unmerged):** On `arena/8388f7c5-ai-earn`, every AI tool is preview-only and execution fails closed; approval decisions record consent, not execution. No AI tool-execution API route is exposed. Proposal/message send transitions record local status only after the operator explicitly confirms the item was already submitted/sent externally; the app itself does not transmit it. See [`AI_ASSISTANT.md`](AI_ASSISTANT.md) and [`API.md`](API.md). These statements describe this active branch, not the current `main` baseline until merged.
+
+## Historical implementation snapshot (2026-11-22; main baseline after PR #74)
 
 - **Runtime and server:** Python 3.11+ standard-library application. `python -m ai_earn serve` starts `ai_earn/local_server.py` on `127.0.0.1:8765`; it serves the SPA and `/api/v1` from one origin. The server is intentionally loopback-only, not a hosted or remote-access service.
 - **Authentication and browser boundary:** local AuthService-backed login; the browser receives an HttpOnly, SameSite session cookie, not the raw service token. Mutating API requests require same-origin Origin validation and a CSRF cookie/header pair. The server bounds request bodies, rejects non-loopback Host values, does not enable CORS, and applies restrictive response headers.

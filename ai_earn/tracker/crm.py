@@ -1,5 +1,5 @@
 """Extracted tracker menu handlers for choices 73-82."""
-from .helpers import _read, _paise, _key
+from .helpers import _read, _paise, _key, _confirm_yes
 
 def handle_crm(choice, token, stdin, out, **deps):
     crm_notes = deps.get("crm_notes")
@@ -66,7 +66,8 @@ def handle_crm(choice, token, stdin, out, **deps):
         except Exception as e:
             out.write(str(e) + "\n")
     elif choice == "76":
-        out.write("CRM Communications (approval-gated): 1 Create draft  2 Request approval  3 Approve/Reject  4 Send  5 List history\n")
+        out.write("CRM Communications (local-only, approval-gated): 1 Create draft  2 Request approval  3 Approve/Reject  4 Record manual send  5 List history\n")
+        out.write("Approving or recording a send does not transmit email, SMS, or chat messages.\n")
         sub=_read(stdin, out, "Choice (1-5): ").strip()
         try:
             if sub=="1":
@@ -95,8 +96,15 @@ def handle_crm(choice, token, stdin, out, **deps):
             elif sub=="4":
                 did=_read(stdin, out, "Communication ID: ").strip()
                 aid=_read(stdin, out, "Approval ID (empty if safe workflow): ").strip() or None
-                crm_comms.send(token, did, operation_key=_key(), approval_id=aid)
-                out.write(f"Sent {did} (approval={aid} or safe workflow)\n")
+                if not _confirm_yes(
+                    stdin,
+                    out,
+                    "Have you already sent this message outside Ai-earn? Nothing will be transmitted here. Type YES to record it locally: ",
+                ):
+                    out.write("No change.\n")
+                else:
+                    crm_comms.send(token, did, operation_key=_key(), approval_id=aid)
+                    out.write(f"Manual send recorded locally for {did}; Ai-earn did not transmit it.\n")
             elif sub=="5":
                 cid=_read(stdin, out, "Customer ID: ").strip()
                 lst=crm_comms.list_history(token, cid, limit=20)

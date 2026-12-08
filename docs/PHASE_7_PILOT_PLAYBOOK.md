@@ -2,6 +2,7 @@
 
 **Scope:** Controlled real-user pilot onboarding, anonymized product-validation telemetry, and Phase 7 -> Phase 8 exit criteria.
 **Safety Posture:** Live payments remain blocked (`live_blocked: true`) throughout Phase 7 until explicit M11 sign-off (`docs/PRODUCTION_READINESS.md`). No dashboard redesign, extra AI agents, org/team RBAC, new marketplace connectors, or microservices rewrite are part of Phase 7.
+**Selected Pilot Profile:** DigitalOcean App Platform is the application-runtime target, DigitalOcean is the application/database provider target, AWS S3 is the artifact-storage target, and the initial hard cohort cap is 25 accounts. Razorpay is selected for future evaluation only; live payment configuration is not approved. No provider infrastructure or live marketplace credentials have been provisioned or verified.
 
 ---
 
@@ -28,10 +29,12 @@ Keep self-registration gated during the pilot so only invited testers can create
 
 | Environment Variable | Purpose | Recommended Pilot Setting |
 |---|---|---|
-| `AI_EARN_PILOT_MODE` | Onboarding mode (`off`, `invite_only`, `closed`) | `invite_only` (switch to `closed` when cohort is full or paused) |
-| `AI_EARN_PILOT_INVITE_CODES` | Comma-separated invite codes (`12..128` chars each, no whitespace) | Rotate per cohort batch; store only in runtime secrets |
-| `AI_EARN_PILOT_MAX_USERS` | Hard account cap (`1..10000`) enforced atomically at registration | Start with `10`–`25` |
-| `AI_EARN_OPS_TOKEN` | Exclusive Bearer token (`32..128` chars) for `/api/v1/ops/*` | Required in production |
+| `AI_EARN_PILOT_MODE` | Onboarding mode (`off`, `invite_only`, `closed`) | Production rejects `off`; use `invite_only` (switch to `closed` when cohort is full or paused) |
+| `AI_EARN_PILOT_INVITE_CODES` | Comma-separated invite codes (`12..128` chars each, no whitespace) | Required for `invite_only`; rotate per cohort batch and store only in runtime secrets |
+| `AI_EARN_PILOT_MAX_USERS` | Hard account cap (`1..10000`) | `25` for the selected initial cohort; change only through an approved pilot configuration |
+| `AI_EARN_OPS_TOKEN` | Exclusive Bearer token (`32..128` chars) for `/api/v1/ops/*` | Required in production; session-cookie fallback is disabled |
+
+In production, the invite-only account count and account insert are one serialized database transaction. SQLite obtains a write reservation with `BEGIN IMMEDIATE`; PostgreSQL takes a transaction-scoped advisory lock before counting. The API does not rely on a process-local lock, so separate replicas share the same cap. The PostgreSQL transaction uses `READ COMMITTED` for the post-lock count.
 
 - Unauthenticated clients can inspect non-sensitive registration state via `GET /api/v1/pilot/policy` (`mode`, `invite_required`, `registration_open`, `max_users_configured`, `live_payments_blocked: true`) without exposing invite codes or user counts.
 - `POST /api/v1/auth/register` validates `invite_code` with constant-time comparison (`403 invite_required`), rejects registration when `mode=closed` (`403 registration_closed`), and fails closed once `AI_EARN_PILOT_MAX_USERS` is reached (`403 pilot_capacity_reached`).
@@ -58,5 +61,5 @@ Operators inspect anonymized cohort progress and operational health without expo
 Do **not** unlock Phase 8 monetization or M11 live-payment review until all criteria hold:
 
 1. **Product Activation:** Real pilot users complete the core end-to-end workflow (`activated_core_workflow`) and return across multiple days without operator hand-holding.
-2. **Operational Stability:** Zero unresolved critical alerts (`critical_alerts == 0`), `http_5xx_rate <= 0.01`, and verified PostgreSQL PITR / S3 recovery drills on the pilot environment.
+2. **Operational Stability:** Zero unresolved critical alerts (`critical_alerts == 0`), `http_5xx_rate <= 0.01` (with at least 20 requests observed), `http_p95_ms < 1500`, and verified PostgreSQL PITR / S3 recovery drills on the pilot environment.
 3. **Explicit M11 Gate:** All 11 items in `docs/PRODUCTION_READINESS.md` are independently verified and signed by human reviewers before any code change enables `ProviderConfig(mode="live")`.

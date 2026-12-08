@@ -1,9 +1,8 @@
 # Current Release Checkpoint
 
-**Checkpoint date:** 2026-12-04
-**Audited code baseline:** `main` at PR #120 merge commit `082d34381aece63ca85497070c4eebfb25a37759` plus Phases A–E Commercial & Acceptance Hardening (`arena/ae75ae92-ai-earn`)
+**Current main baseline:** `main` at PR #122 merge commit `9872a620d9498a261b797c1b2d732b0796fcb73b` (PR #122 head `f319300b42b9d2ce601cb46840aded6ece322d80`; PR #121 merged at `59679c7226862ec38494af7b43b9bb165c1e2ac0`).
 **State schema:** v33 (`LATEST_SCHEMA_VERSION = 33`, 32 pre-migration SQLite backups `before-v2..before-v33`, 82-table SQLite/PostgreSQL parity)
-**Release candidate:** Offline local-first mode, complete Phase A HTTP/Cloud E2E suites, and Cloud Staging soak are technically verified; **public hosted production cutover and live-money payments remain blocked (`live_blocked: true`)** pending independent external pentest (`docs/PENTEST_HANDOFF.md`), production infrastructure provisioning, ASUS Windows physical walkthrough (`docs/LOCAL_OPERATOR_ACCEPTANCE_DRILL.md`), and M11 human sign-off (`docs/PRODUCTION_READINESS.md`, `docs/COMMERCIAL_READINESS_AND_SIGNOFF.md`).
+**Release posture:** PR #122 is merged and exact-SHA GitHub CI passed. The local launch-readiness gate reports `ready_for_controlled_staging_soak: true`, but CI Compose smoke/failover is not evidence of a remote staging deployment or sustained soak. **Public launch remains false and live-money payments remain blocked (`live_blocked: true`)**: production infrastructure is unprovisioned; independent pentest, physical Windows/NVDA and human accessibility walkthrough, real-user pilot, and M11 sign-off remain incomplete. See the current evidence below; this checkpoint is not deployment or payment authorization.
 
 ---
 
@@ -17,7 +16,7 @@ Ai-earn is a local-first and optional hybrid-cloud workflow and small-business m
 
 ---
 
-## 2. Phase 5 & Phase 6 Delivered Increments (PRs #103–#114)
+## 2. Delivered Increments (PRs #103–#122)
 
 | PR | Scope | Merge Commit / Status |
 |---|---|---|
@@ -39,7 +38,8 @@ Ai-earn is a local-first and optional hybrid-cloud workflow and small-business m
 | **PR #118** | Cloud API Rate-Limiting, Unhandled-Error Security Headers & Ops/Preflight Isolation (`SlidingWindowRateLimiter`, HTTP `429` + `Retry-After` on auth & pairing, exclusive `AI_EARN_OPS_TOKEN` enforcement, JSON `500` with `SECURITY_HEADERS`, Compose `preflight` env forwarding & graceful shutdown) | `f0375a1d` (merged) |
 | **PR #119** | Phase 7 Controlled Pilot Guardrails & Product Validation Telemetry (`PilotAccessConfig` invite-only/closed/user-cap registration enforcement, `GET /api/v1/pilot/policy`, `ai_earn/pilot_telemetry.py` RLS-safe anonymized cohort funnel, `GET /api/v1/ops/pilot`, `tools/pilot_status.py`, `docs/PHASE_7_PILOT_PLAYBOOK.md`) | `07d3260` (merged) |
 | **PR #120** | Cloud PostgreSQL `Decimal`/JSON Serialization Safety, Origin/Default-Port Normalization, Dashboard UX Hardening & Phases 5–16 E2E/DR/Docs Verification | `082d3438` (merged) |
-| **Phase A–E** | Complete Business Integration Suite (`tests/test_phase_a_complete_integration.py`), `requirements-cloud.txt` `opentelemetry-api==1.45.3` compatibility pin, updated Windows Gate & CI matrix, refreshed Pentest/ASUS-Windows/User guides, and `docs/COMMERCIAL_READINESS_AND_SIGNOFF.md` | Current branch |
+| **PR #121** | Phases A–E: Complete Business Integration Tests, FastAPI/OTel Pin & Commercial Readiness Docs | `59679c72` (merged) |
+| **PR #122** | Analytics rounding and browser CSV export field/formula hardening | `9872a620d9498a261b797c1b2d732b0796fcb73b` (merged) |
 
 ---
 
@@ -53,6 +53,9 @@ Ai-earn is a local-first and optional hybrid-cloud workflow and small-business m
   - GitHub Actions on `main` (`59af3001285d3e8d18ee9b321d0ad71f033d8996`):
     - `Cloud Staging Build, Security & Smoke` ([run #47088916281](https://github.com/ay23-byte/Ai-earn/actions/runs/47088916281)): **all 3 jobs passed** (`Docker build, non-root & dependency audit`, `Docker Compose staging smoke & failover probe` running `tools.staging_smoke` + `tools.phase5_rehearsal` + `verify_s3_artifact_recovery` + `tools.postgres_backup_drill --full-restore-drill --require-archive-mode` + `/readyz` `503` failover, and `Staging deploy hook (main only)`).
     - `Python tests` ([run #47088916119](https://github.com/ay23-byte/Ai-earn/actions/runs/47088916119)): `PostgreSQL 16 integration & RLS gate`, `Cloud API, S3 & Worker gate`, `Python 3.11 on ubuntu-latest`, and `Python 3.13 on ubuntu-latest` passed; Windows CI legs (`3.11` & `3.13`) must also be verified green on the PR #110 release gate via `python -m tools.phase5_release_gate --verify-ci-sha <sha> --json`.
+
+- **Post-merge current main (`9872a620d9498a261b797c1b2d732b0796fcb73b`, PR #122):** [Python tests run #47979928133](https://github.com/ay23-byte/Ai-earn/actions/runs/47979928133) passed all six jobs (Ubuntu/Windows Python 3.11/3.13, PostgreSQL 16, and Cloud API/S3/Worker). [Cloud Staging run #47979928135](https://github.com/ay23-byte/Ai-earn/actions/runs/47979928135) passed all three jobs, including Docker audit and Compose smoke/failover. The main-only deploy-hook job also reports success, but its workflow deliberately exits successfully when `STAGING_DEPLOY_WEBHOOK` is unset; its logs were unavailable during this audit. Therefore no remote staging deployment or sustained soak is claimed.
+- **Local post-merge audit worktree:** `python -m unittest discover -v` passed **1,255 tests** with **22 skips** in 530.270s. This run included working-tree customer CSV formula neutralization, atomic CSV batch import, and same-payload retry-key handling; these changes are not in the main merge SHA or its exact-SHA GitHub runs. Optional live-environment/Windows-only cases remain covered only by applicable CI legs or remain skipped locally.
 
 ---
 
@@ -74,18 +77,33 @@ python -m tools.phase5_release_gate --verify-ci-sha <commit_sha> --json
 
 | Gate | Status | Required Action Before Production / Live Payments |
 |---|---|---|
-| **Phase 5/6 automated security, staging & ops gates** | Verified via automated CI + `tools/phase5_release_gate.py`, `tools/production_deploy_gate.py`, `tools/security_verification.py`, `tools/ops_status.py` | Confirm green CI on candidate SHA before cutover |
-| **Live payments / verified settlement** | **Blocked (`live_blocked: true`)** | Keep disabled until M11 manual review & `docs/PRODUCTION_READINESS.md` sign-off |
-| **Independent security review / pentest** | Pending external engagement (`external_pentest_completed: false`) | Run scoped external pentest per `docs/PENTEST_HANDOFF.md` & `docs/CLOUD_SECURITY_MODEL.md` |
-| **Manual browser contrast & AT check** | Pending human walkthrough | Confirm theme contrast and keyboard/screen-reader flow per `docs/LOCAL_OPERATOR_ACCEPTANCE_DRILL.md` |
-| **Production hosting & secrets** | Not yet provisioned (`infra_provisioned: false`) | Provision managed PG (PITR >= 30d), KMS-encrypted private S3, TLS, and secrets injection per `docs/PRODUCTION_DEPLOYMENT.md` |
+| **Exact-SHA software CI** | PR #122 merge SHA `9872a620d9498a261b797c1b2d732b0796fcb73b` passed all six Python workflow jobs and all three Cloud Staging workflow jobs | Re-run required checks on any later release SHA |
+| **Controlled staging readiness** | `ready_for_controlled_staging_soak: true`; isolated Compose smoke/failover passed. A remote staging deployment and sustained soak are **not verified** | Provision/confirm a real staging target, invoke the configured deploy hook, and record an observed soak before calling staging deployed |
+| **Public launch** | **Not ready** (`ready_for_public_launch: false`) | Complete infrastructure, external security, human acceptance, pilot, and M11 gates |
+| **Live payments / verified settlement** | **Blocked (`live_blocked: true`)** | Keep disabled until all prerequisites and M11 manual sign-off in `docs/PRODUCTION_READINESS.md` |
+| **Independent security review / pentest** | **Not performed** (`external_pentest_completed: false`) | Run scoped external pentest per `docs/PENTEST_HANDOFF.md` & `docs/CLOUD_SECURITY_MODEL.md` |
+| **Human accessibility / physical Windows walkthrough** | **Pending**; axe automation is not a human browser/NVDA acceptance drill | Complete the keyboard, contrast, screen-reader/NVDA, Windows workflow, and recovery walkthrough in `docs/LOCAL_OPERATOR_ACCEPTANCE_DRILL.md` |
+| **Production hosting & secrets** | **Not provisioned** (`infra_provisioned: false`, `env_ready: false`) | Provision managed PG (PITR >= 30d), KMS-encrypted private S3, TLS, and secrets injection per `docs/PRODUCTION_DEPLOYMENT.md` |
+| **Real-user pilot** | **Incomplete**; guardrails and telemetry do not prove pilot completion | Execute and document the pilot per `docs/PHASE_7_PILOT_PLAYBOOK.md` |
+| **M11 human sign-off** | **Not signed** (`m11_live_payments_signed_off: false`) | Obtain required human approvals; retain `live_blocked: true` until explicitly approved |
 
 This checkpoint is an evidence log, not a security certification, deployment authorization, payment authorization, or income guarantee.
 
 ---
 
-## Subsequent candidate update — 2026-12-07
+## Historical pre-merge candidate snapshot — 2026-12-07 (preserved; superseded by current-main status below)
 
 The Phase A–E candidate baseline `59679c7226862ec38494af7b43b9bb165c1e2ac0` remains the `main` base. Follow-up PR [#122](https://github.com/ay23-byte/Ai-earn/pull/122) is open from `arena/b4db1f98-ai-earn`, with verified PR candidate `64a97f81593a77ba8c783dca6e24f36946702c15` and code-fix commit `f6c48e5703607dec1a9c5374668bb738358b1553`; it contains the exact average-paise rounding and dashboard CSV formula/field-escaping fixes described in [`FINAL_CODE_AUDIT.md`](FINAL_CODE_AUDIT.md). Its local full suite reported 1,253 tests with 22 environment-dependent skips; strict dependency audit reported no known vulnerabilities. On exact candidate `64a97f8`, GitHub CI passed Ubuntu and Windows Python 3.11/3.13, PostgreSQL 16, Cloud API/S3/Worker, Docker audit, and Compose staging smoke/failover. PR review is absent; GitHub reports merge state `CLEAN` after checks passed. This is not production or launch approval.
 
-Current local production gates remain intentionally fail-closed: `production_deploy_gate --check-env` reports `infra_provisioned=false`, `env_ready=false`, and `live_blocked=true`; Cloud API preflight reports development mode and no PostgreSQL DSN or production storage backends. Independent pentest, physical Windows/NVDA acceptance, production backup/restore, real-user pilot and M11 sign-off are still pending or blocked. This update does not change the historical Phase A–E evidence above and is not a release approval.
+Current local production gates remain intentionally fail-closed: `production_deploy_gate --check-env` reports `infra_provisioned=false`, `env_ready=false`, and `live_blocked=true`; Cloud API preflight reports development mode and no PostgreSQL DSN or production storage backends. Independent pentest, physical Windows/NVDA acceptance, production backup/restore, real-user pilot and M11 sign-off are still pending or blocked. This historical update does not change the Phase A–E evidence above and is not a release approval.
+
+## Post-merge current-main status
+
+PR [#122](https://github.com/ay23-byte/Ai-earn/pull/122) is **merged**: its head was `f319300b42b9d2ce601cb46840aded6ece322d80`, and its merge commit is current `main` SHA `9872a620d9498a261b797c1b2d732b0796fcb73b`. GitHub records no submitted PR reviews; merge status is not a substitute for the external, operator, or launch gates below.
+
+- Exact-SHA GitHub CI passed: [Python tests #47979928133](https://github.com/ay23-byte/Ai-earn/actions/runs/47979928133), six of six jobs; [Cloud Staging Build, Security & Smoke #47979928135](https://github.com/ay23-byte/Ai-earn/actions/runs/47979928135), three of three jobs. The Compose smoke/failover is a CI environment check. The deploy-hook job's success is inconclusive: the workflow exits successfully when `STAGING_DEPLOY_WEBHOOK` is unset, and its log was unavailable during this audit. **No remote staging deployment or sustained staging soak is verified.**
+- Local `python -m unittest discover -v` on the audit worktree passed **1,255 tests with 22 skips** in 530.270s. This worktree is based on `9872a620` and includes additional customer CSV formula-neutralization, all-or-nothing import, and same-payload retry-key changes; these are not in the merge SHA or exact-SHA GitHub runs above.
+- `security_verification` passed 12/12 checks. The launch-readiness gate reports `ready_for_controlled_staging_soak: true` and `ready_for_public_launch: false`; the load benchmark was skipped. The production deploy gate still reports `infra_provisioned: false` and `env_ready: false`.
+- External pentest: **not performed**. Physical Windows/NVDA and human browser accessibility walkthrough: **not completed** (automated axe results are not human acceptance). Production hosting/recovery evidence: **not provisioned/verified**. Real-user pilot: **incomplete**. M11 human sign-off: **not signed**. Keep `live_blocked: true`.
+
+Older `FINAL_*` candidate reports and dated Feature Matrix/Architecture snapshots are intentionally preserved as historical evidence. Their pre-merge candidate status does not describe current `main`; use this post-merge checkpoint for present release posture. This checkpoint is not production certification, deployment authorization, payment authorization, or income guarantee.

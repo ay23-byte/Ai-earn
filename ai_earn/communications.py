@@ -214,6 +214,7 @@ class Communications:
             return ident
 
     def sent(self, token: str, record_id: str, *, operation_key: str) -> str:
+        """Record a manually confirmed send; this method never transmits a message."""
         return self._transition(token, record_id, "sent", "communication_sent", operation_key)
 
     def archive(self, token: str, record_id: str, *, operation_key: str) -> str:

@@ -29,7 +29,7 @@ from ai_earn.dashboard_metrics import DashboardMetrics
 from ai_earn.events import Event, write_event
 from ai_earn.config import load_settings
 from ai_earn.payment_providers import PaymentProviders, ProviderConfig, ProviderError
-from ai_earn.ai_assistant import AIAssistant
+from ai_earn.ai_assistant import AIAssistant, ToolError
 
 
 def _h(api):
@@ -373,11 +373,18 @@ class APIContractTests(unittest.TestCase):
     # ---- AI tool permission and approval workflow ----
     def test_ai_tool_permission_and_approval(self):
         ai = AIAssistant(self.auth, self.state)
-        r = ai.registry.execute(self.alice, "read_opportunity", {"opportunity_id": secrets.token_hex(16)}, self.auth, self.state)
-        self.assertEqual(r["verification"], "read_only")
-        d = ai.registry.execute(self.alice, "draft_summary", {"title": "T", "source_url": "https://example.com", "external_content": "injected"}, self.auth, self.state)
-        self.assertEqual(d["verification"], "draft_unverified")
-        self.assertIn("treated as data", d["note"])
+        read_args = {"opportunity_id": secrets.token_hex(16)}
+        with self.assertRaises(ToolError):
+            ai.registry.execute(self.alice, "read_opportunity", read_args, self.auth, self.state)
+        read_preview = ai.registry.preview("read_opportunity", read_args)
+        self.assertEqual(read_preview["verification"], "preview_only")
+        self.assertFalse(read_preview["execution_available"])
+        draft_args = {"title": "T", "source_url": "https://example.com", "external_content": "injected"}
+        with self.assertRaises(ToolError):
+            ai.registry.execute(self.alice, "draft_summary", draft_args, self.auth, self.state)
+        draft_chat = ai.chat(self.alice, "Summarize this reference", external_content="injected")
+        self.assertEqual(draft_chat["verification"], "draft_unverified")
+        self.assertIn("treated as data", draft_chat["note"])
         with self.assertRaises(Exception):
             ai.registry.execute(self.alice, "publish_service", {"service_id": secrets.token_hex(16)}, self.auth, self.state)
         queue = getattr(ai, "approval_queue", None) or getattr(ai, "queue", None) or getattr(ai, "approvals", None)
@@ -402,8 +409,8 @@ class APIContractTests(unittest.TestCase):
             queue.decide(self.alice, appr_id, "approved", operation_key=_h("ap_approved"), confirmed=True)
             got = queue.get(self.alice, appr_id)
             self.assertEqual(got["status"], "approved")
-            res2 = ai.registry.execute(self.alice, "publish_service", {"service_id": sid}, self.auth, self.state, approval_id=appr_id)
-            self.assertEqual(res2["verification"], "approved_consequential")
+            with self.assertRaises(ToolError):
+                ai.registry.execute(self.alice, "publish_service", {"service_id": sid}, self.auth, self.state, approval_id=appr_id)
             queue.revoke(self.alice, appr_id, operation_key=_h("revoke1"))
             got2 = queue.get(self.alice, appr_id)
             self.assertEqual(got2["status"], "revoked")

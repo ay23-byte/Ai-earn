@@ -227,9 +227,12 @@ class Phases5To8CloudE2EJourneysTests(unittest.TestCase):
             self.assertEqual(prop.status_code, 201, prop.text)
             prop_id = prop.json()["data"]["id"]
             for act in ("approve", "send", "accept"):
+                action_payload = {"operation_key": f"e2e-prop-{act}-1"}
+                if act == "send":
+                    action_payload["submitted_externally"] = True
                 r = client_a.post(
                     f"/api/v1/workspace/proposals/{prop_id}/actions/{act}",
-                    json={"operation_key": f"e2e-prop-{act}-1"},
+                    json=action_payload,
                     headers=hdr_a,
                 )
                 self.assertEqual(r.status_code, 200, (act, r.text))

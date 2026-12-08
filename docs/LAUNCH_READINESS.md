@@ -3,6 +3,8 @@
 This document defines the unified automated verification gate and remaining human/external prerequisites for moving Ai-earn from **staging soak** to **controlled beta** and **public launch**.
 
 > **Truthful Gate Posture:** Automated technical gates verify code, schema parity, security controls, observability, and local/staging concurrency resilience. **Public launch (`ready_for_public_launch`) and live payments (`live_blocked: true`) remain blocked** until external infrastructure provisioning, independent penetration testing, human browser accessibility walkthrough, and M11 sign-off are completed.
+>
+> **Current-main verification:** PR #122 is merged at `9872a620d9498a261b797c1b2d732b0796fcb73b`. Exact-SHA Python CI passed six jobs and Cloud Staging CI passed three; the Compose smoke/failover passed. The main-only deploy-hook job can succeed when `STAGING_DEPLOY_WEBHOOK` is unset, and its log was unavailable during this audit, so no remote staging deployment or sustained soak is verified. The local readiness gate reports `ready_for_controlled_staging_soak: true` and `ready_for_public_launch: false`; the load benchmark was skipped. Production infrastructure is unprovisioned, the external pentest was not performed, human Windows/NVDA/accessibility walkthrough is incomplete, the real-user pilot is incomplete, and M11 is unsigned. Public launch also requires documented acceptance, approved payment configuration, and verified operational readiness (`docs/TARGET_3_PUBLIC_COMMERCIAL_LAUNCH.md`). Keep `live_blocked: true`; see `docs/CURRENT_RELEASE_CHECKPOINT.md`.
 
 ---
 
@@ -25,6 +27,8 @@ python -m tools.release_bundle --verify /tmp/release-evidence.json --expected-sh
 # 4. Inspect operational telemetry, queue metrics, costs, and alerts
 python -m tools.ops_status --json --check-alerts
 ```
+
+The machine-readable public-launch blockers are listed in `public_launch_blockers` by `tools.launch_readiness` and copied into release bundles. Complete the owner evidence ledger in `docs/TARGET_3_PUBLIC_COMMERCIAL_LAUNCH.md`; a green automated/staging gate is not public-launch approval.
 
 ### Automated Gates Included
 | Gate | Module / Tool | What It Verifies |
@@ -56,5 +60,5 @@ python -m tools.ops_status --json --check-alerts
 
 ## 3. Rollback Trigger Matrix
 
-- **5xx error rate `> 5%`, `/readyz` `503`, or critical alert after deploy:** Trigger `.github/workflows/cloud_production.yml` (`action: rollback`) with the prior verified `release_sha` (see `docs/ROLLBACK.md`).
+- **Pilot SLO breach (`5xx > 1%` after at least 20 requests or p95 `>= 1,500ms`), `/readyz` `503`, or critical alert after deploy:** Trigger `.github/workflows/cloud_production.yml` (`action: rollback`) with the prior verified `release_sha` (see `docs/ROLLBACK.md`).
 - **Database corruption or accidental deletion:** Restore via Managed PostgreSQL PITR to a new cluster instance and S3 `VersionId` recovery (never overwrite in-place; see `docs/ROLLBACK.md` & `docs/OPERATIONAL_RUNBOOKS.md` Runbook 11).

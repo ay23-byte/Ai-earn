@@ -1,6 +1,8 @@
-# Integrations — Ai-earn (2026-11-30, Schema v31)
+# Integrations — Ai-earn (2026-12-07, Schema v33)
 
-**Status:** Reusable connector framework (`ai_earn/connectors/`) plus HTTP marketplace publishing & sales-sync adapters (`ai_earn/marketplace_engine.py`), SSRF-validated public source adapters (`ai_earn/connectors/sources.py`), and manual fallback workflows. No automated live-credential test was run against external merchant stores in CI; adapter behavior is verified with mocked HTTP handlers.
+**Status:** Reusable connector framework (`ai_earn/connectors/`) plus HTTP marketplace publishing & sales-sync adapters (`ai_earn/marketplace_engine.py`), SSRF-validated public source adapters (`ai_earn/connectors/sources.py`), and manual fallback workflows. Adapter behavior is covered with mocked HTTP handlers; there is no claim of live-provider verification from those tests.
+
+**Controlled live verification:** `tools.marketplace_live_harness` and `.github/workflows/live_marketplace_smoke.yml` provide opt-in test-store credential/read-back checks. No provider credentials or merchant test stores were configured or exercised in this workspace, so external integrations remain unverified for a commercial pilot. `--allow-live-write` can create draft listings on Shopify/Etsy and must only be used against disposable test accounts after explicit operator authorization.
 
 ## Marketplace Publishing & Sales-Sync Adapters (`ai_earn/marketplace_engine.py`)
 

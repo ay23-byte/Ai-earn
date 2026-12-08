@@ -40,7 +40,7 @@ def run_load_benchmark(
     *,
     tenants: int = 3,
     jobs_per_tenant: int = 3,
-    p95_slo_ms: float = 2000.0,
+    p95_slo_ms: float = 1500.0,
 ) -> dict[str, Any]:
     """Run a deterministic multi-tenant API-service & multi-worker load benchmark."""
     if tenants < 1 or jobs_per_tenant < 1:
@@ -138,7 +138,7 @@ def run_load_benchmark(
     slo_ok = (
         snap["health"]["db_ok"]
         and snap["alert_summary"]["critical"] == 0
-        and float(snap["http"]["p95_ms"]) <= p95_slo_ms
+        and float(snap["http"]["p95_ms"]) < p95_slo_ms
     )
     return {
         "ok": exactly_once_ok and slo_ok,
@@ -180,24 +180,28 @@ def evaluate_launch_readiness(
     infra_provisioned = bool(prod.get("infra_provisioned", False))
     external_pentest_completed = bool(sec.get("external_pentest_completed", False))
     human_accessibility_walkthrough_completed = False
+    # These evidence-backed approvals are intentionally not inferred from an env flag,
+    # CI success, repository documentation, or development-team assertions.
+    launch_gates = {
+        "infra_provisioned": infra_provisioned,
+        "external_pentest_completed": external_pentest_completed,
+        "human_accessibility_walkthrough_completed": human_accessibility_walkthrough_completed,
+        "documented_acceptance_completed": False,
+        "payment_configuration_approved": False,
+        "operational_readiness_confirmed": False,
+        "m11_live_payments_signed_off": False,
+    }
+    launch_blockers = [name for name, passed in launch_gates.items() if not passed]
     live_blocked = True
 
     return {
         "ok": automated_ok,
         "ready_for_controlled_staging_soak": automated_ok,
-        "ready_for_public_launch": (
-            automated_ok
-            and infra_provisioned
-            and external_pentest_completed
-            and human_accessibility_walkthrough_completed
-        ),
+        "ready_for_public_launch": automated_ok and not launch_blockers,
         "live_blocked": live_blocked,
-        "human_and_external_gates": {
-            "infra_provisioned": infra_provisioned,
-            "external_pentest_completed": external_pentest_completed,
-            "human_accessibility_walkthrough_completed": human_accessibility_walkthrough_completed,
-            "m11_live_payments_signed_off": False,
-        },
+        "public_launch_gates": dict(launch_gates),
+        "public_launch_blockers": launch_blockers,
+        "human_and_external_gates": dict(launch_gates),
         "checks": {
             "phase5_release_gate": phase5,
             "production_deploy_gate": prod,
@@ -232,11 +236,13 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
         bench = report["checks"]["load_benchmark"]
+        blockers = ",".join(report["public_launch_blockers"]) or "none"
         print(
             f"Launch Readiness: automated_ok={report['ok']}, "
             f"controlled_staging_soak={report['ready_for_controlled_staging_soak']}, "
             f"public_launch={report['ready_for_public_launch']}, "
             f"live_blocked={report['live_blocked']}, "
+            f"public_launch_blockers={blockers}, "
             f"load_p95_ms={bench.get('http_p95_ms', 'skipped')}"
         )
     return 0 if report["ok"] else 1

@@ -20,7 +20,7 @@ from .cloud_worker import CloudWorker
 def _require_worker_production_env(environ: Mapping[str, str]) -> None:
     if environ.get("AI_EARN_ENV", "").strip() != "production":
         return
-    checks = validate_cloud_production(environ)
+    checks = validate_cloud_production(environ, include_api_controls=False)
     failed = [
         c.id
         for c in checks

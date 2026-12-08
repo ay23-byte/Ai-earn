@@ -578,7 +578,11 @@ class TestCloudAPIFastAPI(unittest.TestCase):
                 state_store,
                 artifact_store=InMemoryArtifactStore(),
                 security_config=sec,
-                environ={"AI_EARN_ENV": "production", "AI_EARN_TRUST_PROXY_TLS": "1"},
+                environ={
+                    "AI_EARN_ENV": "production",
+                    "AI_EARN_TRUST_PROXY_TLS": "1",
+                    "AI_EARN_PILOT_MODE": "closed",
+                },
             )
             client = TestClient(app, base_url="http://app.example.com")
             no_tls = client.get("/api/v1/csrf", headers={"Host": "app.example.com"})

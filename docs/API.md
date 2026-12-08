@@ -42,8 +42,9 @@ All workspace routes are served only by the local loopback server started with t
 - GET /api/v1/workspace/proposals?opportunity_id=... (filters proposals linked to a specific opportunity)
 - POST /api/v1/workspace/proposals/{id}/actions/approve (human approval gate for AI/gated drafts; optional `note`)
 - POST /api/v1/workspace/proposals/{id}/actions/request_changes (records change request `note` and marks `changes_requested`)
-- POST /api/v1/workspace/proposals/{id}/actions/send (requires approval when `requires_approval` is enabled; accepts optional `channel`, `submission_ref`, `submission_url`, `follow_up_at`, `notes`)
-- POST /api/v1/workspace/proposals/{id}/actions/track_submission (updates `submission_status`, `submission_channel`, `submission_ref`, `submission_url`, `follow_up_at`, `submission_notes` on sent/outcome proposals)
+- POST /api/v1/workspace/proposals/{id}/actions/send (local status transition only; requires `submitted_externally: true`, meaning the operator already submitted it elsewhere; optional `channel`, `submission_ref`, `submission_url`, `follow_up_at`, `notes`; Ai-earn does not send/upload the proposal)
+- POST /api/v1/workspace/communications/{id}/actions/send (local status transition only; requires `sent_externally: true`, meaning the operator already sent it elsewhere; Ai-earn does not transmit email/SMS/chat)
+- POST /api/v1/workspace/proposals/{id}/actions/track_submission (local tracking fields only; updates `submission_status`, `submission_channel`, `submission_ref`, `submission_url`, `follow_up_at`, `submission_notes` on sent/outcome proposals; does not submit the proposal or verify client outcomes)
 - POST /api/v1/workspace/opportunities/{id}/actions/select (validates source URL/deadline, evaluates radar score, and advances to `pursuing`)
 - POST /api/v1/workspace/{resource}/{id}/actions/{action}
 - GET /api/v1/workspace/ledger/summary
@@ -83,10 +84,11 @@ The current domain model does not expose generic deletion for these resources, s
 
 All AI routes require the authenticated session cookie and same-origin CSRF protection for POST requests.
 
-- GET `/api/v1/ai/status` — provider availability/config summary, approval count, tool registry, emergency-stop state, and owner-scoped token-usage totals.
+- GET `/api/v1/ai/status` — provider availability/config summary, approval count, tool registry, `tool_execution_enabled: false`, emergency-stop state, and owner-scoped token-usage totals.
 - POST `/api/v1/ai/provider` — configure only `stub` or `ollama` with `provider`, `model`, and optional `base_url`. The Ollama endpoint must be plain HTTP on a numeric loopback address (default `http://127.0.0.1:11434`). Remote providers and API-key fields are rejected by this route.
 - POST `/api/v1/ai/chat` — generate an unverified draft. Optional reference content is passed as untrusted data. Ollama usage counters are persisted when the local server reports them.
-- POST `/api/v1/ai/proposals` — prepare a tool preview; consequential tools create an approval request rather than executing.
+- POST `/api/v1/ai/proposals` — prepare a tool preview; consequential tools create a durable approval request rather than executing.
 - GET `/api/v1/ai/approvals`, GET approval detail/preview, POST approval decision/revoke, and POST emergency stop/clear — owner-scoped approval controls. Explicit confirmation is required for decisions and emergency controls.
+- **There is no AI tool-execution route.** `GET /api/v1/ai/status` returns `tool_execution_enabled: false` and `execution_available: false` for all listed tools. Approval records consent only; the direct `ToolRegistry.execute()` compatibility method fails closed and performs no action.
 
 The Ollama adapter calls only the local `/api/tags` and `/api/chat` endpoints, uses bounded JSON responses and configured timeouts, and never streams. Local model output is always `draft_unverified`; it cannot send messages, publish services, modify finance records, or execute consequential tools by itself. OpenAI-compatible and hosted network providers remain disabled.

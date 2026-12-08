@@ -13,6 +13,10 @@ from .backend import adapt_sql, validate_sql_identifier
 from .postgres_schema import PostgresSchema, build_postgres_schema
 
 
+# Shared transaction-scoped lock for the pilot account cap across API replicas.
+_PILOT_REGISTRATION_LOCK_KEY = 0x41494541524E5049
+
+
 def _normalize_cell(value: Any) -> Any:
     if isinstance(value, memoryview):
         return bytes(value)
@@ -285,6 +289,16 @@ class PostgresAuthStorage:
             min_size=min_size,
             max_size=max_size,
         )
+
+    def lock_account_registration_capacity(self, conn: PostgresConnectionAdapter) -> None:
+        """Serialize capped registration across replicas on the PostgreSQL server.
+
+        Use READ COMMITTED so the account count statement sees commits made while
+        waiting for the advisory lock, even if the database default is stricter.
+        This must be the first SQL executed in the surrounding transaction.
+        """
+        conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        conn.execute("SELECT pg_advisory_xact_lock(?)", (_PILOT_REGISTRATION_LOCK_KEY,))
 
     def ensure_schema(self, schema: PostgresSchema | None = None) -> PostgresSchema:
         compiled = schema if schema is not None else build_postgres_schema()
