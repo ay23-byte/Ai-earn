@@ -8,7 +8,15 @@ from .development_engine import DevelopmentEngine
 from .development_engine.models import DevelopmentEngineError, InvalidTransitionError, ProjectNotFoundError
 
 class AIWorkspaceAPI:
-    def __init__(self, auth, state, assistant=None, *, development_engine: DevelopmentEngine | None = None):
+    def __init__(
+        self,
+        auth,
+        state,
+        assistant=None,
+        *,
+        product_specifications=None,
+        development_engine: DevelopmentEngine | None = None,
+    ):
         self.auth, self.state = auth, state
         self._injected_assistant = assistant is not None
         self.provider_configs = None if self._injected_assistant else AIProviderConfigs(auth, state)
@@ -16,6 +24,35 @@ class AIWorkspaceAPI:
         self.assistant = assistant or AIAssistant(auth, state, development_engine=development_engine)
         if assistant is not None and development_engine is not None:
             assistant.attach_development_engine(development_engine)
+        self.product_specifications = product_specifications
+        if self.product_specifications is not None:
+            self.product_specifications.set_draft_generator(self._generate_product_specification)
+
+    def _generate_product_specification(self, token, prompt):
+        """Generate draft JSON through the configured sandbox/local provider only."""
+        if self.provider_configs is not None:
+            self._load_assistant(token)
+        result = self.assistant.provider.generate(prompt)
+        if not isinstance(result, dict):
+            return result
+        value = dict(result)
+        value["provider_info"] = self.assistant.provider_info()
+        usage = value.get("usage")
+        if isinstance(usage, dict) and self.provider_configs is not None:
+            prompt_tokens = usage.get("prompt_tokens", 0)
+            completion_tokens = usage.get("completion_tokens", 0)
+            try:
+                self.provider_configs.record_usage(
+                    token,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    operation_key=secrets.token_urlsafe(24),
+                )
+            except Exception:
+                # A draft must not fail only because advisory usage metering
+                # could not be recorded; the spec remains labeled unverified.
+                pass
+        return value
 
     def _load_assistant(self, token):
         if self.provider_configs is None:

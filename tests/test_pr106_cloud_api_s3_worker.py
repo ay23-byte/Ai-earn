@@ -34,6 +34,7 @@ from ai_earn.products import Products
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage
 from ai_earn.storage import ArtifactStoreError, InMemoryArtifactStore, S3ArtifactStore, resolve_artifact_store
 from ai_earn.worker import CloudWorker, CloudWorkerError
+from tests.product_spec_test_utils import approved_factory_job
 
 try:
     import fastapi  # noqa: F401
@@ -277,11 +278,9 @@ class TestCloudWorker(unittest.TestCase):
                 operation_key="prod-w-1",
             )
             factory = ProductFactory(auth, state, artifact_store=s3_store)
-            fjob = factory.create_job(
-                tok_a,
-                product_id=prod_id,
-                product_type="pdf_ebook",
-                spec={"target_customer": "SREs", "problem": "On-call toil"},
+            _spec_engine, _spec, fjob = approved_factory_job(
+                auth, state, tok_a, prod_id, "pdf_ebook",
+                operation_prefix="pr106_worker_build", factory=factory,
             )
             unapproved_wjob = worker.enqueue_job(
                 owner_a,
@@ -476,17 +475,29 @@ class TestCloudAPIFastAPI(unittest.TestCase):
             self.assertEqual(prod_resp.status_code, 201)
             prod_id = prod_resp.json()["data"]["id"]
 
-            fjob_resp = client_a.post(
-                "/api/v1/workspace/factory/jobs",
+            spec_resp = client_a.post(
+                "/api/v1/workspace/product-specifications",
                 json={
-                    "product_id": prod_id,
+                    "idea": "A practical onboarding guide for teams that need repeatable employee setup.",
                     "product_type": "pdf_ebook",
-                    "spec": {"target_customer": "Teams", "problem": "Slow onboarding"},
-                    "operation_key": "fjob-a-1",
+                    "product_id": prod_id,
                 },
-                headers=headers_a,
+                headers={**headers_a, "Idempotency-Key": "fjob-spec-create-a-1"},
             )
-            self.assertEqual(fjob_resp.status_code, 201)
+            self.assertEqual(spec_resp.status_code, 201, spec_resp.text)
+            spec = spec_resp.json()["data"]["specification"]
+            approval_resp = client_a.post(
+                f"/api/v1/workspace/product-specifications/{spec['id']}/approve",
+                json={"revision_id": spec["revision_id"], "content_hash": spec["content_hash"], "confirmed": True},
+                headers={**headers_a, "Idempotency-Key": "fjob-spec-approve-a-1"},
+            )
+            self.assertEqual(approval_resp.status_code, 200, approval_resp.text)
+            fjob_resp = client_a.post(
+                f"/api/v1/workspace/product-specifications/{spec['id']}/factory-job",
+                json={"revision_id": spec["revision_id"], "content_hash": spec["content_hash"]},
+                headers={**headers_a, "Idempotency-Key": "fjob-a-1"},
+            )
+            self.assertEqual(fjob_resp.status_code, 201, fjob_resp.text)
             fjob_id = fjob_resp.json()["data"]["job"]["id"]
 
             # Create proposal + approve via AI Cloud API routes

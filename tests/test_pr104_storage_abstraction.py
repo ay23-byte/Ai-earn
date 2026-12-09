@@ -15,6 +15,7 @@ from ai_earn.auth_storage import AuthStorage
 from ai_earn.config import ConfigurationError, Settings, load_settings, load_storage_config
 from ai_earn.marketplace_engine import MarketplaceEngine
 from ai_earn.product_factory import ProductFactory
+from tests.product_spec_test_utils import approved_factory_job
 from ai_earn.products import Products
 from ai_earn.production_config import validate_production
 from ai_earn.state_authorization import UnitOfWork, _authorized_transaction
@@ -261,11 +262,9 @@ class ArtifactStoreTests(unittest.TestCase):
                 operation_key="pr104_prod_1",
             )
             factory = ProductFactory(auth, state, artifact_store=mem_store)
-            job = factory.create_job(
-                tok,
-                product_id=pid,
-                product_type="pdf_ebook",
-                spec={"target_customer": "Consultants", "problem": "Manual client reporting"},
+            _spec_engine, _spec, job = approved_factory_job(
+                auth, state, tok, pid, "pdf_ebook",
+                operation_prefix="pr104_factory_build", factory=factory,
             )
             ran = factory.run_job(tok, job["id"])
             self.assertTrue(ran["package_path"].startswith("mem://tenants/"))

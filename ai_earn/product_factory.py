@@ -19,6 +19,7 @@ from __future__ import annotations
 import ast
 import csv
 import hashlib
+import hmac
 import io
 import json
 import re
@@ -32,6 +33,13 @@ from .auth import AccessDenied, AuthService
 from .app_generator import ApplicationGenerator
 from .product_workspace import ProductDeliverables, ProductFiles, ProductVersions
 from .products import Products
+from .product_specification_model import (
+    ProductSpecification,
+    ProductSpecificationValidationError,
+    legacy_revision_hash,
+    revision_hash,
+    validate_specification,
+)
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
 from .storage.artifact_store import ArtifactStore, ArtifactStoreError, LocalArtifactStore
@@ -561,8 +569,51 @@ def _validate_spec(product_type: str, spec: dict[str, Any]) -> None:
             raise ProductFactoryError("spec.target_customer must be a string.")
 
 
+def _factory_payload_from_specification(model: ProductSpecification, product_type: str) -> dict[str, Any]:
+    """Derive a deliberately small, deterministic factory input from an approved snapshot."""
+    content = model.content_dict()
+    payload: dict[str, Any] = {
+        "target_customer": ", ".join(content["target_customers"])[:500],
+        "problem": content["customer_problem"][:500],
+        "focus": content["product_name"][:120],
+    }
+    if product_type == "pdf_ebook":
+        payload["chapters"] = [
+            {
+                "heading": feature["name"][:80],
+                "body": (feature["description"] + "\n\n" + "\n".join(feature["requirements"]))[:2000],
+            }
+            for feature in content["features"] if feature["included"]
+        ][:12]
+    elif product_type == "website_asset":
+        payload.update({
+            "title": content["product_name"][:120],
+            "description": content["description"][:500],
+            "product_category": content["product_category"][:120],
+            "target_customers": list(content["target_customers"][:4]),
+            "features": [
+                {"name": item["name"][:100], "description": item["description"][:240], "included": item["included"]}
+                for item in content["features"] if item["included"]
+            ][:8],
+            "user_roles": [
+                {"name": item["name"][:100], "description": item["description"][:180]}
+                for item in content["user_roles"][:8]
+            ],
+            "user_journeys": [
+                {"name": item["name"][:100]}
+                for item in content["user_journeys"][:8]
+            ],
+            "technology_recommendations": {
+                key: value[:120]
+                for key, value in content["technology_recommendations"].items()
+                if key in {"frontend", "backend", "database", "hosting"}
+            },
+        })
+    return payload
+
+
 class ProductFactory:
-    """Durable product creation, quality assurance, and packaging service."""
+    """Deterministic artifact factory gated by an owner-approved specification revision."""
 
     def __init__(
         self,
@@ -579,63 +630,219 @@ class ProductFactory:
         self._deliverables = ProductDeliverables(auth, state)
         self._versions = ProductVersions(auth, state)
 
+    @staticmethod
+    def _approved_specification_snapshot(
+        conn: Any,
+        owner: str,
+        *,
+        product_id: str,
+        product_type: str,
+        specification_id: str,
+        revision_id: str,
+        expected_hash: str,
+    ) -> tuple[Any, Any, ProductSpecification]:
+        root = conn.execute(
+            "SELECT * FROM product_specifications WHERE id=? AND owner_id=?",
+            (specification_id, owner),
+        ).fetchone()
+        if root is None:
+            raise AccessDenied("Access denied.")
+        if root["product_id"] != product_id or root["product_type"] != product_type or root["status"] != "active":
+            raise ProductFactoryError("The approved specification is not linked to this product and type.")
+        revision = conn.execute(
+            "SELECT * FROM product_specification_revisions WHERE id=? AND owner_id=? AND specification_id=?",
+            (revision_id, owner, specification_id),
+        ).fetchone()
+        if revision is None:
+            raise AccessDenied("Access denied.")
+        if revision["revision_number"] != root["current_revision_number"]:
+            raise ProductFactoryError("Only the current specification revision may be used for a new factory job.")
+        try:
+            content = json.loads(revision["content_json"])
+            provenance = json.loads(revision["provenance_json"])
+            locked_fields = json.loads(revision["locked_fields_json"])
+            generation = json.loads(revision["generation_json"])
+            calculated_hash = revision_hash(
+                content,
+                provenance,
+                locked_fields,
+                schema_version=revision["schema_version"],
+                generation=generation,
+            )
+            legacy_hash = legacy_revision_hash(
+                content,
+                provenance,
+                locked_fields,
+                schema_version=revision["schema_version"],
+            )
+            model = ProductSpecification.from_payload(
+                content,
+                provenance=provenance,
+                locked_fields=locked_fields,
+            )
+        except (TypeError, ValueError, json.JSONDecodeError, ProductSpecificationValidationError) as exc:
+            raise StateStorageError("Approved product specification snapshot is invalid.") from exc
+        generation_hash_matches = hmac.compare_digest(calculated_hash, revision["content_hash"])
+        legacy_hash_matches = hmac.compare_digest(legacy_hash, revision["content_hash"])
+        if (not generation_hash_matches and not legacy_hash_matches) or not hmac.compare_digest(revision["content_hash"], expected_hash):
+            raise ProductFactoryError("Approved specification revision hash does not match.")
+        validation = validate_specification(model)
+        if not validation["can_approve"]:
+            raise ProductFactoryError("The approved specification is no longer complete.")
+        approval = conn.execute(
+            "SELECT event_type,content_hash FROM product_specification_events "
+            "WHERE owner_id=? AND specification_id=? AND revision_id=? "
+            "AND event_type IN ('revision_approved','revision_rejected') ORDER BY id DESC LIMIT 1",
+            (owner, specification_id, revision_id),
+        ).fetchone()
+        if approval is None or approval["event_type"] != "revision_approved" or not hmac.compare_digest(approval["content_hash"], expected_hash):
+            raise ProductFactoryError("Explicit owner approval of this exact specification revision is required.")
+        return root, revision, model
+
     def create_job(
         self,
         token: str,
         *,
         product_id: str,
         product_type: str,
-        spec: dict[str, Any],
+        spec: dict[str, Any] | None = None,
         idea_id: str | None = None,
+        specification_id: str | None = None,
+        revision_id: str | None = None,
+        revision_hash: str | None = None,
+        operation_key: str | None = None,
     ) -> dict[str, Any]:
-        if product_type not in _PRODUCT_TYPES:
-            raise ProductFactoryError(f"Unsupported product_type: {product_type}")
-        if not isinstance(spec, dict):
-            raise ProductFactoryError("spec must be a JSON object.")
-        _validate_spec(product_type, spec)
-        self._products.get(token, product_id)
-        spec_json = json.dumps(spec, ensure_ascii=True, separators=(",", ":"))
-        if len(spec_json) > 8000:
-            raise ProductFactoryError("spec exceeds 8000 bytes.")
+        """Queue a bounded template job for the exact current approved revision.
 
+        The factory payload is derived server-side from the approved snapshot;
+        callers cannot substitute free-form build instructions after approval.
+        """
+        if not isinstance(product_type, str) or product_type not in _PRODUCT_TYPES:
+            raise ProductFactoryError(f"Unsupported product_type: {product_type}")
+        if spec is not None and not isinstance(spec, dict):
+            raise ProductFactoryError("spec must be a JSON object.")
+        if spec is not None:
+            _validate_spec(product_type, spec)
+        if not isinstance(operation_key, str) or not 8 <= len(operation_key) <= 128:
+            raise ProductFactoryError("An idempotency key is required to queue a factory job.")
+        if not isinstance(product_id, str) or not re.fullmatch(r"[0-9a-f]{32}", product_id):
+            raise ProductFactoryError("A valid product_id is required.")
+        if not isinstance(specification_id, str) or not re.fullmatch(r"[0-9a-f]{32}", specification_id):
+            raise ProductFactoryError("A valid specification_id is required.")
+        if not isinstance(revision_id, str) or not re.fullmatch(r"[0-9a-f]{32}", revision_id):
+            raise ProductFactoryError("A valid revision_id is required.")
+        if not isinstance(revision_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", revision_hash):
+            raise ProductFactoryError("A valid approved revision hash is required.")
+        if idea_id is not None and (not isinstance(idea_id, str) or not re.fullmatch(r"[0-9a-f]{32}", idea_id)):
+            raise ProductFactoryError("Invalid idea_id.")
+
+        # Check the product through the established owner-scoped domain service
+        # before building any job data from it.
+        self._products.get(token, product_id)
+        derived_event_key = "factory_" + hashlib.sha256(operation_key.encode("utf-8")).hexdigest()[:40]
+        request_payload = {
+            "product_id": product_id,
+            "product_type": product_type,
+            "specification_id": specification_id,
+            "revision_id": revision_id,
+            "revision_hash": revision_hash,
+            "idea_id": idea_id,
+        }
+        request_hash = hashlib.sha256(
+            json.dumps(request_payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).digest()
         job_id = secrets.token_hex(16)
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
-            ver = schema_version(conn)
-            if ver < 31:
-                raise StateStorageError("State schema version 31 is required.")
-            if idea_id is not None:
-                if conn.execute("SELECT 1 FROM product_ideas WHERE id=? AND owner_id=?", (idea_id, owner)).fetchone() is None:
-                    raise AccessDenied("Access denied.")
-            rep_id = spec.get("research_report_id")
-            if isinstance(rep_id, str) and rep_id.strip():
-                rep_row = conn.execute(
-                    "SELECT verification, score_breakdown_json FROM product_research_reports WHERE id=? AND owner_id=?",
-                    (rep_id.strip(), owner),
-                ).fetchone()
-                if rep_row is None:
-                    raise AccessDenied("Access denied.")
-                if bool(spec.get("require_fresh_research")):
-                    bd = json.loads(rep_row["score_breakdown_json"])
-                    checks = list(bd.get("evidence_checks") or [])
-                    checked_times = [int(c["checked_at"]) for c in checks if c.get("ok") and c.get("checked_at")]
-                    if rep_row["verification"] != "evidence_checked" or not checked_times or (now - min(checked_times)) > 14 * 86400:
-                        raise ProductFactoryError("Referenced product research report is missing fresh verified evidence.")
-            existing_active = conn.execute(
-                "SELECT * FROM product_jobs WHERE owner_id=? AND product_id=? AND product_type=? AND spec_json=? AND status IN ('queued','running') LIMIT 1",
-                (owner, product_id, product_type, spec_json),
+            if schema_version(conn) < 34:
+                raise StateStorageError("State schema version 34 is required for approved specification builds.")
+            prior_event = conn.execute(
+                "SELECT specification_id,event_type,request_hash,details_json FROM product_specification_events "
+                "WHERE owner_id=? AND operation_key=?",
+                (owner, derived_event_key),
             ).fetchone()
-            if existing_active is not None:
-                return self._row_to_dict(existing_active)
-            conn.execute(
-                "INSERT INTO product_jobs(id, owner_id, product_id, idea_id, product_type, stage, status, spec_json, qa_report_json, package_path, error_detail, attempts, lease_id, leased_until, created_at, updated_at) "
-                "VALUES(?,?,?, ?,?, 'generation_queued', 'queued', ?, '{}', '', '', 0, '', 0, ?, ?)",
-                (job_id, owner, product_id, idea_id, product_type, spec_json, now, now),
+            if prior_event is not None:
+                if prior_event["event_type"] != "factory_job_created" or not hmac.compare_digest(prior_event["request_hash"], request_hash):
+                    raise ProductFactoryError("Idempotency key was already used for another factory job.")
+                details = json.loads(prior_event["details_json"])
+                prior_job_id = details.get("job_id")
+                prior_job = conn.execute(
+                    "SELECT * FROM product_jobs WHERE id=? AND owner_id=?", (prior_job_id, owner)
+                ).fetchone()
+                if prior_job is None:
+                    raise StateStorageError("Approved specification factory job history is inconsistent.")
+                return self._row_to_dict(prior_job)
+
+            root, revision, model = self._approved_specification_snapshot(
+                conn,
+                owner,
+                product_id=product_id,
+                product_type=product_type,
+                specification_id=specification_id,
+                revision_id=revision_id,
+                expected_hash=revision_hash,
             )
+            if idea_id is not None and idea_id != root["idea_id"]:
+                raise ProductFactoryError("idea_id does not match the approved specification.")
+            approved_payload = _factory_payload_from_specification(model, product_type)
+            _validate_spec(product_type, approved_payload)
+            if spec is not None:
+                supplied_spec_json = json.dumps(spec, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+                approved_spec_json = json.dumps(approved_payload, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+                legacy_website_payload = {
+                    "target_customer": ", ".join(model.content_dict()["target_customers"])[:500],
+                    "problem": model.content_dict()["customer_problem"][:500],
+                    "focus": model.content_dict()["product_name"][:120],
+                }
+                legacy_website_json = json.dumps(legacy_website_payload, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+                if supplied_spec_json != approved_spec_json and not (
+                    product_type == "website_asset" and supplied_spec_json == legacy_website_json
+                ):
+                    raise ProductFactoryError("Factory input must exactly match the approved specification revision.")
+            spec_json = json.dumps(approved_payload, ensure_ascii=True, separators=(",", ":"))
+            if len(spec_json) > 8000:
+                raise ProductFactoryError("Approved specification exceeds the factory input size limit.")
+            bound_idea_id = root["idea_id"]
+
+            existing_active = conn.execute(
+                "SELECT j.* FROM product_jobs j JOIN product_specification_job_bindings b "
+                "ON b.job_id=j.id AND b.owner_id=j.owner_id "
+                "WHERE j.owner_id=? AND j.product_id=? AND j.product_type=? AND j.spec_json=? "
+                "AND b.specification_id=? AND b.revision_id=? AND b.revision_hash=? "
+                "AND j.status IN ('queued','running') LIMIT 1",
+                (owner, product_id, product_type, spec_json, specification_id, revision_id, revision_hash),
+            ).fetchone()
+            if existing_active is None:
+                conn.execute(
+                    "INSERT INTO product_jobs(id, owner_id, product_id, idea_id, product_type, stage, status, spec_json, qa_report_json, package_path, error_detail, attempts, lease_id, leased_until, created_at, updated_at) "
+                    "VALUES(?,?,?,?,?, 'generation_queued', 'queued', ?, '{}', '', '', 0, '', 0, ?, ?)",
+                    (job_id, owner, product_id, bound_idea_id, product_type, spec_json, now, now),
+                )
+            else:
+                job_id = existing_active["id"]
+
+            binding = conn.execute(
+                "SELECT 1 FROM product_specification_job_bindings WHERE job_id=? AND owner_id=?",
+                (job_id, owner),
+            ).fetchone()
+            if binding is None:
+                conn.execute(
+                    "INSERT INTO product_specification_job_bindings(job_id,owner_id,specification_id,revision_id,revision_hash,created_at) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (job_id, owner, specification_id, revision_id, revision_hash, now),
+                )
             conn.execute(
-                "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
-                (now, owner, "factory_job_created", "product_factory_job", job_id),
+                "INSERT INTO product_specification_events(owner_id,specification_id,revision_id,event_type,content_hash,operation_key,request_hash,details_json,created_at) "
+                "VALUES(?,?,?,'factory_job_created',?,?,?,?,?)",
+                (owner, specification_id, revision_id, revision_hash, derived_event_key, request_hash,
+                 json.dumps({"job_id": job_id, "product_id": product_id}, ensure_ascii=True, sort_keys=True, separators=(",", ":")), now),
             )
-        return self.get_job(token, job_id)
+            if existing_active is None:
+                conn.execute(
+                    "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                    (now, owner, "factory_job_created", "product_factory_job", job_id),
+                )
+            job = conn.execute("SELECT * FROM product_jobs WHERE id=? AND owner_id=?", (job_id, owner)).fetchone()
+            return self._row_to_dict(job)
 
     def get_job(self, token: str, job_id: str) -> dict[str, Any]:
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
@@ -672,6 +879,30 @@ class ProductFactory:
             ).fetchone()
             if row is None:
                 raise AccessDenied("Access denied.")
+            binding = conn.execute(
+                "SELECT * FROM product_specification_job_bindings WHERE job_id=? AND owner_id=?",
+                (job_id, owner),
+            ).fetchone()
+            if binding is None:
+                raise ProductFactoryError("A current owner-approved specification revision is required before generation.")
+            root, _revision, approved_model = self._approved_specification_snapshot(
+                conn,
+                owner,
+                product_id=row["product_id"],
+                product_type=row["product_type"],
+                specification_id=binding["specification_id"],
+                revision_id=binding["revision_id"],
+                expected_hash=binding["revision_hash"],
+            )
+            if root["product_id"] != row["product_id"] or root["product_type"] != row["product_type"]:
+                raise ProductFactoryError("Factory job no longer matches its approved specification.")
+            canonical_spec = _factory_payload_from_specification(approved_model, row["product_type"])
+            try:
+                stored_spec = json.loads(row["spec_json"])
+            except (TypeError, json.JSONDecodeError) as exc:
+                raise StateStorageError("Factory job specification JSON is invalid.") from exc
+            if stored_spec != canonical_spec:
+                raise ProductFactoryError("Factory job payload differs from its approved specification revision.")
             if row["stage"] not in {"generation_queued", "failed"}:
                 raise ProductFactoryError(f"Job in stage '{row['stage']}' cannot be started.")
             if int(row["attempts"] or 0) >= _MAX_JOB_ATTEMPTS:
@@ -763,7 +994,7 @@ class ProductFactory:
         return self.get_job(token, job_id)
 
     def retry_job(self, token: str, job_id: str, *, spec: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Retry a failed product build job, optionally updating its spec first."""
+        """Retry only the unchanged payload bound to the same approved revision."""
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             row = conn.execute(
                 "SELECT * FROM product_jobs WHERE id=? AND owner_id=?",
@@ -775,17 +1006,38 @@ class ProductFactory:
                 raise ProductFactoryError("Only failed factory jobs can be retried.")
             if int(row["attempts"] or 0) >= _MAX_JOB_ATTEMPTS:
                 raise ProductFactoryError(f"Maximum retry attempts ({_MAX_JOB_ATTEMPTS}) reached for this job.")
-            new_spec_json = row["spec_json"]
+            binding = conn.execute(
+                "SELECT * FROM product_specification_job_bindings WHERE job_id=? AND owner_id=?",
+                (job_id, owner),
+            ).fetchone()
+            if binding is None:
+                raise ProductFactoryError("A current owner-approved specification revision is required before retrying.")
+            _root, _revision, model = self._approved_specification_snapshot(
+                conn,
+                owner,
+                product_id=row["product_id"],
+                product_type=row["product_type"],
+                specification_id=binding["specification_id"],
+                revision_id=binding["revision_id"],
+                expected_hash=binding["revision_hash"],
+            )
+            canonical_spec = _factory_payload_from_specification(model, row["product_type"])
             if spec is not None:
                 if not isinstance(spec, dict):
                     raise ProductFactoryError("spec must be a JSON object.")
-                _validate_spec(row["product_type"], spec)
-                new_spec_json = json.dumps(spec, ensure_ascii=True, separators=(",", ":"))
-                if len(new_spec_json) > 8000:
-                    raise ProductFactoryError("spec exceeds 8000 bytes.")
+                try:
+                    supplied_json = json.dumps(spec, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+                except (TypeError, ValueError) as exc:
+                    raise ProductFactoryError("spec must contain JSON-compatible values only.") from exc
+                expected_json = json.dumps(canonical_spec, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+                if supplied_json != expected_json:
+                    raise ProductFactoryError("A retry cannot change the approved specification payload; revise and approve a new specification instead.")
+            canonical_json = json.dumps(canonical_spec, ensure_ascii=True, separators=(",", ":"))
+            if row["spec_json"] != canonical_json:
+                raise ProductFactoryError("Factory job payload differs from its approved specification revision.")
             conn.execute(
-                "UPDATE product_jobs SET stage='generation_queued', status='queued', spec_json=?, error_detail='', updated_at=? WHERE id=? AND owner_id=?",
-                (new_spec_json, now, job_id, owner),
+                "UPDATE product_jobs SET stage='generation_queued', status='queued', error_detail='', updated_at=? WHERE id=? AND owner_id=?",
+                (now, job_id, owner),
             )
         return self.run_job(token, job_id)
 

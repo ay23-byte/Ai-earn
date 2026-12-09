@@ -392,10 +392,27 @@ class LocalServerCompleteWorkflowE2ETests(unittest.TestCase):
                 )
                 self.assertEqual(st, 201, prod)
                 prod_id = prod["data"]["id"]
+                st, specification_response, _ = a.request(
+                    "POST",
+                    "/api/v1/workspace/product-specifications",
+                    payload={
+                        "idea": "A practical launch audit guide for founders to review release readiness.",
+                        "product_type": "pdf_ebook",
+                        "product_id": prod_id,
+                    },
+                )
+                self.assertEqual(st, 201, specification_response)
+                specification = specification_response["data"]["specification"]
+                st, approved_specification, _ = a.request(
+                    "POST",
+                    f"/api/v1/workspace/product-specifications/{specification['id']}/approve",
+                    payload={"revision_id": specification["revision_id"], "content_hash": specification["content_hash"], "confirmed": True},
+                )
+                self.assertEqual(st, 200, approved_specification)
                 st, fj, _ = a.request(
                     "POST",
-                    "/api/v1/workspace/factory/jobs",
-                    payload={"product_id": prod_id, "product_type": "pdf_ebook", "spec": {"target_customer": "Founders", "problem": "Audit"}},
+                    f"/api/v1/workspace/product-specifications/{specification['id']}/factory-job",
+                    payload={"revision_id": specification["revision_id"], "content_hash": specification["content_hash"]},
                 )
                 self.assertEqual(st, 201, fj)
                 fj_id = fj["data"]["id"]

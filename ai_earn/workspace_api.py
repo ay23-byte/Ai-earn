@@ -30,6 +30,7 @@ from .opportunity_intel import OpportunityIntelService
 from .order_drafts import OrderDrafts
 from .product_factory import ProductFactory
 from .product_research import ProductResearchEngine
+from .product_specifications import ProductSpecificationEngine
 from .product_workspace import ProductDocumentation, ProductIdeas
 from .products import Products
 from .project_tasks import ProjectTasks
@@ -87,6 +88,12 @@ class WorkspaceAPI:
         self.opp_agent = OpportunityAgent(auth, state)
         self.product_research = ProductResearchEngine(auth, state)
         self.product_factory = ProductFactory(auth, state, artifact_store=artifact_store)
+        self.product_specifications = ProductSpecificationEngine(
+            auth,
+            state,
+            research_engine=self.product_research,
+            product_factory=self.product_factory,
+        )
         self.marketplace = MarketplaceEngine(auth, state, artifact_store=artifact_store)
         self.orchestrator = AgentOrchestrator(auth, state)
         self.reconciliation = ReportingReconciliation(auth, state)
@@ -602,6 +609,111 @@ class WorkspaceAPI:
                     )
                 return 404, self._error("not_found", "Opportunity agent route not found.")
 
+            if resource == "product-specifications":
+                engine = getattr(self, "product_specifications", None)
+                if engine is None:
+                    raise WorkspaceAPIError("Product specification workspace is unavailable.")
+                if len(parts) == 4:
+                    if method == "GET":
+                        limit = self._int_param(params, "limit", 30)
+                        product_filter = params["product_id"][0] if "product_id" in params else None
+                        return 200, self._ok({"items": engine.list(token, limit=limit, product_id=product_filter)})
+                    if method == "POST":
+                        values = self._only(payload, {"idea", "product_type", "product_id", "idea_id", "research_report_id"})
+                        if not isinstance(values.get("idea"), str) or not isinstance(values.get("product_type"), str):
+                            raise WorkspaceAPIError("idea and product_type are required.")
+                        result = engine.create(
+                            token,
+                            idea=values["idea"],
+                            product_type=values["product_type"],
+                            operation_key=key,
+                            product_id=values.get("product_id"),
+                            idea_id=values.get("idea_id"),
+                            research_report_id=values.get("research_report_id"),
+                        )
+                        return 201, self._ok({"id": result["id"], "specification": result})
+                if len(parts) == 5 and method == "GET":
+                    return 200, self._ok({"specification": engine.get(token, parts[4])})
+                if len(parts) == 6 and parts[5] == "revisions" and method == "GET":
+                    limit = self._int_param(params, "limit", 50)
+                    return 200, self._ok({"items": engine.revisions(token, parts[4], limit=limit)})
+                if len(parts) == 7 and parts[5] == "revisions" and method == "GET":
+                    return 200, self._ok({"revision": engine.get_revision(token, parts[4], parts[6])})
+                if len(parts) == 5 and method == "PATCH":
+                    values = self._only(payload, {"patch", "expected_revision_id", "expected_hash", "lock_fields", "unlock_fields"})
+                    if not isinstance(values.get("patch"), dict) or not values.get("expected_revision_id") or not values.get("expected_hash"):
+                        raise WorkspaceAPIError("patch, expected_revision_id, and expected_hash are required.")
+                    result = engine.patch(
+                        token,
+                        parts[4],
+                        patch=values["patch"],
+                        operation_key=key,
+                        expected_revision_id=values["expected_revision_id"],
+                        expected_hash=values["expected_hash"],
+                        lock_fields=values.get("lock_fields"),
+                        unlock_fields=values.get("unlock_fields"),
+                    )
+                    return 200, self._ok({"specification": result})
+                if len(parts) == 6 and method == "POST":
+                    action = parts[5]
+                    if action == "regenerate":
+                        values = self._only(payload, {"expected_revision_id", "expected_hash", "idea"})
+                        result = engine.regenerate(
+                            token,
+                            parts[4],
+                            operation_key=key,
+                            expected_revision_id=values.get("expected_revision_id"),
+                            expected_hash=values.get("expected_hash"),
+                            idea=values.get("idea"),
+                        )
+                        return 200, self._ok({"specification": result})
+                    if action == "research":
+                        values = self._only(payload, {"expected_revision_id", "expected_hash", "evidence_urls", "competitor_query"})
+                        result = engine.run_research(
+                            token,
+                            parts[4],
+                            operation_key=key,
+                            expected_revision_id=values.get("expected_revision_id"),
+                            expected_hash=values.get("expected_hash"),
+                            evidence_urls=values.get("evidence_urls"),
+                            competitor_query=values.get("competitor_query", ""),
+                        )
+                        return 200, self._ok({"specification": result})
+                    if action == "approve":
+                        values = self._only(payload, {"revision_id", "content_hash", "confirmed"})
+                        result = engine.approve(
+                            token,
+                            parts[4],
+                            revision_id=values.get("revision_id"),
+                            content_hash=values.get("content_hash"),
+                            confirmed=values.get("confirmed"),
+                            operation_key=key,
+                        )
+                        return 200, self._ok({"specification": result})
+                    if action == "reject":
+                        values = self._only(payload, {"revision_id", "content_hash", "confirmed", "reason"})
+                        result = engine.reject(
+                            token,
+                            parts[4],
+                            revision_id=values.get("revision_id"),
+                            content_hash=values.get("content_hash"),
+                            confirmed=values.get("confirmed"),
+                            reason=values.get("reason", ""),
+                            operation_key=key,
+                        )
+                        return 200, self._ok({"specification": result})
+                    if action == "factory-job":
+                        values = self._only(payload, {"revision_id", "content_hash"})
+                        job = engine.queue_factory_job(
+                            token,
+                            parts[4],
+                            revision_id=values.get("revision_id"),
+                            content_hash=values.get("content_hash"),
+                            operation_key=key,
+                        )
+                        return 201, self._ok({"job": job, "id": job["id"]})
+                return 404, self._error("not_found", "Product specification route not found.")
+
             if resource == "product-research":
                 pr = getattr(self, "product_research", None)
                 if pr is None:
@@ -662,11 +774,19 @@ class WorkspaceAPI:
                         product_filter = params["product_id"][0] if "product_id" in params else None
                         return 200, self._ok({"items": factory.list_jobs(token, product_id=product_filter, limit=limit)})
                     if method == "POST":
-                        values = self._only(payload, {"product_id", "product_type", "spec", "idea_id"})
-                        if not values.get("product_id") or not values.get("product_type"):
-                            raise WorkspaceAPIError("product_id and product_type are required.")
-                        spec_val = values.get("spec") if "spec" in values else {}
-                        job = factory.create_job(token, product_id=values["product_id"], product_type=values["product_type"], spec=spec_val, idea_id=values.get("idea_id"))
+                        values = self._only(payload, {"product_id", "product_type", "specification_id", "revision_id", "revision_hash"})
+                        required = {"product_id", "product_type", "specification_id", "revision_id", "revision_hash"}
+                        if set(values) != required:
+                            raise WorkspaceAPIError("A product, product_type, and exact approved specification revision are required.")
+                        job = factory.create_job(
+                            token,
+                            product_id=values["product_id"],
+                            product_type=values["product_type"],
+                            specification_id=values["specification_id"],
+                            revision_id=values["revision_id"],
+                            revision_hash=values["revision_hash"],
+                            operation_key=key,
+                        )
                         return 201, self._ok({"job": job, "id": job["id"]})
                 if len(parts) == 7 and parts[4] == "jobs" and method == "POST":
                     jid, act = parts[5], parts[6]
@@ -957,7 +1077,7 @@ class WorkspaceAPI:
                 "FinanceError", "LedgerError", "DraftError", "AuditQueryError",
                 "RevenueAnalyticsError", "ConnectorError", "ProductWorkspaceError",
                 "SourceAdapterError", "OpportunityIntelError", "OpportunityAgentError",
-                "ProductResearchError", "ProductFactoryError", "MarketplaceEngineError",
+                "ProductResearchError", "ProductSpecificationError", "ProductSpecificationValidationError", "ProductFactoryError", "MarketplaceEngineError",
                 "OrchestratorError", "SettlementError", "ReportingReconciliationError",
             }:
                 return 400, self._error("domain_validation", str(exc))

@@ -17,7 +17,7 @@ python -m ai_earn status   # production_ready must be false
 **Alert on:**
 - `config: invalid_configuration` → fix `AI_EARN_*` vars (see Runbook 4).
 - `auth/state: permission_error` → fix dir/file ACL (0700/0600 or Windows ACL).
-- `backups: incomplete` → expect 32 after fresh v33 init (`before-v2.sqlite3` … `before-v33.sqlite3`); investigate missing `before-v*.sqlite3`.
+- `backups: incomplete` → expect 33 after fresh v34 init (`before-v2.sqlite3` … `before-v34.sqlite3`); investigate missing `before-v*.sqlite3`.
 - `ok:false` → follow `doctor --plan-init`.
 
 Exit codes: `0` ok, `1` not ok, `2` config invalid.
@@ -49,7 +49,7 @@ See `docs/BACKUP_AND_RECOVERY.md` and `docs/ROLLBACK.md`. Summary:
 
 1. Stop all processes holding DBs.
 2. `health --json --with-backups` + `doctor --json` → record statuses.
-3. Pick verified backup (`before-v33.sqlite3` or daily `.backup-*`).
+3. Pick verified backup (`before-v34.sqlite3` or daily `.backup-*`).
 4. `StateStorage(src, create=False).backup_to(new_private_path, confirmed=True)` to **new path**.
 5. Verify `AI_EARN_STATE_DB=new_path health --json` is `ok`.
 6. Swap env var, re-run health/doctor.

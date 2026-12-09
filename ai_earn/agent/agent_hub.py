@@ -227,7 +227,7 @@ def _digest_secret(raw_secret: str) -> str:
 
 
 class _SqliteAgentStore:
-    """Dedicated companion SQLite store for local agent state (keeps state.sqlite3 strictly v33)."""
+    """Dedicated companion SQLite store for local agent state (keeps state.sqlite3 schema isolated)."""
 
     def __init__(self, path: Path) -> None:
         self._path = Path(path)

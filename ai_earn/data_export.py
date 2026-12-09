@@ -34,6 +34,13 @@ EXPORT_TABLES = [
     "services",
     "portfolio_items",
     "products",
+    "product_ideas",
+    "product_research_reports",
+    "product_jobs",
+    "product_specifications",
+    "product_specification_revisions",
+    "product_specification_events",
+    "product_specification_job_bindings",
     "customers",
     "communications",
     "ledger_entries",
@@ -123,8 +130,9 @@ def export_user_data(token: str, *, auth_db: Path, state_db: Path, destination: 
                     has_owner = "owner_id" in col_check
                     if not has_owner:
                         continue
+                    order_column = "id" if "id" in col_check else "rowid"
                     rows = conn.execute(
-                        f"SELECT * FROM {table} WHERE owner_id=? ORDER BY id LIMIT ?",
+                        f"SELECT * FROM {table} WHERE owner_id=? ORDER BY {order_column} LIMIT ?",
                         (owner_id, ROW_LIMIT_PER_TABLE),
                     ).fetchall()
                     count = conn.execute(

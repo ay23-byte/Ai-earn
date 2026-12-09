@@ -13,7 +13,7 @@ const rupees = (v) => {
 
 const ROUTES = [
   "dashboard", "opportunities", "services", "proposals",
-  "customers", "projects", "tasks", "ai-assistant",
+  "customers", "projects", "tasks", "ai-assistant", "product-specifications",
   "digital-products", "orders", "invoices", "payments",
   "expenses", "analytics", "integrations", "settings", "security",
 ];
@@ -22,6 +22,7 @@ const ALIASES = {
   "overview": "dashboard", "portfolio": "proposals", "products": "digital-products",
   "communications": "customers", "followups": "tasks", "ledger": "expenses",
   "provider": "payments", "ai-approvals": "ai-assistant", "connectors": "integrations",
+  "specifications": "product-specifications", "product-spec": "product-specifications",
   "queue": "tasks", "workflows": "projects", "diagnostics": "security",
 };
 
@@ -1147,6 +1148,7 @@ function clearLiveResources() {
   const port = $("portfolioPreview");
   if (port) port.innerHTML = '<div class="empty">Sign in to preview your packaged service portfolio.</div>';
   clearEarnOsEngines();
+  if (window.ProductSpecifications) window.ProductSpecifications.clear();
 }
 
 async function refreshLiveResources() {
@@ -1803,6 +1805,7 @@ async function refreshAllSignedInData() {
     refreshPortfolio(),
     refreshConnectorsSandbox(),
     refreshEarnOsEngines(),
+    window.ProductSpecifications ? window.ProductSpecifications.refresh() : Promise.resolve(),
   ]);
 }
 
@@ -2302,12 +2305,13 @@ function initSettingsForm() {
 }
 
 function populateProductSelectors(products) {
-  ["factoryProductSelect", "mpProductSelect"].forEach((selId) => {
+  ["factoryProductSelect", "mpProductSelect", "specProductInput"].forEach((selId) => {
     const sel = $(selId);
     if (!sel) return;
     const prev = sel.value;
     const rows = Array.isArray(products) ? products : [];
-    sel.innerHTML = '<option value="">Select a digital product</option>' +
+    const first = selId === "specProductInput" ? "Not linked yet" : "Select a digital product";
+    sel.innerHTML = '<option value="">' + first + '</option>' +
       rows.map((p) => '<option value="' + escapeHtml(p.id) + '">' + escapeHtml(p.title) + " · " + rupees(p.price_paise || 0) + "</option>").join("");
     if (prev && rows.some((p) => p.id === prev)) sel.value = prev;
   });
@@ -2441,7 +2445,7 @@ async function refreshEarnOsEngines() {
             "</div>" +
             '<div class="live-record-actions">' +
             (j.stage === "generation_queued" || j.stage === "failed"
-              ? '<button type="button" class="button" data-job-act="' + (j.stage === "failed" ? "retry" : "run") + '" data-job-id="' + escapeHtml(j.id) + '">' + (j.stage === "failed" ? "Retry build &amp; QA" : "Run build &amp; QA") + "</button>"
+              ? '<span class="pill">Build execution is not initiated in Spec Studio.</span>'
               : "") +
             (j.has_package
               ? '<button type="button" class="button ghost" data-job-act="verify" data-job-id="' + escapeHtml(j.id) + '">Verify ZIP</button>'
@@ -3191,6 +3195,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initPlatformEnhancements();
   initEarnOsEngines();
   initAiWorkspace();
+  if (window.ProductSpecifications) window.ProductSpecifications.init();
   renderEmpty();
   initLocalApi();
 });

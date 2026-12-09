@@ -20,6 +20,8 @@ from ai_earn.invoices import Invoices
 from ai_earn.opportunities import Opportunities
 from ai_earn.order_drafts import OrderDrafts
 from ai_earn.postgres_adapter import PostgresAdapterUnavailable
+from ai_earn.product_factory import ProductFactory
+from ai_earn.product_specifications import ProductSpecificationEngine
 from ai_earn.products import Products
 from ai_earn.services import Services
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage
@@ -122,7 +124,7 @@ def _private_dir(tmp: str) -> Path:
 
 
 class PostgresSchemaParityTests(unittest.TestCase):
-    def test_postgres_schema_parity_with_sqlite_v33(self) -> None:
+    def test_postgres_schema_parity_with_sqlite_latest_schema(self) -> None:
         pg_schema = build_postgres_schema()
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             priv = _private_dir(tmp)
@@ -164,7 +166,7 @@ class PostgresSchemaParityTests(unittest.TestCase):
         self.assertEqual(set(pg_schema.auth_tables), sqlite_auth_tables)
         self.assertEqual(set(pg_schema.state_tables), sqlite_state_tables)
         self.assertEqual(len(pg_schema.auth_tables), 4)
-        self.assertEqual(len(pg_schema.state_tables), 78)
+        self.assertEqual(len(pg_schema.state_tables), 82)
         self.assertEqual(pg_schema.state_version, LATEST_SCHEMA_VERSION)
 
         # Every SQLite explicit CREATE INDEX has a corresponding Postgres CREATE INDEX.
@@ -372,7 +374,7 @@ class RealPostgresDomainParityTests(unittest.TestCase):
         with self._psycopg.connect(_DSN, autocommit=True) as admin:
             admin.execute(f"DROP SCHEMA IF EXISTS {self._schema_name} CASCADE")
 
-    def test_real_postgres_full_v33_schema_and_domain_roundtrip(self) -> None:
+    def test_real_postgres_full_v34_schema_and_domain_roundtrip(self) -> None:
         auth = AuthService(self.pg_auth, clock=lambda: 10_000)
         auth.register("pg_founder", "StrongPass!123456")
         token = auth.login("pg_founder", "StrongPass!123456")
@@ -402,6 +404,41 @@ class RealPostgresDomainParityTests(unittest.TestCase):
             operation_key="prod-pg-1",
         )
         self.assertEqual(products.get(token, prod_id)["price_paise"], 4900)
+
+        product_factory = ProductFactory(auth, self.pg_state)
+        specifications = ProductSpecificationEngine(auth, self.pg_state, product_factory=product_factory)
+        specification = specifications.create(
+            token,
+            idea="Create a practical migration checklist for small teams with clear validation and rollback steps.",
+            product_type="website_asset",
+            product_id=prod_id,
+            operation_key="spec-pg-create",
+        )
+        approved = specifications.approve(
+            token,
+            specification["id"],
+            revision_id=specification["revision_id"],
+            content_hash=specification["content_hash"],
+            confirmed=True,
+            operation_key="spec-pg-approve",
+        )
+        queued = specifications.queue_factory_job(
+            token,
+            approved["id"],
+            revision_id=approved["revision_id"],
+            content_hash=approved["content_hash"],
+            operation_key="spec-pg-queue",
+        )
+        self.assertEqual(queued["stage"], "generation_queued")
+        self.assertEqual(specifications.get(token, approved["id"])["content_hash"], approved["content_hash"])
+        loaded_revision = specifications.get_revision(token, approved["id"], approved["revision_id"])
+        self.assertEqual(loaded_revision["generation"], specification["generation"])
+        with self.pg_state.transaction(owner_id=owner_id) as conn:
+            binding = conn.execute(
+                "SELECT revision_hash FROM product_specification_job_bindings WHERE job_id=? AND owner_id=?",
+                (queued["id"], owner_id),
+            ).fetchone()
+            self.assertEqual(binding["revision_hash"], approved["content_hash"])
 
         services = Services(auth, self.pg_state)
         svc_id = services.create(
@@ -541,10 +578,63 @@ class RealPostgresRLSIsolationTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in opps.list(tok_a)], [opp_a])
         self.assertEqual([r["id"] for r in opps.list(tok_b)], [opp_b])
 
+        products = Products(auth, self.pg_state_app)
+        product_id = products.create(
+            tok_a,
+            "Tenant A Spec Product",
+            "Private owner-scoped specification test product.",
+            "1.0.0",
+            0,
+            operation_key="tenant-a-spec-product",
+        )
+        specification_engine = ProductSpecificationEngine(
+            auth,
+            self.pg_state_app,
+            product_factory=ProductFactory(auth, self.pg_state_app),
+        )
+        specification = specification_engine.create(
+            tok_a,
+            idea="Create a private owner-scoped workspace specification for a small team with audit history.",
+            product_type="website_asset",
+            product_id=product_id,
+            operation_key="tenant-a-spec-create",
+        )
+        approved = specification_engine.approve(
+            tok_a,
+            specification["id"],
+            revision_id=specification["revision_id"],
+            content_hash=specification["content_hash"],
+            confirmed=True,
+            operation_key="tenant-a-spec-approve",
+        )
+        queued = specification_engine.queue_factory_job(
+            tok_a,
+            approved["id"],
+            revision_id=approved["revision_id"],
+            content_hash=approved["content_hash"],
+            operation_key="tenant-a-spec-queue",
+        )
+
         # Direct SQL under owner_b cannot see, update, delete, or spoof owner_a rows.
         with self.pg_state_app.transaction(owner_id=owner_b) as conn:
             leaked = conn.execute("SELECT id FROM opportunities WHERE id = %s", (opp_a,)).fetchall()
             self.assertEqual(leaked, [])
+            self.assertEqual(
+                conn.execute("SELECT id FROM product_specifications WHERE id=%s", (specification["id"],)).fetchall(),
+                [],
+            )
+            self.assertEqual(
+                conn.execute("SELECT id FROM product_specification_revisions WHERE id=%s", (approved["revision_id"],)).fetchall(),
+                [],
+            )
+            self.assertEqual(
+                conn.execute("SELECT id FROM product_specification_events WHERE specification_id=%s", (specification["id"],)).fetchall(),
+                [],
+            )
+            self.assertEqual(
+                conn.execute("SELECT job_id FROM product_specification_job_bindings WHERE job_id=%s", (queued["id"],)).fetchall(),
+                [],
+            )
             upd = conn.execute("UPDATE opportunities SET title = 'hacked' WHERE id = %s", (opp_a,))
             self.assertEqual(upd.rowcount, 0)
 

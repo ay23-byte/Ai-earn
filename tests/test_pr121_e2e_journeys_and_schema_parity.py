@@ -1,4 +1,4 @@
-"""PR #121 tests (Phases 5-9): Full Cloud API E2E business/finance/AI/worker/agent/isolation journeys & v33 schema/DR parity."""
+"""PR #121 tests (Phases 5-9): Full Cloud API E2E business/finance/AI/worker/agent/isolation journeys & v34 schema/DR parity."""
 
 from __future__ import annotations
 
@@ -344,15 +344,27 @@ class Phases5To8CloudE2EJourneysTests(unittest.TestCase):
             self.assertEqual(prod.status_code, 201, prod.text)
             prod_id = prod.json()["data"]["id"]
 
-            fjob = client_a.post(
-                "/api/v1/workspace/factory/jobs",
+            specification_response = client_a.post(
+                "/api/v1/workspace/product-specifications",
                 json={
-                    "product_id": prod_id,
+                    "idea": "A cloud security playbook that helps founders review deployment hardening tasks.",
                     "product_type": "pdf_ebook",
-                    "spec": {"target_customer": "Founders", "problem": "Cloud hardening"},
-                    "operation_key": "e2e-fjob-1",
+                    "product_id": prod_id,
                 },
-                headers=hdr_a,
+                headers={**hdr_a, "Idempotency-Key": "e2e-spec-create-1"},
+            )
+            self.assertEqual(specification_response.status_code, 201, specification_response.text)
+            specification = specification_response.json()["data"]["specification"]
+            approval = client_a.post(
+                f"/api/v1/workspace/product-specifications/{specification['id']}/approve",
+                json={"revision_id": specification["revision_id"], "content_hash": specification["content_hash"], "confirmed": True},
+                headers={**hdr_a, "Idempotency-Key": "e2e-spec-approve-1"},
+            )
+            self.assertEqual(approval.status_code, 200, approval.text)
+            fjob = client_a.post(
+                f"/api/v1/workspace/product-specifications/{specification['id']}/factory-job",
+                json={"revision_id": specification["revision_id"], "content_hash": specification["content_hash"]},
+                headers={**hdr_a, "Idempotency-Key": "e2e-fjob-1"},
             )
             self.assertEqual(fjob.status_code, 201, fjob.text)
             fjob_id = fjob.json()["data"]["job"]["id"]
@@ -506,14 +518,14 @@ class Phases5To8CloudE2EJourneysTests(unittest.TestCase):
 
 
 class Phase9SchemaParityAndBackupDRTests(unittest.TestCase):
-    def test_v33_sqlite_postgres_schema_and_rls_parity(self) -> None:
+    def test_v34_sqlite_postgres_schema_and_rls_parity(self) -> None:
         schema = build_postgres_schema()
         self.assertEqual(schema.state_version, LATEST_SCHEMA_VERSION)
         self.assertEqual(schema.auth_version, 1)
-        self.assertEqual(len(schema.all_state_tables), 78)
-        self.assertEqual(len(schema.tenant_tables), 76)
+        self.assertEqual(len(schema.all_state_tables), 82)
+        self.assertEqual(len(schema.tenant_tables), 80)
         self.assertEqual(len(schema.auth_tables), 4)
-        self.assertEqual(len(schema.all_state_tables) + len(schema.auth_tables), 82)
+        self.assertEqual(len(schema.all_state_tables) + len(schema.auth_tables), 86)
 
         rls_sql = "\n".join(schema.rls_statements)
         for tbl in schema.tenant_tables:

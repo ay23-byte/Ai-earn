@@ -201,7 +201,7 @@ def _validate_job_type(job_type: str) -> str:
 
 
 class _SqliteWorkerStore:
-    """Dedicated companion SQLite store for worker tables (keeps state.sqlite3 strictly v33)."""
+    """Dedicated companion SQLite store for worker tables (keeps state.sqlite3 schema isolated)."""
 
     def __init__(self, path: Path) -> None:
         self._path = Path(path)

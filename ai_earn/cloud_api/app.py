@@ -34,6 +34,7 @@ from ..workspace_api import WorkspaceAPI
 from .security import (
     CSRF_COOKIE,
     MAX_BODY,
+    MAX_SPECIFICATION_BODY,
     MAX_IMPORT_BODY,
     MAX_DEVELOPMENT_BODY,
     SECURITY_HEADERS,
@@ -122,7 +123,12 @@ def create_cloud_app(
 
     workspace_api = WorkspaceAPI(auth_service, state_storage, artifact_store=artifact_store)
     dev_engine = development_engine if development_engine is not None else configured_engine(env)
-    ai_api = AIWorkspaceAPI(auth_service, state_storage, development_engine=dev_engine)
+    ai_api = AIWorkspaceAPI(
+        auth_service,
+        state_storage,
+        product_specifications=workspace_api.product_specifications,
+        development_engine=dev_engine,
+    )
     metrics = DashboardMetrics(auth_service, state_storage)
     cloud_worker = worker if worker is not None else CloudWorker(state_storage, artifact_store=artifact_store)
     local_agent_hub = agent_hub if agent_hub is not None else LocalAgentHub(state_storage)
@@ -909,7 +915,9 @@ def create_cloud_app(
         payload: dict[str, Any] = {}
         if mutating:
             max_bytes = (
-                MAX_IMPORT_BODY
+                MAX_SPECIFICATION_BODY
+                if request.url.path.startswith("/api/v1/workspace/product-specifications")
+                else MAX_IMPORT_BODY
                 if request.url.path in {"/api/v1/workspace/settlement/reconcile", "/api/v1/workspace/customers/import"}
                 else MAX_BODY
             )
