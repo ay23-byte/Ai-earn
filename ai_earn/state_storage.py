@@ -117,6 +117,7 @@ from .migrations import v30 as _migration_v30
 from .migrations import v31 as _migration_v31
 from .migrations import v32 as _migration_v32
 from .migrations import v33 as _migration_v33
+from .migrations import v34 as _migration_v34
 from .migrations.v29 import (
     _V29_AI_CONFIG_INDEX,
     _V29_AI_USAGE_INDEX,
@@ -153,6 +154,14 @@ from .migrations.v33 import (
     _V33_FX_DIFF_PAYMENT_IDX,
     _V33_SETTLEMENT_DETAIL_PAYMENT_IDX,
     _V33_SCHEMA,
+)
+from .migrations.v34 import (
+    _V34_SPECIFICATION_PRODUCT_IDX,
+    _V34_SPECIFICATION_IDEA_IDX,
+    _V34_SPEC_REVISION_IDX,
+    _V34_SPEC_EVENT_REVISION_IDX,
+    _V34_SPEC_JOB_BINDING_REVISION_IDX,
+    _V34_SCHEMA,
 )
 from .migrations.v28 import (
     _V28_TAX_INDEX,
@@ -201,10 +210,11 @@ _apply_v30 = _migration_v30.apply
 _apply_v31 = _migration_v31.apply
 _apply_v32 = _migration_v32.apply
 _apply_v33 = _migration_v33.apply
+_apply_v34 = _migration_v34.apply
 
 APPLICATION_ID = 0x41494533  # AIE3, distinct from the auth-only database.
 SCHEMA_VERSION = 1  # New files still bootstrap as version 1; upgrades are explicit.
-LATEST_SCHEMA_VERSION = 33
+LATEST_SCHEMA_VERSION = 34
 SUPPORTED_STATE_VERSIONS = frozenset(range(1, LATEST_SCHEMA_VERSION + 1))
 
 
@@ -704,6 +714,32 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
             ("variance_paise", "INTEGER", 1, 0), ("match_mode", "TEXT", 1, 0),
             ("source_currency", "TEXT", 1, 0), ("created_at", "INTEGER", 1, 0),
         ]
+    if version >= 34:
+        expected_columns["product_specifications"] = [
+            ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0), ("product_id", "TEXT", 0, 0),
+            ("idea_id", "TEXT", 0, 0), ("product_type", "TEXT", 1, 0),
+            ("current_revision_number", "INTEGER", 1, 0), ("status", "TEXT", 1, 0),
+            ("created_at", "INTEGER", 1, 0), ("updated_at", "INTEGER", 1, 0),
+        ]
+        expected_columns["product_specification_revisions"] = [
+            ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0), ("specification_id", "TEXT", 1, 0),
+            ("revision_number", "INTEGER", 1, 0), ("schema_version", "INTEGER", 1, 0),
+            ("content_json", "TEXT", 1, 0), ("provenance_json", "TEXT", 1, 0),
+            ("locked_fields_json", "TEXT", 1, 0), ("content_hash", "TEXT", 1, 0),
+            ("generation_json", "TEXT", 1, 0), ("created_at", "INTEGER", 1, 0),
+        ]
+        expected_columns["product_specification_events"] = [
+            ("id", "INTEGER", 0, 1), ("owner_id", "TEXT", 1, 0),
+            ("specification_id", "TEXT", 1, 0), ("revision_id", "TEXT", 1, 0),
+            ("event_type", "TEXT", 1, 0), ("content_hash", "TEXT", 1, 0),
+            ("operation_key", "TEXT", 1, 0), ("request_hash", "BLOB", 1, 0),
+            ("details_json", "TEXT", 1, 0), ("created_at", "INTEGER", 1, 0),
+        ]
+        expected_columns["product_specification_job_bindings"] = [
+            ("job_id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 2),
+            ("specification_id", "TEXT", 1, 0), ("revision_id", "TEXT", 1, 0),
+            ("revision_hash", "TEXT", 1, 0), ("created_at", "INTEGER", 1, 0),
+        ]
     if version >= 29:
         expected_columns["ai_provider_configs"] = [
             ("owner_id", "TEXT", 1, 1), ("provider", "TEXT", 1, 0), ("model", "TEXT", 1, 0), ("base_url", "TEXT", 1, 0), ("api_key_hash", "BLOB", 0, 0), ("created_at", "INTEGER", 1, 0), ("updated_at", "INTEGER", 1, 0),
@@ -834,6 +870,14 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
             ("index", "fx_differences_payment_idx"),
             ("index", "settlement_recon_details_payment_idx"),
         ])
+    if version >= 34:
+        expected_objects.extend([
+            ("index", "product_specifications_product_idx"),
+            ("index", "product_specifications_idea_idx"),
+            ("index", "product_spec_revisions_spec_idx"),
+            ("index", "product_spec_events_revision_idx"),
+            ("index", "product_spec_job_bindings_revision_idx"),
+        ])
     if version >= 29:
         expected_objects.append(("index", "ai_provider_configs_owner_idx"))
         expected_objects.append(("index", "ai_token_usage_owner_idx"))
@@ -883,6 +927,17 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
             ("fx_differences_id_owner_idx", _V33_FX_DIFF_ID_OWNER_IDX),
             ("fx_differences_payment_idx", _V33_FX_DIFF_PAYMENT_IDX),
             ("settlement_recon_details_payment_idx", _V33_SETTLEMENT_DETAIL_PAYMENT_IDX),
+        ):
+            row = conn.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name=?", (idx_name,)).fetchone()
+            if row is None or row[0] != idx_sql:
+                raise StateStorageError("State database schema constraints are incompatible.")
+    if version >= 34:
+        for idx_name, idx_sql in (
+            ("product_specifications_product_idx", _V34_SPECIFICATION_PRODUCT_IDX),
+            ("product_specifications_idea_idx", _V34_SPECIFICATION_IDEA_IDX),
+            ("product_spec_revisions_spec_idx", _V34_SPEC_REVISION_IDX),
+            ("product_spec_events_revision_idx", _V34_SPEC_EVENT_REVISION_IDX),
+            ("product_spec_job_bindings_revision_idx", _V34_SPEC_JOB_BINDING_REVISION_IDX),
         ):
             row = conn.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name=?", (idx_name,)).fetchone()
             if row is None or row[0] != idx_sql:
@@ -1121,6 +1176,8 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
         schemas.append(_V32_SCHEMA)
     if version >= 33:
         schemas.append(_V33_SCHEMA)
+    if version >= 34:
+        schemas.append(_V34_SCHEMA)
     for schema in schemas:
         for name, statement in schema.items():
             # v24 alters project_tasks via ALTER TABLE; sql formatting differs from CREATE literal, so rely on PRAGMA table_info instead
@@ -1758,6 +1815,72 @@ def _check_invoice_withdraw_binding(conn: sqlite3.Connection, owner: str, ident:
         raise StateStorageError("Invoice draft withdrawal binding is inconsistent.")
 
 
+def _check_product_specification_integrity(conn: sqlite3.Connection) -> None:
+    """Check revision hashes, current pointers, event bindings and build approvals."""
+    from .product_specification_model import legacy_revision_hash, revision_hash
+
+    for row in conn.execute(
+        "SELECT id,owner_id,current_revision_number FROM product_specifications ORDER BY id"
+    ):
+        specification_id, owner_id, current_number = row
+        revisions = conn.execute(
+            "SELECT id,revision_number,schema_version,content_json,provenance_json,locked_fields_json,generation_json,content_hash "
+            "FROM product_specification_revisions WHERE specification_id=? AND owner_id=? ORDER BY revision_number",
+            (specification_id, owner_id),
+        ).fetchall()
+        if len(revisions) != current_number or [item[1] for item in revisions] != list(range(1, current_number + 1)):
+            raise StateStorageError("Product specification revision history is inconsistent.")
+        for revision in revisions:
+            revision_id, revision_number, schema_version, content_json, provenance_json, locked_json, generation_json, stored_hash = revision
+            try:
+                content = json.loads(content_json)
+                provenance = json.loads(provenance_json)
+                locked_fields = json.loads(locked_json)
+                generation = json.loads(generation_json)
+                if not isinstance(content, dict) or not isinstance(provenance, dict) or not isinstance(locked_fields, list) or not isinstance(generation, dict):
+                    raise ValueError("invalid revision payload")
+                calculated = revision_hash(
+                    content,
+                    provenance,
+                    locked_fields,
+                    schema_version=schema_version,
+                    generation=generation,
+                )
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise StateStorageError("Product specification revision payload is invalid.") from exc
+            if calculated != stored_hash and legacy_revision_hash(
+                content,
+                provenance,
+                locked_fields,
+                schema_version=schema_version,
+            ) != stored_hash:
+                raise StateStorageError("Product specification revision hash is inconsistent.")
+            if revision_number == current_number and not revision_id:
+                raise StateStorageError("Product specification current revision is missing.")
+
+    invalid_events = conn.execute(
+        "SELECT 1 FROM product_specification_events e "
+        "JOIN product_specification_revisions r ON r.id=e.revision_id AND r.owner_id=e.owner_id AND r.specification_id=e.specification_id "
+        "WHERE e.content_hash!=r.content_hash LIMIT 1"
+    ).fetchone()
+    if invalid_events is not None:
+        raise StateStorageError("Product specification event hash is inconsistent.")
+
+    invalid_bindings = conn.execute(
+        "SELECT 1 FROM product_specification_job_bindings b "
+        "JOIN product_specifications s ON s.id=b.specification_id AND s.owner_id=b.owner_id "
+        "JOIN product_specification_revisions r ON r.id=b.revision_id AND r.owner_id=b.owner_id AND r.specification_id=b.specification_id "
+        "JOIN product_jobs j ON j.id=b.job_id AND j.owner_id=b.owner_id "
+        "WHERE b.revision_hash!=r.content_hash OR j.product_type!=s.product_type "
+        "OR s.product_id IS NULL OR j.product_id!=s.product_id "
+        "OR NOT EXISTS (SELECT 1 FROM product_specification_events e WHERE e.owner_id=b.owner_id "
+        "AND e.specification_id=b.specification_id AND e.revision_id=b.revision_id "
+        "AND e.event_type='revision_approved' AND e.content_hash=b.revision_hash) LIMIT 1"
+    ).fetchone()
+    if invalid_bindings is not None:
+        raise StateStorageError("Product specification factory binding is inconsistent.")
+
+
 def _check_integrity(conn: sqlite3.Connection) -> None:
     rows = conn.execute("PRAGMA quick_check").fetchall()
     if len(rows) != 1 or rows[0][0] != "ok":
@@ -1765,6 +1888,8 @@ def _check_integrity(conn: sqlite3.Connection) -> None:
     if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
         raise StateStorageError("State database foreign key check failed.")
     version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version >= 34:
+        _check_product_specification_integrity(conn)
     if version >= 3:
         _check_operation_results(conn, version)
         _check_audit_operation_balance(conn, version)
@@ -2263,6 +2388,19 @@ class StateStorage:
             self.backup_to(backup, confirmed=True)
             _apply_v33(conn)
             if _validate_schema(conn) != 33:
+                raise StateStorageError("Migration produced an incompatible schema.")
+            _check_integrity(conn)
+
+    def migrate_to_v34(self, backup: Path, *, confirmed: bool = False) -> None:
+        """Upgrade version 33 only after a checked non-overwriting backup."""
+        if confirmed is not True:
+            raise StateStorageError("Explicit confirmation is required to migrate state.")
+        with self.transaction() as conn:
+            if _validate_schema(conn) != 33:
+                raise StateStorageError("Only version 33 can be upgraded to version 34.")
+            self.backup_to(backup, confirmed=True)
+            _apply_v34(conn)
+            if _validate_schema(conn) != 34:
                 raise StateStorageError("Migration produced an incompatible schema.")
             _check_integrity(conn)
 

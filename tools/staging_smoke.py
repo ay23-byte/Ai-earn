@@ -129,19 +129,35 @@ def run_smoke(base_url: str, *, origin: str | None = None) -> dict[str, Any]:
     assert st == 201, f"Create product failed: {st} {prod}"
     prod_id = prod["data"]["id"]
 
+    st, spec_response = _request_json(
+        opener_a,
+        "POST",
+        f"{base}/api/v1/workspace/product-specifications",
+        payload={
+            "idea": "A staging verification guide for operations teams to review deployment readiness.",
+            "product_type": "pdf_ebook",
+            "product_id": prod_id,
+        },
+        headers={**headers_a, "Idempotency-Key": f"sspec-create-{suffix}"},
+    )
+    assert st == 201, f"Create product specification failed: {st} {spec_response}"
+    specification = spec_response["data"]["specification"]
+    st, approval_response = _request_json(
+        opener_a,
+        "POST",
+        f"{base}/api/v1/workspace/product-specifications/{specification['id']}/approve",
+        payload={"revision_id": specification["revision_id"], "content_hash": specification["content_hash"], "confirmed": True},
+        headers={**headers_a, "Idempotency-Key": f"sspec-approve-{suffix}"},
+    )
+    assert st == 200, f"Approve product specification failed: {st} {approval_response}"
     st, fjob = _request_json(
         opener_a,
         "POST",
-        f"{base}/api/v1/workspace/factory/jobs",
-        payload={
-            "product_id": prod_id,
-            "product_type": "pdf_ebook",
-            "spec": {"target_customer": "Ops", "problem": "Staging verification"},
-            "operation_key": f"sfjob-{suffix}",
-        },
-        headers=headers_a,
+        f"{base}/api/v1/workspace/product-specifications/{specification['id']}/factory-job",
+        payload={"revision_id": specification["revision_id"], "content_hash": specification["content_hash"]},
+        headers={**headers_a, "Idempotency-Key": f"sfjob-{suffix}"},
     )
-    assert st == 201, f"Create factory job failed: {st} {fjob}"
+    assert st == 201, f"Queue factory job failed: {st} {fjob}"
     fjob_id = fjob["data"]["job"]["id"]
 
     st, prop = _request_json(

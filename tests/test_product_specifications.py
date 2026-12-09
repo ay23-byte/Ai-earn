@@ -1,0 +1,550 @@
+"""Product specification creation, evidence, revision, approval and isolation tests."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from ai_earn.account_deletion import confirm_deletion, prepare_deletion_backup
+from ai_earn.auth import AccessDenied, AuthService
+from ai_earn.auth_storage import AuthStorage
+from ai_earn.data_export import export_user_data
+from ai_earn.product_factory import ProductFactory, ProductFactoryError
+from ai_earn.product_research import ProductResearchEngine
+from ai_earn.product_specification_model import (
+    CONTENT_FIELDS,
+    ProductSpecification,
+    legacy_revision_hash,
+    ProductSpecificationValidationError,
+)
+from ai_earn.product_specifications import ProductSpecificationEngine, ProductSpecificationError
+from ai_earn.products import Products
+from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage, StateStorageError, _check_integrity
+from ai_earn.storage.artifact_store import InMemoryArtifactStore
+from ai_earn.workspace_api import WorkspaceAPI
+from tests.product_spec_test_utils import approved_factory_job
+
+
+class _FakeResponse:
+    def __init__(self, body: bytes, status: int = 200) -> None:
+        self.body = body
+        self.status = status
+
+    def getcode(self) -> int:
+        return self.status
+
+    def read(self, _limit: int = -1) -> bytes:
+        return self.body
+
+    def close(self) -> None:
+        return None
+
+
+class ProductSpecificationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.private = Path(self.tmp.name) / "private"
+        if os.name == "nt":
+            from ai_earn.windows_security import create_private_directory
+            create_private_directory(self.private)
+        else:
+            self.private.mkdir(mode=0o700)
+        self.auth_path = self.private / "auth.sqlite3"
+        self.state_path = self.private / "state.sqlite3"
+        self.password_patch = patch("ai_earn.auth.PASSWORD_ITERATIONS", 1000)
+        self.password_patch.start()
+        self.addCleanup(self.password_patch.stop)
+        self.auth = AuthService(AuthStorage(self.auth_path, create=True))
+        self.auth.register("alice", "StrongPass!1234")
+        self.auth.register("bob", "StrongPass!5678")
+        self.alice = self.auth.login("alice", "StrongPass!1234")
+        self.bob = self.auth.login("bob", "StrongPass!5678")
+        self.state = StateStorage(self.state_path, create=True, confirmed=True)
+        for version in range(2, LATEST_SCHEMA_VERSION + 1):
+            getattr(self.state, f"migrate_to_v{version}")(
+                self.private / f"before-v{version}.sqlite3", confirmed=True
+            )
+        self.products = Products(self.auth, self.state)
+        self.product_id = self.products.create(
+            self.alice,
+            "Study Planning Toolkit",
+            "A practical and accessible study planning product.",
+            "1.0.0",
+            49900,
+            operation_key="spec_product_alice",
+        )
+        self.bob_product_id = self.products.create(
+            self.bob,
+            "Bob Product",
+            "A separate owner-scoped product record.",
+            "1.0.0",
+            0,
+            operation_key="spec_product_bob",
+        )
+        self.factory = ProductFactory(self.auth, self.state, artifact_store=InMemoryArtifactStore())
+        self.research = ProductResearchEngine(self.auth, self.state)
+        self.engine = ProductSpecificationEngine(
+            self.auth,
+            self.state,
+            research_engine=self.research,
+            product_factory=self.factory,
+        )
+
+    def _create(self, *, product_type: str = "website_asset", key: str = "spec_create_case", product_id: str | None = None) -> dict:
+        return self.engine.create(
+            self.alice,
+            idea="Create a practical study planner for high-school students with quizzes and weekly progress tracking.",
+            product_type=product_type,
+            product_id=self.product_id if product_id is None else product_id,
+            operation_key=key,
+        )
+
+    def _approve(self, specification: dict, *, key: str) -> dict:
+        return self.engine.approve(
+            self.alice,
+            specification["id"],
+            revision_id=specification["revision_id"],
+            content_hash=specification["content_hash"],
+            confirmed=True,
+            operation_key=key,
+        )
+
+    def test_typed_model_tracks_assumptions_facts_and_validation(self) -> None:
+        spec = self._create()
+        self.assertTrue(spec["validation"]["can_approve"])
+        self.assertEqual(spec["schema_version"], 1)
+        self.assertEqual(spec["provenance"]["product_name"]["source"], "ai_assumption")
+        self.assertEqual(spec["provenance"]["target_customers"]["source"], "user_input")
+        self.assertEqual(spec["content"]["market_research"]["verified_facts"], [])
+        self.assertTrue(spec["content"]["market_research"]["assumptions"])
+        self.assertIn("unverified", " ".join(spec["validation"]["warnings"]).lower())
+
+        payload = spec["content"]
+        with self.assertRaises(ProductSpecificationValidationError):
+            ProductSpecification.from_payload({**payload, "arbitrary_code": "print('bad')"})
+        invalid = dict(payload)
+        invalid["market_research"] = {
+            **payload["market_research"],
+            "verified_facts": [{
+                "claim": "This claim has no verifiable source.",
+                "source_url": "http://example.invalid/",
+                "checked_at": 1800000000,
+                "verification_method": "claim",
+                "limitations": "",
+            }],
+        }
+        with self.assertRaises(ProductSpecificationValidationError):
+            ProductSpecification.from_payload(invalid)
+
+    def test_all_product_types_creation_idempotency_and_persistence(self) -> None:
+        types = ("pdf_ebook", "spreadsheet_xlsx", "notion_template", "python_tool", "website_asset")
+        identifiers = []
+        for index, product_type in enumerate(types):
+            spec = self._create(product_type=product_type, key=f"spec_type_{index}_create")
+            self.assertEqual(spec["product_type"], product_type)
+            identifiers.append(spec["id"])
+        original = self._create(key="spec_idempotent_create")
+        duplicate = self._create(key="spec_idempotent_create")
+        self.assertEqual(original["id"], duplicate["id"])
+        summaries = self.engine.list(self.alice)
+        self.assertEqual(len(summaries), 6)
+        self.assertNotIn("content", summaries[0])
+
+        reopened_state = StateStorage(self.state_path)
+        reopened = ProductSpecificationEngine(self.auth, reopened_state)
+        saved = reopened.get(self.alice, identifiers[0])
+        self.assertEqual(saved["content"]["product_name"], self.engine.get(self.alice, identifiers[0])["content"]["product_name"])
+        self.assertEqual(saved["revision_number"], 1)
+        with reopened_state.transaction() as conn:
+            _check_integrity(conn)
+
+    def test_revision_history_is_append_only_at_the_api(self) -> None:
+        spec = self._create(key="spec_append_only_create")
+        first_revision = self.engine.get_revision(self.alice, spec["id"], spec["revision_id"])
+        second_revision = self.engine.patch(
+            self.alice,
+            spec["id"],
+            patch={"product_category": "Owner-reviewed category"},
+            operation_key="spec_append_only_edit",
+            expected_revision_id=spec["revision_id"],
+            expected_hash=spec["content_hash"],
+        )
+        self.assertEqual(second_revision["revision_number"], 2)
+        self.assertNotEqual(second_revision["revision_id"], first_revision["revision_id"])
+        self.assertNotEqual(second_revision["content_hash"], first_revision["content_hash"])
+        self.assertEqual(
+            self.engine.get_revision(self.alice, spec["id"], first_revision["revision_id"]),
+            first_revision,
+        )
+        with self.assertRaises(ProductSpecificationError):
+            self.engine.patch(
+                self.alice,
+                spec["id"],
+                patch={"product_category": "Stale overwrite attempt"},
+                operation_key="spec_append_only_stale_edit",
+                expected_revision_id=first_revision["revision_id"],
+                expected_hash=first_revision["content_hash"],
+            )
+        self.assertEqual(self.engine.get(self.alice, spec["id"])["content"]["product_category"], "Owner-reviewed category")
+        with self.state.transaction() as conn:
+            _check_integrity(conn)
+
+    def test_legacy_v34_revision_hashes_remain_readable_and_can_be_refreshed(self) -> None:
+        def rewrite_as_legacy_hash(spec: dict) -> str:
+            digest = legacy_revision_hash(
+                spec["content"],
+                spec["provenance"],
+                spec["locked_fields"],
+                schema_version=spec["schema_version"],
+            )
+            with sqlite3.connect(self.state_path) as conn:
+                conn.execute(
+                    "UPDATE product_specification_revisions SET content_hash=? WHERE id=?",
+                    (digest, spec["revision_id"]),
+                )
+                conn.execute(
+                    "UPDATE product_specification_events SET content_hash=? WHERE specification_id=? AND revision_id=?",
+                    (digest, spec["id"], spec["revision_id"]),
+                )
+            return digest
+
+        spec = self._create(key="spec_legacy_hash_create")
+        legacy_digest = rewrite_as_legacy_hash(spec)
+        legacy = self.engine.get(self.alice, spec["id"])
+        self.assertEqual(legacy["content_hash"], legacy_digest)
+        self.assertFalse(legacy["generation_integrity_verified"])
+        self.assertFalse(self.engine.get_revision(self.alice, spec["id"], spec["revision_id"])["generation_integrity_verified"])
+        with self.state.transaction() as conn:
+            _check_integrity(conn)
+
+        refreshed = self.engine.patch(
+            self.alice,
+            spec["id"],
+            patch={"product_category": "Hash-protected after refresh"},
+            operation_key="spec_legacy_hash_refresh",
+            expected_revision_id=legacy["revision_id"],
+            expected_hash=legacy["content_hash"],
+        )
+        self.assertTrue(refreshed["generation_integrity_verified"])
+        self.assertFalse(
+            self.engine.get_revision(self.alice, spec["id"], legacy["revision_id"])["generation_integrity_verified"]
+        )
+        with self.state.transaction() as conn:
+            _check_integrity(conn)
+
+        approved_spec = self._create(key="spec_legacy_hash_factory_create")
+        legacy_factory_hash = rewrite_as_legacy_hash(approved_spec)
+        legacy_factory_spec = self.engine.get(self.alice, approved_spec["id"])
+        self.assertEqual(legacy_factory_spec["content_hash"], legacy_factory_hash)
+        approved = self._approve(legacy_factory_spec, key="spec_legacy_hash_factory_approve")
+        queued = self.engine.queue_factory_job(
+            self.alice,
+            approved["id"],
+            revision_id=approved["revision_id"],
+            content_hash=approved["content_hash"],
+            operation_key="spec_legacy_hash_factory_queue",
+        )
+        self.assertEqual(queued["stage"], "generation_queued")
+        with self.state.transaction() as conn:
+            _check_integrity(conn)
+
+    def test_generation_provenance_is_included_in_revision_hash(self) -> None:
+        spec = self._create(key="spec_generation_hash_create")
+        with sqlite3.connect(self.state_path) as conn:
+            row = conn.execute(
+                "SELECT generation_json FROM product_specification_revisions WHERE id=?",
+                (spec["revision_id"],),
+            ).fetchone()
+            generation = json.loads(row[0])
+            generation["provider"] = "tampered-provider"
+            conn.execute(
+                "UPDATE product_specification_revisions SET generation_json=? WHERE id=?",
+                (json.dumps(generation, sort_keys=True, separators=(",", ":")), spec["revision_id"]),
+            )
+        with self.assertRaises(StateStorageError):
+            self.engine.get(self.alice, spec["id"])
+
+    def test_validation_blocks_incomplete_approval_and_stale_revision_edits(self) -> None:
+        spec = self._create(key="spec_validation_create")
+        incomplete = self.engine.patch(
+            self.alice,
+            spec["id"],
+            patch={"features": []},
+            operation_key="spec_validation_empty_features",
+            expected_revision_id=spec["revision_id"],
+            expected_hash=spec["content_hash"],
+        )
+        self.assertFalse(incomplete["validation"]["can_approve"])
+        self.assertTrue(any("feature" in message.lower() for message in incomplete["validation"]["errors"]))
+        with self.assertRaises(ProductSpecificationError):
+            self._approve(incomplete, key="spec_validation_approve_blocked")
+        with self.assertRaises(ProductSpecificationError):
+            self.engine.patch(
+                self.alice,
+                spec["id"],
+                patch={"product_category": "Other"},
+                operation_key="spec_stale_edit",
+                expected_revision_id=spec["revision_id"],
+                expected_hash=spec["content_hash"],
+            )
+
+    def test_editing_regeneration_preserves_owner_decisions_and_unlock_is_explicit(self) -> None:
+        spec = self._create(key="spec_version_create")
+        edited = self.engine.patch(
+            self.alice,
+            spec["id"],
+            patch={"product_name": "Owner-approved Study Plan"},
+            operation_key="spec_owner_edit",
+            expected_revision_id=spec["revision_id"],
+            expected_hash=spec["content_hash"],
+        )
+        self.assertEqual(edited["revision_number"], 2)
+        self.assertIn("product_name", edited["locked_fields"])
+        self.assertEqual(edited["provenance"]["product_name"]["source"], "owner_decision")
+
+        self.engine.set_draft_generator(lambda _token, _prompt: {
+            "output": json.dumps({"product_name": "AI replacement", "description": "A new AI description for a planning draft that remains unverified."}),
+            "model": "test-model",
+        })
+        regenerated = self.engine.regenerate(
+            self.alice,
+            edited["id"],
+            operation_key="spec_regenerate_locked",
+            expected_revision_id=edited["revision_id"],
+            expected_hash=edited["content_hash"],
+        )
+        self.assertEqual(regenerated["revision_number"], 3)
+        self.assertEqual(regenerated["content"]["product_name"], "Owner-approved Study Plan")
+        self.assertEqual(regenerated["provenance"]["product_name"]["source"], "owner_decision")
+        history = self.engine.revisions(self.alice, spec["id"])
+        self.assertEqual([row["revision_number"] for row in history], [3, 2, 1])
+
+        approved = self._approve(regenerated, key="spec_version_approve")
+        self.assertTrue(approved["approved"])
+        self.assertEqual(len(approved["protected_fields"]), len(CONTENT_FIELDS))
+        unlocked = self.engine.patch(
+            self.alice,
+            approved["id"],
+            patch={},
+            operation_key="spec_unlock_product_name",
+            expected_revision_id=approved["revision_id"],
+            expected_hash=approved["content_hash"],
+            unlock_fields=["product_name"],
+        )
+        self.assertNotIn("product_name", unlocked["locked_fields"])
+        changed = self.engine.regenerate(
+            self.alice,
+            unlocked["id"],
+            operation_key="spec_regenerate_unlocked",
+            expected_revision_id=unlocked["revision_id"],
+            expected_hash=unlocked["content_hash"],
+        )
+        self.assertEqual(changed["content"]["product_name"], "AI replacement")
+        self.assertNotEqual(changed["approval_status"], "approved")
+
+    def test_research_records_only_checked_observations_and_competitor_signals(self) -> None:
+        def opener(request, timeout=10):
+            if "/search/repositories" in request.full_url:
+                return _FakeResponse(json.dumps({"items": [{
+                    "full_name": "example/study-planner",
+                    "html_url": "https://github.com/example/study-planner",
+                    "stargazers_count": 17,
+                    "description": "Open study planner sample",
+                }]}).encode("utf-8"))
+            return _FakeResponse(b"<html><title>Study planning research</title></html>")
+
+        research = ProductResearchEngine(self.auth, self.state, opener=opener)
+        engine = ProductSpecificationEngine(self.auth, self.state, research_engine=research)
+        spec = engine.create(
+            self.alice,
+            idea="A study planning tool for university students with weekly learning goals and progress review.",
+            product_type="website_asset",
+            operation_key="spec_research_create",
+        )
+        with patch("ai_earn.product_research.validate_public_fetch_url", lambda _url: None):
+            researched = engine.run_research(
+                self.alice,
+                spec["id"],
+                operation_key="spec_research_refresh",
+                expected_revision_id=spec["revision_id"],
+                expected_hash=spec["content_hash"],
+                evidence_urls=["https://example.com/study-planning"],
+                competitor_query="study planner",
+            )
+        market = researched["content"]["market_research"]
+        self.assertEqual(len(market["verified_facts"]), 1)
+        self.assertIn("HTTP 200", market["verified_facts"][0]["claim"])
+        self.assertIn("not proof", market["competitor_analysis"][0]["signal"])
+        self.assertEqual(researched["provenance"]["market_research"]["source"], "verified_fact")
+        self.assertTrue(market["assumptions"])
+        self.assertEqual(researched["revision_number"], 2)
+
+    def test_owner_authorization_and_workspace_api_routes(self) -> None:
+        spec = self._create(key="spec_idor_create")
+        with self.assertRaises(AccessDenied):
+            self.engine.get(self.bob, spec["id"])
+        self.assertEqual(self.engine.list(self.bob), [])
+        with self.assertRaises(AccessDenied):
+            self.engine.create(
+                self.bob,
+                idea="A product idea long enough to pass validation for Bob.",
+                product_type="website_asset",
+                product_id=self.product_id,
+                operation_key="spec_cross_owner_link",
+            )
+
+        api = WorkspaceAPI(self.auth, self.state)
+        status, created = api.dispatch(
+            "POST",
+            "/api/v1/workspace/product-specifications",
+            self.alice,
+            {"idea": "A private study plan for learners with a weekly review journey.", "product_type": "notion_template", "product_id": self.product_id},
+            operation_key="spec_api_create",
+        )
+        self.assertEqual(status, 201, created)
+        item = created["data"]["specification"]
+        status, listing = api.dispatch("GET", "/api/v1/workspace/product-specifications", self.bob)
+        self.assertEqual(status, 200)
+        self.assertEqual(listing["data"]["items"], [])
+        status, _ = api.dispatch("GET", f"/api/v1/workspace/product-specifications/{item['id']}", self.bob)
+        self.assertEqual(status, 404)
+        status, current = api.dispatch("GET", f"/api/v1/workspace/product-specifications/{item['id']}", self.alice)
+        self.assertEqual(status, 200)
+        self.assertEqual(current["data"]["specification"]["id"], item["id"])
+        status, unapproved_queue = api.dispatch(
+            "POST",
+            f"/api/v1/workspace/product-specifications/{item['id']}/factory-job",
+            self.alice,
+            {"revision_id": item["revision_id"], "content_hash": item["content_hash"]},
+            operation_key="spec_api_queue_unapproved",
+        )
+        self.assertEqual(status, 400, unapproved_queue)
+        status, approval = api.dispatch(
+            "POST",
+            f"/api/v1/workspace/product-specifications/{item['id']}/approve",
+            self.alice,
+            {"revision_id": item["revision_id"], "content_hash": item["content_hash"], "confirmed": True},
+            operation_key="spec_api_approve",
+        )
+        self.assertEqual(status, 200, approval)
+        status, queued = api.dispatch(
+            "POST",
+            f"/api/v1/workspace/product-specifications/{item['id']}/factory-job",
+            self.alice,
+            {"revision_id": item["revision_id"], "content_hash": item["content_hash"]},
+            operation_key="spec_api_queue",
+        )
+        self.assertEqual(status, 201, queued)
+        self.assertEqual(queued["data"]["job"]["stage"], "generation_queued")
+
+        alice_export = export_user_data(self.alice, auth_db=self.auth_path, state_db=self.state_path)
+        alice_revisions = alice_export["tables"]["product_specification_revisions"]
+        self.assertEqual(alice_revisions["count"], 2)
+        self.assertIn(item["content_hash"], {row["content_hash"] for row in alice_revisions["rows"]})
+        self.assertEqual(alice_export["tables"]["product_specification_job_bindings"]["count"], 1)
+        exported_events = alice_export["tables"]["product_specification_events"]["rows"]
+        self.assertTrue(exported_events)
+        self.assertTrue(all(event["request_hash"] == "[REDACTED]" for event in exported_events))
+        bob_export = export_user_data(self.bob, auth_db=self.auth_path, state_db=self.state_path)
+        self.assertEqual(bob_export["tables"]["product_specifications"]["count"], 0)
+
+    def test_account_deletion_removes_specification_children_after_verified_backup(self) -> None:
+        _engine, specification, job = self._queue_spec_for_deletion()
+        self.assertEqual(job["stage"], "generation_queued")
+        backup = self.private / "before-spec-delete.sqlite3"
+        prepared = prepare_deletion_backup(
+            self.alice,
+            auth_db=self.auth_path,
+            state_db=self.state_path,
+            backup_path=backup,
+        )
+        result = confirm_deletion(
+            self.alice,
+            "StrongPass!1234",
+            prepared["confirmation_phrase"],
+            auth_db=self.auth_path,
+            state_db=self.state_path,
+            backup_path=backup,
+        )
+        self.assertGreater(result["deleted_counts"]["product_specifications"], 0)
+        self.assertGreater(result["deleted_counts"]["product_specification_revisions"], 0)
+        self.assertGreater(result["deleted_counts"]["product_specification_events"], 0)
+        self.assertGreater(result["deleted_counts"]["product_specification_job_bindings"], 0)
+        with self.state.transaction() as conn:
+            for table in (
+                "product_specifications",
+                "product_specification_revisions",
+                "product_specification_events",
+                "product_specification_job_bindings",
+                "product_jobs",
+                "products",
+            ):
+                self.assertEqual(conn.execute(f"SELECT COUNT(*) FROM {table} WHERE owner_id=?", (prepared["owner_id"],)).fetchone()[0], 0)
+            _check_integrity(conn)
+        backup_state = StateStorage(backup)
+        with backup_state.transaction() as conn:
+            self.assertIsNotNone(conn.execute("SELECT 1 FROM product_specifications WHERE id=?", (specification["id"],)).fetchone())
+            self.assertIsNotNone(conn.execute("SELECT 1 FROM product_jobs WHERE id=?", (job["id"],)).fetchone())
+            _check_integrity(conn)
+
+    def _queue_spec_for_deletion(self) -> tuple[ProductSpecificationEngine, dict, dict]:
+        _engine, specification, job = self._queue_spec(operation_prefix="spec_delete_case")
+        return _engine, specification, job
+
+    def _queue_spec(self, *, operation_prefix: str) -> tuple[ProductSpecificationEngine, dict, dict]:
+        return approved_factory_job(
+            self.auth,
+            self.state,
+            self.alice,
+            self.product_id,
+            "website_asset",
+            operation_prefix=operation_prefix,
+            factory=self.factory,
+        )
+
+    def test_factory_job_requires_exact_current_approved_revision(self) -> None:
+        spec = self._create(product_type="python_tool", key="spec_factory_gate_create")
+        with self.assertRaises(ProductFactoryError):
+            self.factory.create_job(
+                self.alice,
+                product_id=self.product_id,
+                product_type="python_tool",
+                specification_id=spec["id"],
+                revision_id=spec["revision_id"],
+                revision_hash=spec["content_hash"],
+                operation_key="spec_factory_gate_unapproved",
+            )
+        approved = self._approve(spec, key="spec_factory_gate_approve")
+        job = self.engine.queue_factory_job(
+            self.alice,
+            approved["id"],
+            revision_id=approved["revision_id"],
+            content_hash=approved["content_hash"],
+            operation_key="spec_factory_gate_queue",
+        )
+        self.assertEqual(job["stage"], "generation_queued")
+        self.assertEqual(self.factory.get_job(self.alice, job["id"])["stage"], "generation_queued")
+
+        revised = self.engine.patch(
+            self.alice,
+            approved["id"],
+            patch={"product_category": "A different category"},
+            operation_key="spec_factory_gate_revision",
+            expected_revision_id=approved["revision_id"],
+            expected_hash=approved["content_hash"],
+        )
+        with self.assertRaises(ProductFactoryError):
+            self.factory.run_job(self.alice, job["id"])
+        self.assertEqual(self.factory.get_job(self.alice, job["id"])["attempts"], 0)
+        self.assertEqual(revised["approval_status"], "pending")
+        with self.state.transaction() as conn:
+            _check_integrity(conn)
+
+
+if __name__ == "__main__":
+    unittest.main()

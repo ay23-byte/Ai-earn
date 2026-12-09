@@ -40,6 +40,7 @@ from ai_earn.products import Products
 from ai_earn.reporting_reconciliation import ReportingReconciliation
 from ai_earn.state_authorization import _authorized_transaction
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage
+from tests.product_spec_test_utils import approved_factory_job
 
 
 class _FakeResp:
@@ -274,7 +275,10 @@ class EarnOSEnginesTests(unittest.TestCase):
                     price_paise=99900,
                     operation_key=f"prod_e_{ptype}_{idx}",
                 )
-                job = factory.create_job(self.t1, product_id=pid, product_type=ptype, spec={"target_customer": "Solo Builders"})
+                _spec_engine, _spec, job = approved_factory_job(
+                    self.auth, self.state, self.t1, pid, ptype,
+                    operation_prefix=f"earn_phase_e_{ptype}_{idx}", factory=factory,
+                )
                 ran = factory.run_job(self.t1, job["id"])
                 self.assertEqual(ran["stage"], "quality_review")
                 self.assertTrue(ran["qa_report"]["passed"])
@@ -307,10 +311,12 @@ class EarnOSEnginesTests(unittest.TestCase):
                         self.assertIn("deliverables/tests/test_tool.py", names)
                         self.assertIn("deliverables/pyproject.toml", names)
                     elif ptype == "website_asset":
-                        html_txt = zf.read("deliverables/index.html").decode("utf-8")
-                        self.assertIn("estimator", html_txt)
-                        self.assertIn("styles.css", html_txt)
-                        self.assertIn("app.js", html_txt)
+                        self.assertIn("website_app/app.py", names)
+                        self.assertIn("website_app/README.md", names)
+                        self.assertIn("website_app/app/migrations/0001_initial.sql", names)
+                        self.assertIn("website_app/tests/test_generated_application.py", names)
+                        project_config = json.loads(zf.read("website_app/app/app_config.json"))
+                        self.assertTrue(project_config["id"])
 
                 # Cross-owner cannot read package
                 with self.assertRaises(AccessDenied):
@@ -426,10 +432,28 @@ class EarnOSEnginesTests(unittest.TestCase):
         )
         prod_id = json.loads(prod_raw)["data"]["id"]
 
+        _, _, spec_raw = req(
+            "POST",
+            "/api/v1/workspace/product-specifications",
+            {
+                "idea": "A spreadsheet tool that helps consultants review recurring client costs and budgets.",
+                "product_type": "spreadsheet_xlsx",
+                "product_id": prod_id,
+            },
+            csrf,
+        )
+        specification = json.loads(spec_raw)["data"]["specification"]
+        _, _, approval_raw = req(
+            "POST",
+            f"/api/v1/workspace/product-specifications/{specification['id']}/approve",
+            {"revision_id": specification["revision_id"], "content_hash": specification["content_hash"], "confirmed": True},
+            csrf,
+        )
+        self.assertTrue(json.loads(approval_raw)["data"]["specification"]["approved"])
         _, _, job_raw = req(
             "POST",
-            "/api/v1/workspace/factory/jobs",
-            {"product_id": prod_id, "product_type": "spreadsheet_xlsx", "spec": {"target_customer": "Consultants"}},
+            f"/api/v1/workspace/product-specifications/{specification['id']}/factory-job",
+            {"revision_id": specification["revision_id"], "content_hash": specification["content_hash"]},
             csrf,
         )
         job_id = json.loads(job_raw)["data"]["id"]
@@ -528,7 +552,10 @@ class EarnOSEnginesTests(unittest.TestCase):
         pid = prods.create(tok, "Adapter Pack", "Automation kit", "1.0.0", 49900, operation_key="mp_adapt_1")
         # Build a real package ZIP so Etsy adapter uploads the digital file
         factory = ProductFactory(self.auth, self.state)
-        job = factory.create_job(tok, product_id=pid, product_type="python_tool", spec={"target_customer": "Builders"})
+        _spec_engine, _spec, job = approved_factory_job(
+            self.auth, self.state, tok, pid, "python_tool",
+            operation_prefix="earn_official_market_factory", factory=factory,
+        )
         factory.run_job(tok, job["id"])
         factory.approve_job(tok, job["id"])
 
@@ -745,7 +772,10 @@ class EarnOSEnginesTests(unittest.TestCase):
         prods = Products(self.auth, self.state)
         pid = prods.create(tok, "Stale Job Prod", "Desc", "1.0.0", 10000, operation_key="stale_p1")
         factory = ProductFactory(self.auth, self.state)
-        job = factory.create_job(tok, product_id=pid, product_type="pdf_ebook", spec={})
+        _spec_engine, _spec, job = approved_factory_job(
+            self.auth, self.state, tok, pid, "pdf_ebook",
+            operation_prefix="earn_scheduler_factory", factory=factory,
+        )
         # Simulate crashed/expired build lease directly in SQLite
         with _authorized_transaction(self.auth, self.state, tok) as (conn, _owner, _now):
             conn.execute(
@@ -823,7 +853,11 @@ class EarnOSEnginesTests(unittest.TestCase):
         prods = Products(self.auth, self.state)
         pid = prods.create(tok, "SQLite Exporter Pro", "Automated finance CSV/JSON exporter", "1.0.0", 99900, operation_key="e2e_prod_1")
         factory = ProductFactory(self.auth, self.state)
-        job = factory.create_job(tok, product_id=pid, product_type="python_tool", spec={"target_customer": "Indie founders"})
+        _spec_engine, _spec, job = approved_factory_job(
+            self.auth, self.state, tok, pid, "python_tool",
+            operation_prefix="earn_verified_pipeline_factory", research_engine=pr,
+            research_report_id=rep["id"], factory=factory,
+        )
         factory.run_job(tok, job["id"])
         factory.approve_job(tok, job["id"])
 
@@ -1105,9 +1139,15 @@ class EarnOSEnginesTests(unittest.TestCase):
         pid = prods.create(tok, "Clean Reproducible Kit", "Zero leak checklist", "1.2.0", 49900, operation_key="s5_prod_1")
         factory = ProductFactory(self.auth, self.state)
 
-        # Duplicate queued job returns existing active job
-        j1 = factory.create_job(tok, product_id=pid, product_type="notion_template", spec={"target_customer": "Consultants"})
-        j2 = factory.create_job(tok, product_id=pid, product_type="notion_template", spec={"target_customer": "Consultants"})
+        # Replaying an idempotent approval-and-queue operation returns its bound job.
+        _spec_engine, _spec, j1 = approved_factory_job(
+            self.auth, self.state, tok, pid, "notion_template",
+            operation_prefix="earn_stage5_duplicate", factory=factory,
+        )
+        _same_engine, _same_spec, j2 = approved_factory_job(
+            self.auth, self.state, tok, pid, "notion_template",
+            operation_prefix="earn_stage5_duplicate", factory=factory,
+        )
         self.assertEqual(j1["id"], j2["id"])
 
         done = factory.run_job(tok, j1["id"])
@@ -1121,7 +1161,18 @@ class EarnOSEnginesTests(unittest.TestCase):
 
         # Placeholder leak is caught by QA and blocks marketplace publishing
         pid_bad = prods.create(tok, "Leaky TODO Kit", "Contains TODO placeholder", "1.0.0", 19900, operation_key="s5_prod_bad")
-        j_bad = factory.create_job(tok, product_id=pid_bad, product_type="notion_template", spec={"target_customer": "Testers"})
+        _bad_engine, _bad_spec, j_bad = approved_factory_job(
+            self.auth, self.state, tok, pid_bad, "notion_template",
+            operation_prefix="earn_stage5_placeholder",
+            patch={"features": [{
+                "name": "Starter workflow",
+                "description": "TODO replace this feature before release",
+                "priority": "must",
+                "requirements": ["A user can complete the starter workflow and review its result."],
+                "included": True,
+            }]},
+            factory=factory,
+        )
         with self.assertRaises(ProductFactoryError):
             factory.run_job(tok, j_bad["id"])
         mp = MarketplaceEngine(self.auth, self.state)

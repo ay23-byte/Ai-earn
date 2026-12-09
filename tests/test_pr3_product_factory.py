@@ -24,6 +24,7 @@ from ai_earn.product_factory import ProductFactory, ProductFactoryError
 from ai_earn.product_research import ProductResearchEngine, ProductResearchError
 from ai_earn.product_workspace import ProductIdeas
 from ai_earn.products import Products
+from tests.product_spec_test_utils import approved_factory_job
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage, _check_integrity
 
 
@@ -184,20 +185,48 @@ class PR3ProductFactoryTests(unittest.TestCase):
         self.assertEqual(st, 201)
         pid = prod_res["data"]["id"]
 
+        # The legacy direct factory route cannot bypass Spec Studio approval.
+        st, blocked = self._http(
+            "POST",
+            "/api/v1/workspace/factory/jobs",
+            {"product_id": pid, "product_type": "pdf_ebook", "spec": {"target_customer": "Solo Consultants"}},
+            session=s1,
+            csrf=c1,
+        )
+        self.assertEqual(st, 400)
+        self.assertIn("unsupported fields", blocked["error"]["message"].lower())
+
         for ptype in ("pdf_ebook", "spreadsheet_xlsx", "notion_template", "python_tool", "website_asset"):
             with self.subTest(product_type=ptype):
-                st, job_res = self._http(
+                st, spec_res = self._http(
                     "POST",
-                    "/api/v1/workspace/factory/jobs",
+                    "/api/v1/workspace/product-specifications",
                     {
-                        "product_id": pid,
+                        "idea": f"A useful {ptype.replace('_', ' ')} for independent consultants to manage recurring client work.",
                         "product_type": ptype,
-                        "spec": {"target_customer": "Solo Consultants"},
+                        "product_id": pid,
                     },
                     session=s1,
                     csrf=c1,
                 )
                 self.assertEqual(st, 201)
+                specification = spec_res["data"]["specification"]
+                st, approval_res = self._http(
+                    "POST",
+                    f"/api/v1/workspace/product-specifications/{specification['id']}/approve",
+                    {"revision_id": specification["revision_id"], "content_hash": specification["content_hash"], "confirmed": True},
+                    session=s1,
+                    csrf=c1,
+                )
+                self.assertEqual(st, 200, approval_res)
+                st, job_res = self._http(
+                    "POST",
+                    f"/api/v1/workspace/product-specifications/{specification['id']}/factory-job",
+                    {"revision_id": specification["revision_id"], "content_hash": specification["content_hash"]},
+                    session=s1,
+                    csrf=c1,
+                )
+                self.assertEqual(st, 201, job_res)
                 jid = job_res["data"]["id"]
 
                 st, ran_res = self._http(
@@ -270,6 +299,61 @@ class PR3ProductFactoryTests(unittest.TestCase):
                     for fname, expected_sha in manifest["files"].items():
                         self.assertEqual(hashlib.sha256(zf.read(fname)).hexdigest(), expected_sha)
 
+    def test_specification_edit_accepts_large_patch_body(self) -> None:
+        session, csrf = self._login("owner1", "StrongPass!1234")
+        status, product_response = self._http(
+            "POST",
+            "/api/v1/workspace/products",
+            {
+                "title": "Large Specification Product",
+                "description": "A product used to exercise large structured specification patches.",
+                "version": "1.0.0",
+                "price_paise": 0,
+            },
+            session=session,
+            csrf=csrf,
+        )
+        self.assertEqual(status, 201, product_response)
+        status, create_response = self._http(
+            "POST",
+            "/api/v1/workspace/product-specifications",
+            {
+                "idea": "Create a practical planning tool for independent consultants with reports and reusable workflows.",
+                "product_type": "website_asset",
+                "product_id": product_response["data"]["id"],
+            },
+            session=session,
+            csrf=csrf,
+        )
+        self.assertEqual(status, 201, create_response)
+        specification = create_response["data"]["specification"]
+        features = [
+            {
+                "name": f"Detailed workflow {index}",
+                "description": (f"A practical owner-reviewed workflow {index}. " + "x" * 700),
+                "priority": "should",
+                "requirements": [f"A user completes the testable workflow step {step}. " + "r" * 350 for step in range(5)],
+                "included": True,
+            }
+            for index in range(8)
+        ]
+        request_body = {
+            "patch": {"features": features},
+            "expected_revision_id": specification["revision_id"],
+            "expected_hash": specification["content_hash"],
+        }
+        self.assertGreater(len(json.dumps(request_body).encode("utf-8")), 16 * 1024)
+        status, patch_response = self._http(
+            "PATCH",
+            f"/api/v1/workspace/product-specifications/{specification['id']}",
+            request_body,
+            session=session,
+            csrf=csrf,
+        )
+        self.assertEqual(status, 200, patch_response)
+        self.assertEqual(patch_response["data"]["specification"]["revision_number"], 2)
+        self.assertEqual(len(patch_response["data"]["specification"]["content"]["features"]), 8)
+
     def test_factory_failure_modes_corrupt_manifest_mismatch_and_retry(self) -> None:
         tok = self.auth.login("owner1", "StrongPass!1234")
         tok2 = self.auth.login("owner2", "StrongPass!5678")
@@ -288,11 +372,21 @@ class PR3ProductFactoryTests(unittest.TestCase):
             factory.create_job(tok, product_id=pid, product_type="python_tool", spec={"notes": "x" * 8100})
 
         # 2. Placeholder leak in PDF chapters & XLSX rows fails QA & marks job failed, then retry recovers
-        bad_pdf_job = factory.create_job(
+        _spec_engine, _bad_spec, bad_pdf_job = approved_factory_job(
+            self.auth,
+            self.state,
             tok,
-            product_id=pid,
-            product_type="pdf_ebook",
-            spec={"chapters": [{"heading": "Intro", "body": "TODO replace this section before shipping"}]},
+            pid,
+            "pdf_ebook",
+            operation_prefix="pr3_bad_pdf",
+            patch={"features": [{
+                "name": "Introduction",
+                "description": "TODO replace this section before shipping",
+                "priority": "must",
+                "requirements": ["A user can identify and complete the introductory workflow."],
+                "included": True,
+            }]},
+            factory=factory,
         )
         with self.assertRaises(ProductFactoryError):
             factory.run_job(tok, bad_pdf_job["id"])
@@ -301,23 +395,39 @@ class PR3ProductFactoryTests(unittest.TestCase):
         self.assertEqual(failed["status"], "failed")
         self.assertIn("Placeholder", failed["error_detail"])
 
-        # Retry with corrected spec succeeds
-        recovered = factory.retry_job(
+        # Retries cannot replace the approved content. Correct the specification,
+        # approve a new immutable revision, and queue a separate job instead.
+        with self.assertRaises(ProductFactoryError):
+            factory.retry_job(
+                tok,
+                bad_pdf_job["id"],
+                spec={"chapters": [{"heading": "1. Operating Checklist", "body": "Concrete verified steps for weekly margin tracking."}]},
+            )
+        _clean_engine, _clean_spec, clean_pdf_job = approved_factory_job(
+            self.auth,
+            self.state,
             tok,
-            bad_pdf_job["id"],
-            spec={"chapters": [{"heading": "1. Operating Checklist", "body": "Concrete verified steps for weekly margin tracking."}]},
+            pid,
+            "pdf_ebook",
+            operation_prefix="pr3_clean_pdf",
+            factory=factory,
         )
+        recovered = factory.run_job(tok, clean_pdf_job["id"])
         self.assertEqual(recovered["stage"], "quality_review")
-        self.assertEqual(recovered["attempts"], 2)
+        self.assertEqual(recovered["attempts"], 1)
         self.assertTrue(recovered["qa_report"]["passed"])
 
-        # Secret leak in spec fails QA (construct token dynamically to satisfy repo secret scanner)
+        # A malicious secret-shaped owner value must still be caught by package QA.
         fake_secret = "sk-" + "1234567890" * 3
-        secret_job = factory.create_job(
+        _secret_engine, _secret_spec, secret_job = approved_factory_job(
+            self.auth,
+            self.state,
             tok,
-            product_id=pid,
-            product_type="website_asset",
-            spec={"target_customer": fake_secret},
+            pid,
+            "website_asset",
+            operation_prefix="pr3_secret_target",
+            patch={"target_customers": [fake_secret]},
+            factory=factory,
         )
         with self.assertRaises(ProductFactoryError):
             factory.run_job(tok, secret_job["id"])
@@ -332,7 +442,15 @@ class PR3ProductFactoryTests(unittest.TestCase):
         self.assertIn("Maximum retry attempts", str(max_exc.exception))
 
         # 3. Archive / Manifest integrity failure modes
-        clean_job = factory.create_job(tok, product_id=pid, product_type="notion_template", spec={"target_customer": "Agencies"})
+        _clean_engine, _clean_spec, clean_job = approved_factory_job(
+            self.auth,
+            self.state,
+            tok,
+            pid,
+            "notion_template",
+            operation_prefix="pr3_manifest_clean",
+            factory=factory,
+        )
         ran = factory.run_job(tok, clean_job["id"])
         pkg_path = Path(ran["package_path"])
         orig_bytes = pkg_path.read_bytes()
@@ -463,30 +581,44 @@ class PR3ProductFactoryTests(unittest.TestCase):
         self.assertEqual(stale_rep["freshness_status"], "stale")
         self.assertFalse(pr.check_freshness(tok, rep["id"])["fresh"])
 
-        # Product factory rejects require_fresh_research=True when report is stale
+        # Stale evidence remains explicitly visible and must not be represented
+        # as a current market fact in the linked specification.
         prods = Products(self.auth, self.state)
-        pid = prods.create(tok, "Freshness Gated Pack", "Backed by fresh research", "1.0.0", 79900, operation_key="pr3_fresh_prod")
+        pid = prods.create(tok, "Freshness Gated Pack", "Backed by source observations", "1.0.0", 79900, operation_key="pr3_fresh_prod")
         factory = ProductFactory(self.auth, self.state)
-        with self.assertRaises(ProductFactoryError):
-            factory.create_job(
-                tok,
-                product_id=pid,
-                product_type="pdf_ebook",
-                spec={"research_report_id": rep["id"], "require_fresh_research": True},
-                idea_id=idea_id,
-            )
+        _stale_engine, stale_spec, _stale_job = approved_factory_job(
+            self.auth,
+            self.state,
+            tok,
+            pid,
+            "pdf_ebook",
+            operation_prefix="pr3_stale_evidence",
+            idea_id=idea_id,
+            research_report_id=rep["id"],
+            research_engine=pr,
+            factory=factory,
+        )
+        self.assertTrue(any("older than 14 days" in warning for warning in stale_spec["validation"]["warnings"]))
+        self.assertTrue(stale_spec["validation"]["can_approve"])
+        self.assertEqual(stale_spec["content"]["market_research"]["verified_facts"][0]["checked_at"], old_ts)
 
-        # Re-verify refreshes timestamp -> factory accepts
+        # Refreshing the report produces a new approved specification with fresh observations.
         refreshed = pr.verify_report_evidence(tok, rep["id"])
         self.assertEqual(refreshed["freshness_status"], "fresh")
-        fresh_job = factory.create_job(
+        _fresh_engine, fresh_spec, fresh_job = approved_factory_job(
+            self.auth,
+            self.state,
             tok,
-            product_id=pid,
-            product_type="pdf_ebook",
-            spec={"research_report_id": rep["id"], "require_fresh_research": True},
+            pid,
+            "pdf_ebook",
+            operation_prefix="pr3_fresh_evidence",
             idea_id=idea_id,
+            research_report_id=rep["id"],
+            research_engine=pr,
+            factory=factory,
         )
         self.assertEqual(fresh_job["idea_id"], idea_id)
+        self.assertFalse(any("older than 14 days" in warning for warning in fresh_spec["validation"]["warnings"]))
 
         # HTTP routes: idea_id filter, freshness endpoint, audit events, and dashboard JS wiring
         s1, _ = self._login("owner1", "StrongPass!1234")
@@ -516,4 +648,8 @@ class PR3ProductFactoryTests(unittest.TestCase):
         app_js = (Path(__file__).resolve().parents[1] / "dashboard" / "app.js").read_text(encoding="utf-8")
         self.assertIn("Verify ZIP", app_js)
         self.assertIn("freshness_status", app_js)
-        self.assertIn('"retry"', app_js)
+        self.assertNotIn('data-job-act="run"', app_js)
+        self.assertNotIn('data-job-act="retry"', app_js)
+        spec_js = (Path(__file__).resolve().parents[1] / "dashboard" / "product-specifications.js").read_text(encoding="utf-8")
+        self.assertIn("specFactoryQueueButton", spec_js)
+        self.assertIn('"factory-job"', spec_js)

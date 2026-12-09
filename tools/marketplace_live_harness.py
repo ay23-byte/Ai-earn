@@ -19,6 +19,7 @@ from ai_earn.auth import AuthService
 from ai_earn.auth_storage import AuthStorage
 from ai_earn.marketplace_engine import MarketplaceEngine, MarketplaceEngineError
 from ai_earn.product_factory import ProductFactory
+from ai_earn.product_specifications import ProductSpecificationEngine
 from ai_earn.products import Products
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage
 
@@ -114,7 +115,29 @@ def run_harness(
                 49900,
                 operation_key="harness_prod_1",
             )
-            job = factory.create_job(tok, product_id=pid, product_type="python_tool", spec={"target_customer": "QA Sandbox"})
+            specification_engine = ProductSpecificationEngine(auth, state, product_factory=factory)
+            specification = specification_engine.create(
+                tok,
+                idea="A small Python utility for QA sandbox operators to review consistent verification results.",
+                product_type="python_tool",
+                product_id=pid,
+                operation_key="harness_spec_create",
+            )
+            specification = specification_engine.approve(
+                tok,
+                specification["id"],
+                revision_id=specification["revision_id"],
+                content_hash=specification["content_hash"],
+                confirmed=True,
+                operation_key="harness_spec_approve",
+            )
+            job = specification_engine.queue_factory_job(
+                tok,
+                specification["id"],
+                revision_id=specification["revision_id"],
+                content_hash=specification["content_hash"],
+                operation_key="harness_spec_queue",
+            )
             factory.run_job(tok, job["id"])
             factory.approve_job(tok, job["id"])
 

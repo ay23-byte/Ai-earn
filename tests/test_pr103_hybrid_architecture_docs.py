@@ -34,6 +34,7 @@ _REFERENCED_EXISTING_FILES = (
     "ai_earn/ai_provider_config.py",
     "ai_earn/backup.py",
     "ai_earn/migrations/v33.py",
+    "ai_earn/migrations/v34.py",
     "requirements-postgres.txt",
     "tools/security_check.py",
     ".github/workflows/tests.yml",

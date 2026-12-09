@@ -1,7 +1,7 @@
 """Canonical PostgreSQL DDL and Row-Level Security schema builder (PR #105).
 
 Derives deterministic PostgreSQL DDL directly from the canonical SQLite v1 auth
-schema and v02..v33 state migrations so SQLite and PostgreSQL schemas remain
+schema and v02..v34 state migrations so SQLite and PostgreSQL schemas remain
 1-to-1 aligned at LATEST_SCHEMA_VERSION without hand-maintained drift.
 """
 
@@ -103,7 +103,7 @@ def translate_sqlite_ddl_to_postgres(
 
 @lru_cache(maxsize=1)
 def build_postgres_schema() -> PostgresSchema:
-    """Build and cache the PostgreSQL schema parity definition through v33."""
+    """Build and cache the PostgreSQL schema parity definition through v34."""
     from ..auth_storage import SCHEMA_VERSION as AUTH_SCHEMA_VERSION, _SCHEMA as AUTH_SQLITE_SCHEMA
     from ..state_storage import LATEST_SCHEMA_VERSION
 
@@ -118,8 +118,11 @@ def build_postgres_schema() -> PostgresSchema:
             apply_fn = getattr(mod, "apply", None) or getattr(mod, f"_apply_v{version}")
             apply_fn(conn)
 
+        # sqlite_sequence is SQLite implementation metadata created for
+        # AUTOINCREMENT columns, not an application table to mirror in Postgres.
         rows = conn.execute(
-            "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid"
+            "SELECT type, name, sql FROM sqlite_master "
+            "WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY rowid"
         ).fetchall()
 
         bytea_cols: set[str] = {"password_salt", "password_hash", "recovery_hash", "token_hash"}

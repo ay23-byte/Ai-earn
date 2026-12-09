@@ -1,0 +1,29 @@
+# Build once on a trusted builder, scan, and configure the worker with the
+# resulting immutable image digest. Supply an already verified Debian-based
+# python:3.12-slim image by digest; never use a mutable tag in production.
+ARG PYTHON_BASE_IMAGE
+FROM ${PYTHON_BASE_IMAGE}
+ARG PYTHON_BASE_IMAGE
+
+RUN python -c 'import os, re, sys; value = os.environ.get("PYTHON_BASE_IMAGE", ""); pattern = r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}@sha256:[0-9a-f]{64}"; ok = re.fullmatch(pattern, value) is not None; print("PYTHON_BASE_IMAGE must be pinned by immutable SHA-256 digest" if not ok else "verified immutable base reference"); sys.exit(0 if ok else 1)'
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONNOUSERSITE=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1 \
+    RUFF_CACHE_DIR=/tmp/ruff-cache
+
+RUN python -m pip install --no-cache-dir --disable-pip-version-check ruff==0.17.5 \
+    && groupadd --gid 10001 builduser \
+    && useradd --uid 10001 --gid 10001 --home-dir /tmp --no-create-home --shell /usr/sbin/nologin builduser \
+    && install -d -o root -g root -m 0555 /usr/local/libexec
+
+COPY --chown=root:root sandbox_compile.py /usr/local/libexec/ai-earn-dev-compile.py
+RUN chmod 0555 /usr/local/libexec/ai-earn-dev-compile.py
+
+WORKDIR /workspace
+USER 10001:10001
+
+# No entrypoint or shell is installed/configured. The worker supplies exactly
+# one fixed, allow-listed argv profile. The container receives no network and
+# only one read-only bind mount to a disposable project snapshot.

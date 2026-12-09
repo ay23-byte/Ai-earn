@@ -101,6 +101,7 @@
       <li><a href="#/projects" data-route="projects"><span class="nav-icon" aria-hidden="true">⬡</span> Projects</a></li>
       <li><a href="#/tasks" data-route="tasks"><span class="nav-icon" aria-hidden="true">☰</span> Tasks</a></li>
       <li><a href="#/ai-assistant" data-route="ai-assistant"><span class="nav-icon" aria-hidden="true">✦</span> AI Assistant</a></li>
+      <li><a href="#/product-specifications" data-route="product-specifications"><span class="nav-icon" aria-hidden="true">▤</span> Spec Studio</a></li>
       <li><a href="#/digital-products" data-route="digital-products"><span class="nav-icon" aria-hidden="true">⬢</span> Digital Products</a></li>
       <li><a href="#/orders" data-route="orders"><span class="nav-icon" aria-hidden="true">⧉</span> Orders</a></li>
       <li><a href="#/invoices" data-route="invoices"><span class="nav-icon" aria-hidden="true">⎙</span> Invoices</a></li>
@@ -435,6 +436,159 @@
       </div>
     </section>
 
+    <!-- Product Specification Studio -->
+    <section class="view" id="view-product-specifications" data-view="product-specifications" aria-labelledby="h-product-specifications" hidden>
+      <div class="panel">
+        <div class="panel-head"><div><div class="eyebrow">AI PRODUCT SPECIFICATION ENGINE</div><h2 id="h-product-specifications">From idea to an owner-approved product plan.</h2></div><span class="pill">Planning only · no product code is generated here</span></div>
+        <p class="muted">Create a typed, versioned specification for any supported product type. AI suggestions stay marked as assumptions; source-checked observations are shown separately. Approval applies only to the exact revision and never starts a build.</p>
+        <div class="rows" id="specOverviewStatus"><div class="empty">Sign in to create or review private product specifications.</div></div>
+      </div>
+
+      <div class="panel" id="specCreatePanel">
+        <div class="panel-head"><h2>1 · Describe the idea</h2><span class="pill">AI output is a draft</span></div>
+        <form id="specCreateForm" class="live-form-grid">
+          <label class="live-field spec-span-2">Product idea<textarea id="specIdeaInput" name="idea" rows="4" minlength="12" maxlength="2000" required placeholder="Describe the user, problem, desired outcome, and any must-have features."></textarea></label>
+          <label class="live-field">Product type<select id="specTypeInput" name="product_type" required><option value="pdf_ebook">PDF eBook / guide</option><option value="spreadsheet_xlsx">Spreadsheet tool</option><option value="notion_template">Notion workspace template</option><option value="python_tool">Python utility</option><option value="website_asset">Website experience</option></select></label>
+          <label class="live-field">Link to an existing product (optional)<select id="specProductInput" name="product_id"><option value="">Not linked yet</option></select></label>
+          <div class="form-actions spec-span-2"><button class="button primary" id="specCreateButton" type="submit">Create specification draft</button><span id="specCreateMessage" class="muted" role="status" aria-live="polite"></span></div>
+        </form>
+      </div>
+
+      <div class="panel" id="specActiveWorkspace" hidden>
+        <div class="panel-head spec-current-head">
+          <div><h2 id="specCurrentTitle">Specification review</h2><div class="muted" id="specCurrentMeta"></div></div>
+          <div class="panel-actions"><label class="sr-only" for="specRegenerateIdea">Optional new regeneration brief</label><input id="specRegenerateIdea" class="input" maxlength="2000" placeholder="Optional: clarify the original idea"><button type="button" class="button ghost" id="specRegenerateButton">Regenerate unlocked suggestions</button><button type="button" class="button ghost" id="specCloseButton">New idea</button></div>
+        </div>
+        <div class="spec-hash" id="specRevisionHash"></div>
+        <div class="spec-tabs" role="tablist" aria-label="Specification workflow">
+          <button type="button" role="tab" id="specTabResearch" aria-controls="specPaneResearch" aria-selected="true" data-spec-tab="research">Research</button>
+          <button type="button" role="tab" id="specTabOverview" aria-controls="specPaneOverview" aria-selected="false" data-spec-tab="overview" tabindex="-1">Product &amp; customers</button>
+          <button type="button" role="tab" id="specTabFeatures" aria-controls="specPaneFeatures" aria-selected="false" data-spec-tab="features" tabindex="-1">Features &amp; journeys</button>
+          <button type="button" role="tab" id="specTabDesign" aria-controls="specPaneDesign" aria-selected="false" data-spec-tab="design" tabindex="-1">UI design</button>
+          <button type="button" role="tab" id="specTabTechnology" aria-controls="specPaneTechnology" aria-selected="false" data-spec-tab="technology" tabindex="-1">Technology</button>
+          <button type="button" role="tab" id="specTabControls" aria-controls="specPaneControls" aria-selected="false" data-spec-tab="controls" tabindex="-1">Requirements</button>
+          <button type="button" role="tab" id="specTabApproval" aria-controls="specPaneApproval" aria-selected="false" data-spec-tab="approval">Review &amp; approve</button>
+          <button type="button" role="tab" id="specTabHistory" aria-controls="specPaneHistory" aria-selected="false" data-spec-tab="history" tabindex="-1">Revision history</button>
+        </div>
+
+        <section class="spec-pane" id="specPaneResearch" role="tabpanel" aria-labelledby="specTabResearch" data-spec-pane="research">
+          <h3>2 · Research and evidence</h3>
+          <p class="muted">Evidence URLs are fetched with the existing public-URL safety checks. A successful fetch confirms reachability and page metadata only—not the truth of a claim or market demand. Competitor results are signals, never sales or market-share facts.</p>
+          <form id="specResearchForm" class="live-form-grid">
+            <label class="live-field spec-span-2">Public evidence URLs (one HTTPS URL per line)<textarea id="specEvidenceUrls" rows="3" maxlength="4096" placeholder="https://example.com/research"></textarea></label>
+            <label class="live-field">Competitor search query<input id="specCompetitorQuery" maxlength="120" placeholder="e.g. study planner app"></label>
+            <div class="form-actions"><button class="button" type="submit">Check research sources</button><span id="specResearchMessage" class="muted" role="status" aria-live="polite"></span></div>
+          </form>
+          <div class="spec-evidence-grid"><div><h4>Verified source observations</h4><div id="specVerifiedFacts" class="rows"></div></div><div><h4>Assumptions &amp; limitations</h4><div id="specAssumptions" class="rows"></div></div><div class="spec-span-2"><h4>Competitor signals (not proof of competition)</h4><div id="specCompetitors" class="rows"></div></div><div class="spec-span-2"><h4>Field provenance</h4><div id="specProvenance" class="spec-provenance-list"></div></div></div>
+        </section>
+
+        <form id="specEditorForm">
+          <section class="spec-pane" id="specPaneOverview" role="tabpanel" aria-labelledby="specTabOverview" data-spec-pane="overview" hidden>
+            <h3>3 · Product identity and customers</h3>
+            <div class="live-form-grid">
+              <label class="live-field">Product name<input id="specName" maxlength="160"></label>
+              <label class="live-field">Category<input id="specCategory" maxlength="120"></label>
+              <label class="live-field spec-span-2">Description<textarea id="specDescription" rows="3" maxlength="2000"></textarea></label>
+              <label class="live-field">Target customer segments (one per line)<textarea id="specCustomers" rows="3" maxlength="2000"></textarea></label>
+              <label class="live-field">Customer problem<textarea id="specProblem" rows="3" maxlength="1000"></textarea></label>
+            </div>
+          </section>
+
+          <section class="spec-pane" id="specPaneFeatures" role="tabpanel" aria-labelledby="specTabFeatures" data-spec-pane="features" hidden>
+            <h3>4 · Feature checklist, roles, journeys and navigation</h3>
+            <p class="muted">Select which features belong in the proposed first release. Every included feature needs testable requirements.</p>
+            <div id="specFeatureList" class="spec-feature-list"></div>
+            <div class="form-actions"><button type="button" class="button ghost" id="specAddFeature">Add feature</button></div>
+            <div class="live-form-grid">
+              <label class="live-field">User roles (JSON array)<textarea id="specRolesJson" rows="7" spellcheck="false" aria-describedby="specJsonHelp"></textarea></label>
+              <label class="live-field">User journeys (JSON array)<textarea id="specJourneysJson" rows="7" spellcheck="false"></textarea></label>
+              <label class="live-field spec-span-2">Page navigation (JSON array)<textarea id="specNavigationJson" rows="7" spellcheck="false"></textarea><small id="specJsonHelp">Edit structured arrays as JSON. Each record has a name/label, description or purpose, and its roles/steps/permissions.</small></label>
+            </div>
+          </section>
+
+          <section class="spec-pane" id="specPaneDesign" role="tabpanel" aria-labelledby="specTabDesign" data-spec-pane="design" hidden>
+            <h3>5 · UI and interaction design</h3>
+            <div class="live-form-grid">
+              <label class="live-field">Visual style<textarea id="specUiStyle" rows="3" maxlength="500"></textarea></label>
+              <label class="live-field">Layout<textarea id="specUiLayout" rows="3" maxlength="800"></textarea></label>
+              <label class="live-field">Components (one per line)<textarea id="specUiComponents" rows="4" maxlength="5000"></textarea></label>
+              <label class="live-field">Interaction guidelines<textarea id="specUiInteraction" rows="4" maxlength="800"></textarea></label>
+              <label class="live-field spec-span-2">Responsive behavior<textarea id="specUiResponsive" rows="3" maxlength="800"></textarea></label>
+            </div>
+          </section>
+
+          <section class="spec-pane" id="specPaneTechnology" role="tabpanel" aria-labelledby="specTabTechnology" data-spec-pane="technology" hidden>
+            <h3>6 · Technology and data/API architecture</h3>
+            <p class="muted">These are owner-editable recommendations, not commitments. Confirm team skills, data residency, budget, and operational requirements before implementation.</p>
+            <datalist id="specFrontendOptions"><option>React + TypeScript</option><option>Vue + TypeScript</option><option>SvelteKit</option><option>Vanilla HTML, CSS and JavaScript</option><option>Mobile native application</option></datalist>
+            <datalist id="specBackendOptions"><option>Python REST API</option><option>FastAPI</option><option>Django</option><option>Node.js REST API</option><option>Managed backend service</option><option>No custom backend</option></datalist>
+            <datalist id="specDatabaseOptions"><option>SQLite</option><option>PostgreSQL</option><option>Managed relational database</option><option>No persistent database</option></datalist>
+            <datalist id="specHostingOptions"><option>Local-first / on-device</option><option>Managed application platform</option><option>Container hosting</option><option>Static hosting</option><option>Private cloud environment</option></datalist>
+            <div class="live-form-grid">
+              <label class="live-field">Frontend<input id="specFrontend" list="specFrontendOptions" maxlength="500"></label>
+              <label class="live-field">Backend<input id="specBackend" list="specBackendOptions" maxlength="500"></label>
+              <label class="live-field">Database<input id="specDatabase" list="specDatabaseOptions" maxlength="500"></label>
+              <label class="live-field">Hosting<input id="specHosting" list="specHostingOptions" maxlength="500"></label>
+              <label class="live-field spec-span-2">Technology rationale<textarea id="specTechRationale" rows="3" maxlength="1000"></textarea></label>
+              <label class="live-field">Database requirements (one per line)<textarea id="specDbRequirements" rows="5" maxlength="8000"></textarea></label>
+              <label class="live-field">API requirements (one per line)<textarea id="specApiRequirements" rows="5" maxlength="10000"></textarea></label>
+            </div>
+          </section>
+
+          <section class="spec-pane" id="specPaneControls" role="tabpanel" aria-labelledby="specTabControls" data-spec-pane="controls" hidden>
+            <h3>7 · Security, accessibility, acceptance and delivery</h3>
+            <div class="live-form-grid">
+              <label class="live-field">Security requirements (one per line)<textarea id="specSecurity" rows="5" maxlength="8000"></textarea></label>
+              <label class="live-field">Accessibility requirements (one per line)<textarea id="specAccessibility" rows="5" maxlength="8000"></textarea></label>
+              <label class="live-field">Acceptance criteria (one testable criterion per line)<textarea id="specAcceptance" rows="6" maxlength="12000"></textarea></label>
+              <label class="live-field">Infrastructure requirements (one per line)<textarea id="specInfrastructure" rows="5" maxlength="8000"></textarea></label>
+              <label class="live-field">Monetization hypotheses (one per line)<textarea id="specMonetization" rows="4" maxlength="6000"></textarea></label>
+              <fieldset class="spec-complexity"><legend>Build complexity estimate</legend><div class="live-form-grid">
+                <label class="live-field">Complexity level<select id="specComplexityLevel"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="very_high">Very high</option></select></label>
+                <label class="live-field">Estimated person-days<input id="specPersonDays" type="number" min="0" max="365" step="1"></label>
+                <label class="live-field spec-span-2">Estimate rationale<textarea id="specComplexityRationale" rows="3" maxlength="800"></textarea></label>
+              </div></fieldset>
+            </div>
+          </section>
+
+          <section class="spec-pane" id="specPaneApproval" role="tabpanel" aria-labelledby="specTabApproval" data-spec-pane="approval" hidden>
+            <h3>8 · Sufficiency and explicit owner approval</h3>
+            <p class="muted">Review the immutable revision hash before approval. Approval does not execute tools, create source code, or start a product build.</p>
+            <p id="specUnsavedNotice" class="muted" role="status" aria-live="polite" hidden></p>
+            <p id="specGenerationIntegrityNotice" class="spec-validation-warnings" role="status" aria-live="polite" hidden></p>
+            <div id="specValidationErrors" class="spec-validation-errors" role="alert"></div>
+            <div id="specValidationWarnings" class="spec-validation-warnings" role="status"></div>
+            <div class="form-actions">
+              <label class="spec-confirm"><input type="checkbox" id="specApproveConfirm"> I reviewed this exact revision and approve it as the product plan.</label>
+              <button type="button" class="button primary" id="specApproveButton" disabled>Approve this revision</button>
+              <button type="button" class="button ghost" id="specRejectButton">Reject this revision</button>
+            </div>
+            <div class="spec-factory-queue">
+              <h4>Queue a factory job from this approved revision</h4>
+              <p class="muted">Queueing requires an approved revision linked to one of your products. This creates a bound job only; it does not execute generation or approve a deliverable.</p>
+              <label class="spec-confirm"><input type="checkbox" id="specFactoryQueueConfirm" disabled> I reviewed the linked product and confirm queueing this exact approved revision.</label>
+              <div class="form-actions"><button type="button" class="button primary" id="specFactoryQueueButton" disabled>Queue factory job</button><span id="specFactoryQueueMessage" class="muted" role="status" aria-live="polite">Approve and link this revision before queueing.</span></div>
+            </div>
+            <h4>Preserve owner decisions during regeneration</h4>
+            <p class="muted">Edited fields are protected by default. An approved revision is treated as a full owner decision; choose fields to unlock before regenerating.</p>
+            <div id="specUnlockFields" class="spec-unlock-fields"></div>
+          </section>
+          <div class="spec-savebar"><button type="submit" class="button primary" id="specSaveButton">Save reviewed changes as a new revision</button><span id="specSaveMessage" class="muted" role="status" aria-live="polite"></span></div>
+        </form>
+
+        <section class="spec-pane" id="specPaneHistory" role="tabpanel" aria-labelledby="specTabHistory" data-spec-pane="history" hidden>
+          <h3>9 · Immutable revision history</h3>
+          <div id="specHistoryList" class="live-record-list"><div class="empty">Load a specification to view revision history.</div></div>
+          <div id="specHistoryDetail" class="spec-history-detail" aria-live="polite" hidden></div>
+        </section>
+      </div>
+
+      <div class="panel" id="specListPanel">
+        <div class="panel-head"><h2>Saved specifications</h2><button class="button ghost" type="button" id="specRefreshButton">Refresh list</button></div>
+        <div id="specSavedList" class="live-record-list"><div class="empty">Sign in to view saved specifications.</div></div>
+      </div>
+    </section>
+
     <!-- Digital Products -->
     <section class="view" id="view-digital-products" data-view="digital-products" aria-labelledby="h-digital-products" hidden>
       <div class="panel">
@@ -466,16 +620,11 @@
 
       <div class="panel" id="productFactoryPanel">
         <div class="panel-head">
-          <h2>Product Factory Studio — Real Generators, QA &amp; ZIP Packager</h2>
-          <span class="pill">Generates real PDF / XLSX / Notion / Python / Web ZIPs</span>
+          <h2>Product Factory job history</h2>
+          <span class="pill">Builds require an approved, current specification</span>
         </div>
-        <form id="factoryCreateForm" class="live-form-grid">
-          <label class="live-field">Product<select id="factoryProductSelect" name="product_id" required><option value="">Select a digital product</option></select></label>
-          <label class="live-field">Deliverable type<select id="factoryTypeSelect" name="product_type"><option value="pdf_ebook">PDF eBook</option><option value="spreadsheet_xlsx">OOXML Spreadsheet (.xlsx)</option><option value="notion_template">Notion + CSV Template</option><option value="python_tool">Python Utility Package</option><option value="website_asset">Website Asset Pack</option></select></label>
-          <label class="live-field">Target buyer / spec summary<input id="factorySpecBuyer" name="target_customer" maxlength="200" placeholder="e.g. Solo operators"></label>
-          <div class="form-actions"><button class="button primary" type="submit">Queue build job</button></div>
-        </form>
-        <div id="factoryJobsList" class="live-record-list space-top-sm"><div class="empty">Sign in to queue, build, QA-verify, and download product deliverables.</div></div>
+        <p class="muted">Spec Studio is limited to planning, evidence review and approval. It does not start a build or generate end-user source code. Existing jobs remain visible for review; the server rejects unbound or unapproved jobs.</p>
+        <div id="factoryJobsList" class="live-record-list space-top-sm"><div class="empty">Sign in to view prior factory job history.</div></div>
       </div>
 
       <div class="panel" id="marketplaceStudioPanel">
@@ -763,5 +912,6 @@
 </div>
 <div id="loadingOverlay" class="loading-overlay" hidden aria-hidden="true"><div class="spinner" aria-label="Loading"></div><span>Loading workspace…</span></div>
 <script src="app.js" defer></script>
+<script src="product-specifications.js" defer></script>
 </body>
 </html>

@@ -383,19 +383,35 @@ def run_phase5_rehearsal(
     assert st == 201, f"Product failed: {st} {prod}"
     prod_id = prod["data"]["id"]
 
+    st, spec_response = _request_json(
+        opener_a,
+        "POST",
+        f"{base}/api/v1/workspace/product-specifications",
+        payload={
+            "idea": "A practical rehearsal guide for operations teams to verify deployment and recovery steps.",
+            "product_type": "pdf_ebook",
+            "product_id": prod_id,
+        },
+        headers={**headers_a, "Idempotency-Key": f"p5-spec-create-{suffix}"},
+    )
+    assert st == 201, f"Specification failed: {st} {spec_response}"
+    specification = spec_response["data"]["specification"]
+    st, spec_approval = _request_json(
+        opener_a,
+        "POST",
+        f"{base}/api/v1/workspace/product-specifications/{specification['id']}/approve",
+        payload={"revision_id": specification["revision_id"], "content_hash": specification["content_hash"], "confirmed": True},
+        headers={**headers_a, "Idempotency-Key": f"p5-spec-approve-{suffix}"},
+    )
+    assert st == 200, f"Specification approval failed: {st} {spec_approval}"
     st, fjob = _request_json(
         opener_a,
         "POST",
-        f"{base}/api/v1/workspace/factory/jobs",
-        payload={
-            "product_id": prod_id,
-            "product_type": "pdf_ebook",
-            "spec": {"target_customer": "Ops", "problem": "Phase 5 rehearsal"},
-            "operation_key": f"p5-fjob-{suffix}",
-        },
-        headers=headers_a,
+        f"{base}/api/v1/workspace/product-specifications/{specification['id']}/factory-job",
+        payload={"revision_id": specification["revision_id"], "content_hash": specification["content_hash"]},
+        headers={**headers_a, "Idempotency-Key": f"p5-fjob-{suffix}"},
     )
-    assert st == 201, f"Factory job failed: {st} {fjob}"
+    assert st == 201, f"Factory job queue failed: {st} {fjob}"
     fjob_id = fjob["data"]["job"]["id"]
 
     st, ai_prop = _request_json(

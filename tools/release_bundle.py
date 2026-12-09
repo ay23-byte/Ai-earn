@@ -2,7 +2,7 @@
 """Tamper-evident Release Evidence Manifest generator and verifier (PR #115).
 
 Produces a reproducible, secret-free JSON manifest capturing the exact Git SHA,
-schema v33 / RLS posture, unified launch-readiness verdict, and SHA-256 digests
+schema v34 / RLS posture, unified launch-readiness verdict, and SHA-256 digests
 of critical deployment, security, workflow, and runtime files.
 
 Usage:
@@ -50,6 +50,24 @@ CRITICAL_RELEASE_ARTIFACTS: tuple[str, ...] = (
     ".github/workflows/cloud_staging.yml",
     ".github/workflows/cloud_production.yml",
     "ai_earn/storage/postgres_schema.py",
+    "ai_earn/migrations/v34.py",
+    "ai_earn/state_storage.py",
+    "ai_earn/product_specification_model.py",
+    "ai_earn/product_specifications.py",
+    "ai_earn/product_factory.py",
+    "ai_earn/workspace_api.py",
+    "ai_earn/local_server.py",
+    "ai_earn/ai_api.py",
+    "ai_earn/account_deletion.py",
+    "ai_earn/data_export.py",
+    "docs/API.md",
+    "docs/STATE_MIGRATIONS.md",
+    "docs/USER_GUIDE.md",
+    "README.md",
+    "dashboard/app.html",
+    "dashboard/app.css",
+    "dashboard/app.js",
+    "dashboard/product-specifications.js",
     "ai_earn/production_config.py",
     "ai_earn/cloud_api/app.py",
     "ai_earn/worker/cloud_worker.py",

@@ -1,11 +1,11 @@
-# Backup and Recovery — Ai-earn (2026-11-30, schema v33)
+# Backup and Recovery — Ai-earn (2026-12-07, schema v34 candidate)
 
 **Status:** Experimental, local SQLite + Cloud PostgreSQL/S3 PITR. No auto-repair. **Do not delete or overwrite files blindly.** M15 adds `health --with-backups` and a disposable restore drill; Phase 5 adds `tools/postgres_backup_drill.py` and S3 versioning recovery.
 
 ## What is backed up
 
 - **Auth DB:** `AI_EARN_AUTH_DB` (`auth.sqlite3`) – single account expected; `recovery_hash` rotation on `replace_recovery_code`/`recover`.
-- **State DB:** `AI_EARN_STATE_DB` (`state.sqlite3`, v1→v33) plus 32 `before-v*.sqlite3` backups (`before-v2.sqlite3` … `before-v33.sqlite3`) created by `tracker init`/`migrate_to_v*`.
+- **State DB:** `AI_EARN_STATE_DB` (`state.sqlite3`, v1→v34) plus 33 `before-v*.sqlite3` backups (`before-v2.sqlite3` … `before-v34.sqlite3`) created by `tracker init`/`migrate_to_v*`.
 - **Snapshots:** `dashboard-snapshot-*.json` beside state DB (counts only, no titles/tokens; 1 MB cap; never overwrite).
 
 ## How backups are made (current code)
@@ -16,7 +16,7 @@
   3. `source.backup(destination)` (SQLite online backup), verifies destination.
   4. Leaves partial file on failure for inspection; never replaces.
 - **Migrations:** `migrate_to_vN` does `backup_to` **while holding write lock**, then DDL, then verification, all in one `transaction`. New files start at v1.
-- **Health backup check:** `python -m ai_earn health --json --with-backups` reports `backups: {count, expected:32, status:ok|incomplete}` when state is `ok`; otherwise `not_checked`.
+- **Health backup check:** `python -m ai_earn health --json --with-backups` reports `backups: {count, expected:33, status:ok|incomplete}` when state is `ok`; otherwise `not_checked`.
 
 ## How restores work (manual, human-approved)
 
@@ -128,7 +128,7 @@ When running in cloud/staging mode (`AI_EARN_STORAGE_BACKEND=postgres`, `AI_EARN
 - **Private S3 Versioning & Retention:** Enable bucket versioning and `BlockPublicAcls` / `BlockPublicPolicy` on `AI_EARN_S3_BUCKET` so object deletions or overwrites can be rolled back to the matching database PITR timestamp.
 - **Automated Backup & Restore Verification Drill (`tools/postgres_backup_drill.py`):**
   ```sh
-  # Readiness check (WAL level, schema v33, FORCE ROW LEVEL SECURITY across all tenant tables)
+  # Readiness check (WAL level, schema v34, FORCE ROW LEVEL SECURITY across all tenant tables)
   AI_EARN_POSTGRES_DSN="postgresql://postgres:...@host:5432/ai_earn_staging" \
     python -m tools.postgres_backup_drill --json
 

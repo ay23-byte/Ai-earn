@@ -26,6 +26,7 @@ from ai_earn.marketplace_engine import (
 from ai_earn.product_factory import ProductFactory
 from ai_earn.products import Products
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage, _check_integrity
+from tests.product_spec_test_utils import approved_factory_job
 from tools.marketplace_live_harness import main as harness_main, run_harness
 
 
@@ -161,7 +162,10 @@ class PR4MarketplaceTests(unittest.TestCase):
         pid = prods.create(tok, "Margin Calc Pro", "Full spreadsheet & SOP kit", "1.0.0", 49900, operation_key="pr4_p1")
 
         factory = ProductFactory(self.auth, self.state)
-        job = factory.create_job(tok, product_id=pid, product_type="python_tool", spec={"target_customer": "Consultants"})
+        _spec_engine, _spec, job = approved_factory_job(
+            self.auth, self.state, tok, pid, "python_tool",
+            operation_prefix="pr4_readback_factory", factory=factory,
+        )
         factory.run_job(tok, job["id"])
         factory.approve_job(tok, job["id"])
 

@@ -14,7 +14,9 @@ from urllib.parse import urlsplit
 SESSION_COOKIE = "__Host-ai_earn_session"
 CSRF_COOKIE = "ai_earn_csrf"
 MAX_BODY = 16 * 1024
+MAX_SPECIFICATION_BODY = 128 * 1024
 MAX_IMPORT_BODY = 1_048_576
+MAX_DEVELOPMENT_BODY = 8 * 1024 * 1024
 SESSION_MAX_AGE = 30 * 60
 
 CSP_HEADER = (

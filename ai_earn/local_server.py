@@ -26,11 +26,14 @@ from .json_utils import safe_json_dumps
 from .state_storage import StateStorage, StateStorageError
 from .workspace_api import WorkspaceAPI
 from .ai_api import AIWorkspaceAPI
+from .development_engine.runtime import configured_engine
 
 SESSION_COOKIE = "ai_earn_session"
 CSRF_COOKIE = "ai_earn_csrf"
 MAX_BODY = 16 * 1024
+MAX_SPECIFICATION_BODY = 128 * 1024
 MAX_IMPORT_BODY = 1_048_576
+MAX_DEVELOPMENT_BODY = 8 * 1024 * 1024
 SESSION_MAX_AGE = 30 * 60
 DASHBOARD_ROOT = Path(__file__).resolve().parent.parent / "dashboard"
 
@@ -65,9 +68,22 @@ class EarnOSHTTPServer(ThreadingHTTPServer):
         self.state_storage = state
         self.dashboard_metrics = metrics
         self.workspace_api = WorkspaceAPI(auth, state)
-        self.ai_api = AIWorkspaceAPI(auth, state)
+        self.development_engine = configured_engine()
+        self.ai_api = AIWorkspaceAPI(
+            auth,
+            state,
+            product_specifications=self.workspace_api.product_specifications,
+            development_engine=self.development_engine,
+        )
         self.dashboard_root = dashboard_root.resolve()
         super().__init__(address, handler)
+
+    def server_close(self):
+        try:
+            if self.development_engine is not None:
+                self.development_engine.close()
+        finally:
+            super().server_close()
 
 
 class EarnOSHandler(BaseHTTPRequestHandler):
@@ -298,7 +314,11 @@ class EarnOSHandler(BaseHTTPRequestHandler):
             self._error(403, "csrf_rejected", "Refresh the page and try again.")
             return
         max_bytes = (
-            MAX_IMPORT_BODY
+            MAX_DEVELOPMENT_BODY
+            if path == "/api/v1/ai/development/tools"
+            else MAX_SPECIFICATION_BODY
+            if path.startswith("/api/v1/workspace/product-specifications")
+            else MAX_IMPORT_BODY
             if path in {"/api/v1/workspace/settlement/reconcile", "/api/v1/workspace/customers/import"}
             else MAX_BODY
         )
@@ -436,7 +456,8 @@ class EarnOSHandler(BaseHTTPRequestHandler):
             self._error(403, "csrf_rejected", "Refresh the page and try again.")
             return
         try:
-            payload = self._body()
+            max_bytes = MAX_SPECIFICATION_BODY if path.startswith("/api/v1/workspace/product-specifications") else MAX_BODY
+            payload = self._body(max_bytes=max_bytes)
         except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
             self._error(400, "invalid_request", "A valid JSON object is required.")
             return
