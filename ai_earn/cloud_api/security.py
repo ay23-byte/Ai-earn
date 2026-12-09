@@ -21,10 +21,11 @@ SESSION_MAX_AGE = 30 * 60
 
 CSP_HEADER = (
     "default-src 'none'; "
-    "script-src 'self'; "
-    "style-src 'self'; "
+    "script-src 'self' 'sha256-VZtLCmPCmfP1J9sUcgWhe64zNyMCoHu9QvcvpyBkTWE='; "
+    "style-src 'self' 'sha256-ExLjijXKEdYrz92TpOmCa6bGTMSAQJz3rqzpEm4u34c='; "
     "img-src 'self' data:; "
     "connect-src 'self'; "
+    "frame-src 'self'; "
     "frame-ancestors 'none'; "
     "base-uri 'none'; "
     "form-action 'self'"

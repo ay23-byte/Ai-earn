@@ -16,6 +16,8 @@ Tests:
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import http.client
 from http.cookies import SimpleCookie
 import json
@@ -120,7 +122,13 @@ class Phase4SecurityHardeningTests(unittest.TestCase):
         csp = lower.get("content-security-policy", "")
         self.assertIn("default-src 'self'", csp)
         self.assertIn("script-src 'self'", csp)
+        self.assertIn("frame-src 'self'", csp)
         self.assertNotIn("'unsafe-inline'", csp.split("script-src")[1].split(";")[0])
+        for path in ("/qa_preview_runtime.js", "/qa_preview.css"):
+            asset_status, asset_headers, _cookies, body = self._raw_http("GET", path)
+            self.assertEqual(asset_status, 200)
+            asset_hash = "sha256-" + base64.b64encode(hashlib.sha256(body).digest()).decode("ascii")
+            self.assertIn("'" + asset_hash + "'", asset_headers.get("Content-Security-Policy", ""))
         self.assertNotEqual(lower.get("access-control-allow-origin"), "*")
 
     def test_csrf_origin_host_and_session_cookie_flags(self):

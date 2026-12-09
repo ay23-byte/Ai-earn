@@ -217,6 +217,99 @@ console.log(JSON.stringify(values.map((value) => context.csvCell(value))));
         self.assertEqual(cells[4], "\"'-100\"")
         self.assertEqual(cells[5], "\"'\t=1+1\"")
 
+    def test_product_qa_preview_uses_an_opaque_data_only_sandbox(self):
+        js = APP_JS.read_text(encoding="utf-8")
+        self.assertIn('frame.setAttribute("sandbox", "allow-scripts")', js)
+        self.assertIn('event.origin !== "null"', js)
+        self.assertIn("default-src 'none'", js)
+        self.assertIn("connect-src 'none'", js)
+        self.assertIn("form-action 'none'", js)
+        self.assertIn("QA_PREVIEW_RUNTIME_HASH", js)
+        self.assertIn("QA_PREVIEW_CSS_HASH", js)
+        self.assertIn('event.source !== frame.contentWindow', js)
+
+    def test_qa_preview_browser_results_do_not_publish_or_reopen_stale_views(self):
+        js = APP_JS.read_text(encoding="utf-8")
+        self.assertIn("qaStudioViewIsCurrent(generation, model, jobId)", js)
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js unavailable; QA preview race test requires Node.js")
+        script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+const source = fs.readFileSync(process.argv[1], "utf8");
+const guardStart = source.indexOf("function qaStudioViewIsCurrent(");
+const guardEnd = source.indexOf("function qaPreviewDocument(", guardStart);
+const runStart = source.indexOf("async function runProductPreviewBrowserChecks(");
+const runEnd = source.indexOf("async function qaGetAiAdvice(", runStart);
+if (guardStart < 0 || guardEnd < 0 || runStart < 0 || runEnd < 0) throw new Error("QA preview guard functions not found");
+const required = ["browser_console_errors", "browser_interactions", "browser_accessibility", "browser_responsiveness", "browser_navigation", "browser_performance"];
+const checks = required.map((id) => ({ id, status: "passed" }));
+function setup() {
+  let deliverResults;
+  let resolveApi;
+  const model = { product_type: "website_asset" };
+  const frame = { dataset: { qaChannel: "channel-1", qaReady: "true" }, contentWindow: { postMessage() {} } };
+  const host = { dataset: { viewport: "desktop" }, querySelector: () => frame };
+  const studio = { hidden: false };
+  const state = { apiCalls: 0, opened: [], toasts: [], refreshes: 0 };
+  const context = {
+    qaStudioOpenGeneration: 7,
+    activeProductQa: model,
+    activeProductQaJobId: "job-1",
+    apiState: { account: { id: "owner" }, csrf: "csrf" },
+    $: (id) => id === "productQaPreview" ? host : id === "productQaStudio" ? studio : null,
+    qaWaitForPreviewReady: async () => {},
+    qaWaitForBrowserResults: () => new Promise((resolve) => { deliverResults = resolve; }),
+    apiJson: () => { state.apiCalls += 1; return new Promise((resolve) => { resolveApi = resolve; }); },
+    liveIdempotencyKey: () => "idempotency",
+    showToast: (message) => state.toasts.push(message),
+    openProductQaStudio: async (jobId) => { state.opened.push(jobId); },
+    refreshEarnOsEngines: async () => { state.refreshes += 1; },
+  };
+  vm.runInNewContext(`${source.slice(guardStart, guardEnd)}\n${source.slice(runStart, runEnd)}\nglobalThis.runChecks = runProductPreviewBrowserChecks;`, context);
+  return { context, state, deliver: (data) => deliverResults(data), completeApi: (data) => resolveApi(data) };
+}
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+(async () => {
+  const closed = setup();
+  const closedRun = closed.context.runChecks();
+  await tick();
+  closed.context.qaStudioOpenGeneration += 1;
+  closed.context.activeProductQa = null;
+  closed.context.activeProductQaJobId = "";
+  closed.deliver(checks);
+  await closedRun;
+  assert.equal(closed.state.apiCalls, 0, "closed preview must not submit browser evidence");
+  assert.deepEqual(closed.state.opened, [], "closed preview must not reopen itself");
+
+  const replaced = setup();
+  const replacedRun = replaced.context.runChecks();
+  await tick();
+  replaced.deliver(checks);
+  await tick();
+  assert.equal(replaced.state.apiCalls, 1, "current preview may submit its checks");
+  replaced.context.qaStudioOpenGeneration += 1;
+  replaced.context.activeProductQa = { product_type: "website_asset" };
+  replaced.context.activeProductQaJobId = "job-2";
+  replaced.completeApi({ ok: true });
+  await replacedRun;
+  assert.deepEqual(replaced.state.opened, [], "a stale response must not reopen the replaced job");
+  assert.deepEqual(replaced.state.toasts, [], "a stale response must not update the replaced view");
+  assert.equal(replaced.state.refreshes, 0, "a stale response must not refresh over the newer view");
+  console.log("ok");
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(
+            [node, "-e", script, str(APP_JS)],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ok", result.stdout)
+
     def test_customer_csv_import_reuses_key_for_same_retry_payload(self):
         js = APP_JS.read_text(encoding="utf-8")
         handler_start = js.index('const csvForm = $("importCustomersForm");')

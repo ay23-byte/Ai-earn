@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import io
 import os
 from pathlib import Path
@@ -104,6 +106,68 @@ class TestSlidingWindowRateLimiterAndComposeParity(unittest.TestCase):
 
 
 class TestCloudRateLimitOpsAndErrorHardening(unittest.TestCase):
+    @unittest.skipIf(TestClient is None, "fastapi/httpx not installed")
+    def test_cloud_static_preview_assets_match_csp_integrity_hashes(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            auth_store, state_store, art_store = _make_migrated_stores(tmp)
+            app = create_cloud_app(
+                AuthService(auth_store),
+                state_store,
+                artifact_store=art_store,
+                security_config=CloudSecurityConfig(
+                    allowed_hosts=frozenset({"testserver"}),
+                    allowed_origins=frozenset({"https://testserver"}),
+                    require_https_cookies=False,
+                ),
+            )
+            with TestClient(app, base_url="https://testserver") as client:
+                dashboard = client.get("/app.html")
+                self.assertEqual(dashboard.status_code, 200)
+                self.assertIn("frame-src 'self'", dashboard.headers["Content-Security-Policy"])
+                self.assertEqual(dashboard.headers.get("X-Frame-Options"), "DENY")
+                self.assertEqual(client.get("/product-specifications.js").status_code, 200)
+                for path in ("/qa_preview_runtime.js", "/qa_preview.css"):
+                    response = client.get(path)
+                    self.assertEqual(response.status_code, 200)
+                    digest = "sha256-" + base64.b64encode(hashlib.sha256(response.content).digest()).decode("ascii")
+                    self.assertIn("'" + digest + "'", response.headers.get("Content-Security-Policy", ""))
+
+    @unittest.skipIf(TestClient is None, "fastapi/httpx not installed")
+    def test_product_qa_endpoints_require_session_and_csrf(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            auth_store, state_store, art_store = _make_migrated_stores(tmp)
+            app = create_cloud_app(
+                AuthService(auth_store),
+                state_store,
+                artifact_store=art_store,
+                security_config=CloudSecurityConfig(
+                    allowed_hosts=frozenset({"testserver"}),
+                    allowed_origins=frozenset({"https://testserver"}),
+                    require_https_cookies=False,
+                ),
+            )
+            path = "/api/v1/workspace/factory/jobs/" + "0" * 32 + "/browser-qa"
+            with TestClient(app, base_url="https://testserver") as client:
+                self.assertEqual(client.get(path[:-len("browser-qa")] + "preview").status_code, 401)
+                csrf = client.get("/api/v1/csrf").json()["data"]["csrf_token"]
+                origin = {"Origin": "https://testserver"}
+                registration = client.post(
+                    "/api/v1/auth/register",
+                    json={"username": "qa_owner", "password": "StrongPassword!123"},
+                    headers={**origin, "X-CSRF-Token": csrf},
+                )
+                self.assertEqual(registration.status_code, 201, registration.text)
+                payload = {"checks": [{"id": "browser_console_errors", "status": "passed", "evidence": "No preview errors."}], "screenshots": []}
+                denied = client.post(path, json=payload, headers={**origin, "Idempotency-Key": "qa-missing-csrf"})
+                self.assertEqual(denied.status_code, 403)
+                self.assertEqual(denied.json()["error"]["code"], "csrf_rejected")
+                authorized = client.post(
+                    path,
+                    json=payload,
+                    headers={**origin, "X-CSRF-Token": csrf, "Idempotency-Key": "qa-valid-csrf"},
+                )
+                self.assertEqual(authorized.status_code, 404, authorized.text)
+
     @unittest.skipIf(TestClient is None, "fastapi/httpx not installed")
     def test_auth_rate_limit_returns_429_with_retry_after_and_security_headers(self) -> None:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:

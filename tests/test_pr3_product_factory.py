@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -236,11 +237,55 @@ class PR3ProductFactoryTests(unittest.TestCase):
                     session=s1,
                     csrf=c1,
                 )
-                self.assertEqual(st, 200)
+                self.assertEqual(st, 200, ran_res)
                 qa = ran_res["data"]["job"]["qa_report"]
-                self.assertTrue(qa["passed"])
                 self.assertEqual(len(qa["checks"]), 6)
-                self.assertTrue(all(chk["passed"] for chk in qa["checks"]))
+                self.assertTrue(all(chk["passed"] for chk in qa["checks"]), qa)
+                if ptype == "website_asset":
+                    generated_tests = next(
+                        item for item in qa["tests"]
+                        if item.get("id") == "generated_unit_tests"
+                    )
+                    if generated_tests["status"] == "unverified":
+                        self.assertFalse(qa["server_passed"])
+                        self.assertEqual(qa["status"], "failed")
+                        st, blocked_approval = self._http(
+                            "POST",
+                            f"/api/v1/workspace/factory/jobs/{jid}/approve",
+                            {},
+                            session=s1,
+                            csrf=c1,
+                        )
+                        self.assertEqual(st, 400, blocked_approval)
+                        continue
+                    self.assertFalse(qa["passed"])
+                    self.assertEqual(qa["status"], "pending_browser")
+                    st, blocked_approval = self._http(
+                        "POST",
+                        f"/api/v1/workspace/factory/jobs/{jid}/approve",
+                        {},
+                        session=s1,
+                        csrf=c1,
+                    )
+                    self.assertEqual(st, 400, blocked_approval)
+                    browser_checks = [
+                        {"id": "browser_console_errors", "status": "passed", "evidence": "No uncaught preview runtime errors were observed."},
+                        {"id": "browser_interactions", "status": "passed", "evidence": "Local required-field and email validation worked; submit made no request."},
+                        {"id": "browser_accessibility", "status": "passed", "evidence": "Preview landmarks, heading, labels, keyboard controls, and focus styling passed."},
+                        {"id": "browser_responsiveness", "status": "passed", "evidence": "Desktop, tablet, and mobile preview widths had no horizontal overflow."},
+                        {"id": "browser_navigation", "status": "passed", "evidence": "All configured data-only preview routes rendered successfully."},
+                        {"id": "browser_performance", "status": "passed", "evidence": "Data-only preview checks completed within the 1500 ms client budget."},
+                    ]
+                    st, browser_res = self._http(
+                        "POST",
+                        f"/api/v1/workspace/factory/jobs/{jid}/browser-qa",
+                        {"checks": browser_checks, "screenshots": []},
+                        session=s1,
+                        csrf=c1,
+                    )
+                    self.assertEqual(st, 200, browser_res)
+                    qa = browser_res["data"]["job"]["qa_report"]
+                self.assertTrue(qa["passed"])
 
                 st, ver_res = self._http(
                     "POST",
@@ -298,6 +343,72 @@ class PR3ProductFactoryTests(unittest.TestCase):
                     self.assertEqual(manifest["product_type"], ptype)
                     for fname, expected_sha in manifest["files"].items():
                         self.assertEqual(hashlib.sha256(zf.read(fname)).hexdigest(), expected_sha)
+
+    def test_allowlisted_repair_requires_approval_of_exact_diff_and_retests_package(self) -> None:
+        token = self.auth.login("owner1", "StrongPass!1234")
+        product_id = Products(self.auth, self.state).create(
+            token,
+            "Responsive Review Site",
+            "A practical website package for independent operators.",
+            "1.0.0",
+            0,
+            operation_key="pr3_repair_product",
+        )
+        factory = ProductFactory(self.auth, self.state)
+        _spec_engine, _specification, job = approved_factory_job(
+            self.auth,
+            self.state,
+            token,
+            product_id,
+            "website_asset",
+            operation_prefix="pr3_repair_factory",
+            factory=factory,
+        )
+        # This test covers repair/retest binding; the OS sandbox itself is integration-tested separately.
+        with patch(
+            "ai_earn.product_qa._test_suite",
+            return_value=("passed", "", "Unit test stub for the generated-app sandbox."),
+        ):
+            built = factory.run_job(token, job["id"])
+        self.assertTrue(built["qa_report"]["server_passed"], built["qa_report"])
+        checks = [
+            {"id": "browser_console_errors", "status": "passed", "evidence": "No preview runtime errors were observed."},
+            {"id": "browser_interactions", "status": "passed", "evidence": "Local form validation completed without network access."},
+            {"id": "browser_accessibility", "status": "passed", "evidence": "Preview landmarks, controls, keyboard focus, and focus styling passed."},
+            {"id": "browser_responsiveness", "status": "failed", "evidence": "The mobile preview viewport showed horizontal overflow.", "failure_details": "Content exceeded the 390 pixel preview viewport."},
+            {"id": "browser_navigation", "status": "passed", "evidence": "All configured data-only preview routes rendered."},
+            {"id": "browser_performance", "status": "passed", "evidence": "Preview renderer checks completed within the 1500 ms client budget."},
+        ]
+        factory.record_browser_qa(token, job["id"], checks=checks)
+        proposal = factory.preview_safe_repair(token, job["id"], "responsive_layout")
+        self.assertTrue(proposal["allowlisted_recipe"])
+        self.assertFalse(proposal["model_output_executed"])
+        self.assertIn("@media (max-width: 640px)", proposal["diff"])
+        with self.assertRaisesRegex(ProductFactoryError, "diff changed"):
+            factory.apply_safe_repair(
+                token,
+                job["id"],
+                check_id="responsive_layout",
+                confirmed=True,
+                confirmation_sha256="0" * 64,
+            )
+        with patch(
+            "ai_earn.product_qa._test_suite",
+            return_value=("passed", "", "Unit test stub for the generated-app sandbox."),
+        ):
+            repaired = factory.apply_safe_repair(
+                token,
+                job["id"],
+                check_id="responsive_layout",
+                confirmed=True,
+                confirmation_sha256=proposal["confirmation_sha256"],
+            )
+        self.assertNotEqual(repaired["qa_report"]["package_sha256"], built["qa_report"]["package_sha256"])
+        self.assertTrue(repaired["qa_report"]["server_passed"])
+        self.assertFalse(repaired["qa_report"]["passed"])
+        self.assertEqual(repaired["qa_report"]["browser_gate"], {"status": "not_run", "passed": None})
+        self.assertEqual(repaired["qa_report"]["last_repair"]["retest_status"], "passed")
+        self.assertTrue(factory.verify_package(token, job["id"])["verified"])
 
     def test_specification_edit_accepts_large_patch_body(self) -> None:
         session, csrf = self._login("owner1", "StrongPass!1234")

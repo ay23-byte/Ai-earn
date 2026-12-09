@@ -15,6 +15,8 @@ Aligned 1-to-1 with schema v31 (`marketplace_listings`, `marketing_assets`):
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -29,6 +31,8 @@ from typing import Any, Callable
 from .auth import AccessDenied, AuthService
 from .connectors.sources import _parse_timestamp, validate_public_fetch_url
 from .finance import FeeRecords, PaymentRecords, RefundRecords
+from .product_factory import ProductFactory, ProductFactoryError
+from .product_qa import qa_report_valid_for_approval
 from .product_workspace import ProductSales
 from .products import Products
 from .state_authorization import _authorized_transaction
@@ -1164,6 +1168,97 @@ class MarketplaceEngine:
             return {"ok": False, "provider": norm_provider, "configured": False, "detail": "Credentials not configured."}
         return dict(target.validate_credentials())
 
+    @staticmethod
+    def _factory_qa_snapshot(conn: Any, owner: str, product_id: str) -> dict[str, Any]:
+        """Read and validate the latest exact-revision factory approval inside a state transaction."""
+        job = conn.execute(
+            "SELECT * FROM product_jobs WHERE owner_id=? AND product_id=? ORDER BY updated_at DESC, id DESC LIMIT 1",
+            (owner, product_id),
+        ).fetchone()
+        if job is None:
+            raise MarketplaceEngineError("A completed Product Factory QA job and explicit owner approval are required before publication.")
+        if schema_version(conn) < 34:
+            raise MarketplaceEngineError("Product Factory publication requires schema v34 exact-revision QA records.")
+        if job["status"] != "completed" or job["stage"] != "ready_to_sell":
+            raise MarketplaceEngineError("Product Factory QA and explicit owner approval must pass before publication.")
+        approval = conn.execute(
+            "SELECT id FROM state_audit WHERE actor_id=? AND event='factory_job_approved' "
+            "AND resource_type='product_factory_job' AND resource_id=? ORDER BY id DESC LIMIT 1",
+            (owner, job["id"]),
+        ).fetchone()
+        if approval is None:
+            raise MarketplaceEngineError("Explicit owner approval of the Product Factory job is required before publication.")
+        if not isinstance(job["package_path"], str) or not job["package_path"]:
+            raise MarketplaceEngineError("The approved Product Factory package is unavailable.")
+        binding = conn.execute(
+            "SELECT * FROM product_specification_job_bindings WHERE job_id=? AND owner_id=?",
+            (job["id"], owner),
+        ).fetchone()
+        if binding is None:
+            raise MarketplaceEngineError("Product Factory publication requires an exact approved specification binding.")
+        try:
+            _root, _revision, model = ProductFactory._approved_specification_snapshot(
+                conn,
+                owner,
+                product_id=job["product_id"],
+                product_type=job["product_type"],
+                specification_id=binding["specification_id"],
+                revision_id=binding["revision_id"],
+                expected_hash=binding["revision_hash"],
+            )
+            qa = json.loads(job["qa_report_json"])
+        except (AccessDenied, ProductFactoryError, StateStorageError, TypeError, ValueError, KeyError) as exc:
+            raise MarketplaceEngineError("The factory job no longer matches a current, owner-approved specification revision.") from exc
+        if not isinstance(qa, dict) or not qa_report_valid_for_approval(
+            qa,
+            product_type=job["product_type"],
+            revision_id=binding["revision_id"],
+            revision_hash_value=binding["revision_hash"],
+            acceptance_criteria=list(model.acceptance_criteria),
+        ):
+            raise MarketplaceEngineError("Cannot publish until all exact-revision server, acceptance, browser, and required owner-review QA gates pass.")
+        package_sha = qa.get("package_sha256")
+        if not isinstance(package_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", package_sha):
+            raise MarketplaceEngineError("The approved package is missing its QA-bound SHA-256 digest.")
+        return {
+            "job_id": job["id"],
+            "product_id": job["product_id"],
+            "owner_id": owner,
+            "product_type": job["product_type"],
+            "package_path": job["package_path"],
+            "package_sha256": package_sha,
+            "qa_report_json": job["qa_report_json"],
+            "specification_id": binding["specification_id"],
+            "revision_id": binding["revision_id"],
+            "revision_hash": binding["revision_hash"],
+        }
+
+    def _verified_product_factory_package(self, token: str, product_id: str) -> dict[str, Any]:
+        """Require current explicit QA approval and return the exact artifact validated by that report."""
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            snapshot = self._factory_qa_snapshot(conn, owner, product_id)
+        try:
+            package_bytes = self._artifact_store.get_bytes(snapshot["owner_id"], snapshot["package_path"])
+        except Exception as exc:
+            raise MarketplaceEngineError("The approved Product Factory package could not be read from artifact storage.") from exc
+        if not isinstance(package_bytes, bytes) or not package_bytes or len(package_bytes) > 10 * 1024 * 1024:
+            raise MarketplaceEngineError("The approved Product Factory package is empty or exceeds the QA archive limit.")
+        actual_hash = hashlib.sha256(package_bytes).hexdigest()
+        if not hmac.compare_digest(actual_hash, snapshot["package_sha256"]):
+            raise MarketplaceEngineError("The Product Factory package changed after QA approval; rerun QA before publication.")
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            current = self._factory_qa_snapshot(conn, owner, product_id)
+            if any(
+                current.get(key) != snapshot.get(key)
+                for key in ("job_id", "product_id", "owner_id", "product_type", "package_path", "package_sha256", "qa_report_json", "specification_id", "revision_id", "revision_hash")
+            ):
+                raise MarketplaceEngineError("Product Factory approval or package binding changed during publication; reload and review QA again.")
+        return {
+            **snapshot,
+            "package_bytes": package_bytes,
+            "package_filename": self._artifact_store.display_name(snapshot["package_path"]),
+        }
+
     def approve_and_publish(
         self,
         token: str,
@@ -1186,29 +1281,13 @@ class MarketplaceEngine:
                 self._audit(conn, now, owner, "marketplace_listing_approved", "marketplace_listing", listing_id)
             return self.get_listing(token, listing_id)
 
-        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
-            latest_job = conn.execute(
-                "SELECT status, qa_report_json FROM product_jobs WHERE owner_id=? AND product_id=? ORDER BY updated_at DESC, id DESC LIMIT 1",
-                (owner, listing["product_id"]),
-            ).fetchone()
-            if latest_job is not None:
-                qa_data = json.loads(latest_job["qa_report_json"]) if latest_job["qa_report_json"] else {}
-                if latest_job["status"] == "failed" or not bool(qa_data.get("passed", False)):
-                    raise MarketplaceEngineError("Cannot publish product whose latest QA build job has not passed.")
+        factory_package = self._verified_product_factory_package(token, listing["product_id"])
 
         if publisher is not None and _CHANNELS[provider]["supports_api_publish"]:
             publish_payload = dict(listing)
             publish_payload["publish_active"] = bool(publish_active)
-            with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
-                pkg_row = conn.execute(
-                    "SELECT package_path FROM product_jobs WHERE owner_id=? AND product_id=? AND status='completed' AND package_path != '' ORDER BY updated_at DESC, id DESC LIMIT 1",
-                    (owner, listing["product_id"]),
-                ).fetchone()
-            if pkg_row is not None and pkg_row["package_path"]:
-                pkg_path = Path(pkg_row["package_path"]).resolve()
-                if pkg_path.is_file() and pkg_path.stat().st_size <= 50 * 1024 * 1024:
-                    publish_payload["package_bytes"] = pkg_path.read_bytes()
-                    publish_payload["package_filename"] = pkg_path.name
+            publish_payload["package_bytes"] = factory_package["package_bytes"]
+            publish_payload["package_filename"] = factory_package["package_filename"]
             try:
                 res = publisher(publish_payload)
                 ext_id = str(res.get("external_id") or res.get("external_listing_id") or "").strip()
@@ -1399,14 +1478,24 @@ class MarketplaceEngine:
             validate_public_fetch_url(url)
         except Exception as exc:
             raise MarketplaceEngineError(f"external_url blocked by URL safety check: {exc}") from exc
+        listing_snapshot = self.get_listing(token, listing_id)
+        factory_package = self._verified_product_factory_package(token, listing_snapshot["product_id"])
         verified_status: int | None = None
         if verify_url:
             verified_status = self._verify_public_listing_url(url)
+        # Recheck the QA-bound bytes after any network verification and immediately before commit.
+        factory_package = self._verified_product_factory_package(token, listing_snapshot["product_id"])
         clean_ext_id = (external_id or "manual").strip()[:200]
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
-            row = conn.execute("SELECT provider, evidence_json FROM marketplace_listings WHERE id=? AND owner_id=?", (listing_id, owner)).fetchone()
+            row = conn.execute("SELECT provider, evidence_json, product_id FROM marketplace_listings WHERE id=? AND owner_id=?", (listing_id, owner)).fetchone()
             if row is None:
                 raise AccessDenied("Access denied.")
+            current_factory_package = self._factory_qa_snapshot(conn, owner, row["product_id"])
+            if any(
+                current_factory_package.get(key) != factory_package.get(key)
+                for key in ("job_id", "product_id", "owner_id", "product_type", "package_path", "package_sha256", "qa_report_json", "specification_id", "revision_id", "revision_hash")
+            ):
+                raise MarketplaceEngineError("Product Factory QA approval changed during manual publication; reload and review again.")
             if clean_ext_id != "manual":
                 dup_ext = conn.execute(
                     "SELECT id FROM marketplace_listings WHERE owner_id=? AND provider=? AND external_listing_id=? AND id != ? AND status != 'archived' LIMIT 1",

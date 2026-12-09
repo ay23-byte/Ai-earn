@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any, Mapping
 
 
@@ -219,6 +220,8 @@ def select_template(specification: Mapping[str, Any]) -> str:
     problem = str(specification.get("customer_problem", ""))
     roles = specification.get("user_roles") or []
     journeys = specification.get("user_journeys") or []
+    acceptance = specification.get("acceptance_criteria") or []
+    acceptance_text = " ".join(str(item) for item in acceptance[:50] if isinstance(item, str)).casefold() if isinstance(acceptance, list) else ""
     haystack = " ".join([category, name, description, problem])
     for item in roles[:10] if isinstance(roles, list) else []:
         if isinstance(item, dict):
@@ -255,6 +258,8 @@ def select_template(specification: Mapping[str, Any]) -> str:
     for template_id, keywords in rules:
         if any(keyword in text for keyword in keywords):
             return template_id
+    if re.search(r"another owner|private records|owner-scoped|role-based|login/logout|authenticated|registration assigns", acceptance_text):
+        return "customer_portal"
     # Template recommendations may name a supported family in a route label.
     navigation = specification.get("page_navigation") or []
     if isinstance(navigation, list):

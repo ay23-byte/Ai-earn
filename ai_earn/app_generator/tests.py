@@ -10,6 +10,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from urllib.parse import urlsplit
@@ -92,6 +93,20 @@ class GeneratedApplicationTests(unittest.TestCase):
                 self.assertIn("content-security-policy", header_names(page_headers))
         status, _headers, _body = call("/does-not-exist")
         self.assertEqual(status, 404)
+
+    def test_internal_navigation_links_resolve(self):
+        route_paths = {page["path"] for page in APP["pages"]}
+        if APP["auth_enabled"]:
+            route_paths.update({"/login", "/register"})
+        for route in sorted(route_paths):
+            status, _headers, content = call(route)
+            self.assertIn(status, (200, 302, 303), route)
+            for raw_href in re.findall(rb'href="([^"]+)"', content):
+                href = raw_href.decode("utf-8", errors="replace")
+                if not href.startswith("/") or href.startswith("/static/"):
+                    continue
+                target = href.split("?", 1)[0].split("#", 1)[0]
+                self.assertIn(target, route_paths, f"{route} links to unconfigured route {target}")
 
     def test_contact_form_validation_and_local_persistence(self):
         status, headers, _body = call("/")

@@ -623,8 +623,29 @@
           <h2>Product Factory job history</h2>
           <span class="pill">Builds require an approved, current specification</span>
         </div>
-        <p class="muted">Spec Studio is limited to planning, evidence review and approval. It does not start a build or generate end-user source code. Existing jobs remain visible for review; the server rejects unbound or unapproved jobs.</p>
+        <p class="muted">Builds are tied to the exact approved specification revision. Product QA runs a fixed server-side test profile; website previews are data-only and isolated from production records. Approval and marketplace publication stay blocked until all required evidence passes.</p>
         <div id="factoryJobsList" class="live-record-list space-top-sm"><div class="empty">Sign in to view prior factory job history.</div></div>
+        <section id="productQaStudio" class="product-qa-studio space-top-sm" hidden aria-labelledby="productQaStudioTitle">
+          <div class="qa-studio-heading">
+            <div><p class="eyebrow">Exact approved revision · isolated preview</p><h3 id="productQaStudioTitle">Product Preview &amp; QA Studio</h3><p id="productQaStudioRevision" class="muted"></p></div>
+            <button type="button" class="button ghost" id="productQaCloseButton">Close QA Studio</button>
+          </div>
+          <p id="productQaStudioNotice" class="notice" role="status" aria-live="polite">The preview is data-only. Forms do not write to production data.</p>
+          <div id="productQaStudioSummary" class="qa-studio-summary"></div>
+          <div class="qa-studio-grid">
+            <section class="qa-studio-panel" aria-labelledby="productQaPreviewTitle">
+              <div class="qa-studio-panel-head"><h4 id="productQaPreviewTitle">Interactive preview</h4><div class="qa-viewport-controls" role="group" aria-label="Preview viewport"><button type="button" class="button ghost" data-qa-viewport="desktop">Desktop</button><button type="button" class="button ghost" data-qa-viewport="tablet">Tablet</button><button type="button" class="button ghost" data-qa-viewport="mobile">Mobile</button></div></div>
+              <div id="productQaPreview" class="qa-preview-window" data-viewport="desktop"><div class="empty">Loading the verified project preview…</div></div>
+              <p class="muted qa-preview-note">The preview runs a fixed data-only renderer inside a sandboxed opaque-origin iframe (no same-origin access, forms, network, production session, or generated project code execution). It is a visual/interaction proxy, not a deployment of the generated app.</p>
+            </section>
+            <div class="qa-studio-evidence">
+              <section class="qa-studio-panel" aria-labelledby="productQaCriteriaTitle"><h4 id="productQaCriteriaTitle">Acceptance criteria evidence</h4><div id="productQaCriteria" class="qa-evidence-list"></div></section>
+              <section class="qa-studio-panel" aria-labelledby="productQaChecksTitle"><h4 id="productQaChecksTitle">Check results &amp; repairs</h4><div id="productQaChecks" class="qa-evidence-list"></div></section>
+              <section class="qa-studio-panel" aria-labelledby="productQaHumanReviewTitle"><h4 id="productQaHumanReviewTitle">Owner review checklist</h4><div id="productQaHumanReview" class="qa-repair-results"></div></section>
+              <section class="qa-studio-panel" aria-labelledby="productQaRepairTitle"><h4 id="productQaRepairTitle">AI-assisted safe repair</h4><p class="muted">AI output is advisory only. Executable code from a model is never applied. Only an allow-listed server recipe can change a disposable project after you approve its exact diff.</p><div id="productQaRepair" class="qa-repair-results"></div></section>
+            </div>
+          </div>
+        </section>
       </div>
 
       <div class="panel" id="marketplaceStudioPanel">

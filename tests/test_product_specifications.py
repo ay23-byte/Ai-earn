@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -14,6 +16,17 @@ from ai_earn.auth import AccessDenied, AuthService
 from ai_earn.auth_storage import AuthStorage
 from ai_earn.data_export import export_user_data
 from ai_earn.product_factory import ProductFactory, ProductFactoryError
+from ai_earn.product_qa import (
+    _SANDBOX_SETUP,
+    _namespace_sandbox_unavailable,
+    _normalized_project_files,
+    _sandbox_python_runtime_paths,
+    _secret_scan,
+    _test_suite,
+    acceptance_digest,
+    qa_report_valid_for_approval,
+    update_browser_checks,
+)
 from ai_earn.product_research import ProductResearchEngine
 from ai_earn.product_specification_model import (
     CONTENT_FIELDS,
@@ -42,6 +55,113 @@ class _FakeResponse:
 
     def close(self) -> None:
         return None
+
+
+class ProductQASandboxRuntimeTests(unittest.TestCase):
+    def test_unshare_permission_failure_is_classified_as_unverified(self) -> None:
+        self.assertTrue(_namespace_sandbox_unavailable(
+            "unshare: write failed /proc/self/uid_map: Operation not permitted"
+        ))
+        self.assertTrue(_namespace_sandbox_unavailable(
+            "unshare: unshare failed: Permission denied"
+        ))
+        self.assertFalse(_namespace_sandbox_unavailable(
+            "Generated test failed with PermissionError"
+        ))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the product QA namespace sandbox is Linux-only")
+    def test_host_denied_user_namespace_is_reported_as_unverified(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="qa-unshare-denied-") as tmp:
+            unshare = Path(tmp) / "unshare"
+            unshare.write_text(
+                chr(10).join((
+                    "#!/bin/sh",
+                    "echo 'unshare: write failed /proc/self/uid_map: Operation not permitted' >&2",
+                    "exit 1",
+                    "",
+                )),
+                encoding="utf-8",
+            )
+            unshare.chmod(0o755)
+            test_files = {
+                "tests/test_generated_application.py": b"import unittest\n",
+            }
+            with patch.dict(os.environ, {"PATH": tmp}):
+                status, failure, _evidence = _test_suite(test_files)
+
+        self.assertEqual(status, "unverified", failure)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the product QA namespace sandbox is Linux-only")
+    def test_external_interpreter_prefix_is_mounted_read_only(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="qa-python-runtime-") as tmp:
+            prefix = Path(tmp) / "runtime"
+            executable = prefix / "bin" / "python"
+            executable.parent.mkdir(parents=True)
+            executable.write_bytes(b"trusted interpreter placeholder")
+
+            runtime_paths = _sandbox_python_runtime_paths(str(executable), str(prefix))
+
+        self.assertIsNotNone(runtime_paths)
+        assert runtime_paths is not None
+        self.assertEqual(runtime_paths[0], str(executable.resolve()))
+        self.assertEqual(runtime_paths[1], str(prefix.resolve()))
+        self.assertIn('mount --bind "$python_root" "$target"', _SANDBOX_SETUP)
+        self.assertIn('mount -o remount,ro,bind "$target"', _SANDBOX_SETUP)
+        self.assertIn('export LD_LIBRARY_PATH="$python_lib_path"', _SANDBOX_SETUP)
+
+    @unittest.skipUnless(
+        sys.platform.startswith("linux") and shutil.which("unshare"),
+        "requires the Linux product QA namespace sandbox",
+    )
+    def test_generated_tests_run_with_an_external_read_only_interpreter_mount(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="qa-python-runtime-") as tmp:
+            prefix = Path(tmp) / "runtime"
+            executable = prefix / "bin" / "python"
+            executable.parent.mkdir(parents=True)
+            (prefix / "lib").mkdir()
+            executable.write_text(
+                chr(10).join(("#!/bin/sh", 'exec /usr/bin/python3 "$@"', "")),
+                encoding="utf-8",
+            )
+            executable.chmod(0o755)
+            files = {
+                "tests/test_generated_application.py": chr(10).join((
+                    "import unittest",
+                    "class RuntimeMountSmokeTest(unittest.TestCase):",
+                    "    def test_generated_suite_executes(self):",
+                    "        self.assertTrue(True)",
+                    "",
+                )).encode("utf-8"),
+            }
+            with patch.object(sys, "_base_executable", str(executable)), patch.object(sys, "base_prefix", str(prefix)):
+                status, failure, evidence = _test_suite(files)
+
+        if status == "unverified":
+            self.skipTest(f"host namespace sandbox unavailable: {failure}")
+        self.assertEqual(status, "passed", failure or evidence)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the product QA namespace sandbox is Linux-only")
+    def test_interpreter_outside_its_declared_prefix_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="qa-python-runtime-") as tmp:
+            prefix = Path(tmp) / "runtime"
+            executable = Path(tmp) / "other" / "python"
+            prefix.mkdir()
+            executable.parent.mkdir()
+            executable.write_bytes(b"not in the declared runtime")
+
+            runtime_paths = _sandbox_python_runtime_paths(str(executable), str(prefix))
+
+        self.assertIsNone(runtime_paths)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the product QA namespace sandbox is Linux-only")
+    def test_broad_temp_prefix_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="qa-python-runtime-") as tmp:
+            executable = Path(tmp) / "bin" / "python"
+            executable.parent.mkdir()
+            executable.write_bytes(b"runtime placeholder")
+            runtime_paths = _sandbox_python_runtime_paths(str(executable), tempfile.gettempdir())
+
+        self.assertIsNone(runtime_paths)
 
 
 class ProductSpecificationTests(unittest.TestCase):
@@ -113,6 +233,140 @@ class ProductSpecificationTests(unittest.TestCase):
             confirmed=True,
             operation_key=key,
         )
+
+    def test_qa_file_normalization_and_secret_scan_avoid_package_false_positives(self) -> None:
+        normalized = _normalized_project_files({
+            "README.md": b"Outer package instructions.",
+            "MANIFEST.json": b"outer manifest",
+            "website_app/README.md": b"Generated app instructions.",
+            "website_app/app.py": b"print('safe')",
+        })
+        self.assertEqual(normalized, {
+            "README.md": b"Generated app instructions.",
+            "app.py": b"print('safe')",
+        })
+        clean, clean_paths = _secret_scan({
+            "app/entrypoint.py": b'password = getpass("Password (12-128 characters): ")\\nconfirmation = getpass("Confirm password: ")',
+        })
+        self.assertTrue(clean, clean_paths)
+        detected, secret_paths = _secret_scan({
+            "app/settings.py": b'password = "actual-secret-material-that-is-long"',
+        })
+        self.assertFalse(detected)
+        self.assertEqual(secret_paths, ["app/settings.py"])
+
+    def test_browser_and_owner_review_evidence_merges_without_bypassing_gates(self) -> None:
+        website_criteria = [
+            "Every internal navigation link targets a configured route and each configured page responds successfully.",
+            "A human review confirms the verified package is understandable.",
+        ]
+        browser_ids = (
+            "browser_console_errors",
+            "browser_interactions",
+            "browser_accessibility",
+            "browser_responsiveness",
+            "browser_navigation",
+            "browser_performance",
+        )
+        website_report = {
+            "qa_version": 2,
+            "passed": False,
+            "server_passed": True,
+            "product_type": "website_asset",
+            "specification_revision_id": "1" * 32,
+            "specification_revision_hash": "a" * 64,
+            "acceptance_hash": acceptance_digest(website_criteria),
+            "tests": [
+                {"id": "broken_links", "status": "passed", "passed": True, "evidence": "All internal routes resolve."},
+                *[
+                    {"id": check_id, "status": "not_run", "passed": False, "evidence": "Pending browser check."}
+                    for check_id in browser_ids
+                ],
+            ],
+            "acceptance_criteria": [],
+            "acceptance_gate": {},
+            "browser_gate": {"status": "not_run", "passed": None},
+            "preview": {"authentication_enabled": False},
+        }
+        first_check = {
+            "id": browser_ids[0],
+            "status": "passed",
+            "evidence": "No uncaught errors appeared in the isolated data-only preview.",
+        }
+        partial = update_browser_checks(
+            website_report,
+            [first_check],
+            [],
+            acceptance_criteria=website_criteria,
+        )
+        self.assertEqual(partial["browser_gate"], {"status": "not_run", "passed": None})
+        self.assertFalse(partial["passed"])
+        self.assertEqual(next(item for item in partial["browser_tests"] if item["id"] == browser_ids[0])["status"], "passed")
+        self.assertEqual(sum(item["status"] == "not_run" for item in partial["browser_tests"]), 5)
+
+        completed = update_browser_checks(
+            partial,
+            [
+                {"id": check_id, "status": "passed", "evidence": "The isolated data-only preview check passed."}
+                for check_id in browser_ids[1:]
+            ],
+            [],
+            acceptance_criteria=website_criteria,
+        )
+        self.assertFalse(completed["passed"])
+        self.assertEqual(completed["status"], "pending_review")
+        self.assertEqual(completed["browser_gate"], {"status": "passed", "passed": True})
+        reviewed_website = update_browser_checks(
+            completed,
+            [{"id": "human_review_plan", "status": "passed", "evidence": "I inspected the verified package and checked the contact form instructions."}],
+            [],
+            acceptance_criteria=website_criteria,
+        )
+        self.assertTrue(reviewed_website["passed"])
+        self.assertTrue(qa_report_valid_for_approval(
+            reviewed_website,
+            product_type="website_asset",
+            revision_id="1" * 32,
+            revision_hash_value="a" * 64,
+            acceptance_criteria=website_criteria,
+        ))
+
+        manual_criteria = ["A human review confirms the package installation guide is understandable."]
+        manual_report = {
+            "qa_version": 2,
+            "passed": False,
+            "server_passed": True,
+            "product_type": "python_tool",
+            "specification_revision_id": "2" * 32,
+            "specification_revision_hash": "b" * 64,
+            "acceptance_hash": acceptance_digest(manual_criteria),
+            "tests": [{"id": "format_validation", "status": "passed", "passed": True, "evidence": "Package format passed."}],
+            "acceptance_criteria": [],
+            "acceptance_gate": {},
+            "browser_gate": {"status": "not_applicable", "passed": True},
+        }
+        with self.assertRaisesRegex(ValueError, "bounded, readable findings"):
+            update_browser_checks(
+                manual_report,
+                [{"id": "human_review_plan", "status": "passed", "evidence": "Reviewed."}],
+                [],
+                acceptance_criteria=manual_criteria,
+            )
+        reviewed = update_browser_checks(
+            manual_report,
+            [{"id": "human_review_plan", "status": "passed", "evidence": "I inspected the verified guide and its setup steps."}],
+            [],
+            acceptance_criteria=manual_criteria,
+        )
+        self.assertTrue(reviewed["passed"])
+        self.assertEqual(reviewed["browser_tests"], [])
+        self.assertTrue(qa_report_valid_for_approval(
+            reviewed,
+            product_type="python_tool",
+            revision_id="2" * 32,
+            revision_hash_value="b" * 64,
+            acceptance_criteria=manual_criteria,
+        ))
 
     def test_typed_model_tracks_assumptions_facts_and_validation(self) -> None:
         spec = self._create()

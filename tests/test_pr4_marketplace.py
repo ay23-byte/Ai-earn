@@ -23,7 +23,7 @@ from ai_earn.marketplace_engine import (
     ShopifyAdminPublisher,
     ShopifyOrdersFetcher,
 )
-from ai_earn.product_factory import ProductFactory
+from ai_earn.product_factory import ProductFactory, ProductFactoryError
 from ai_earn.products import Products
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage, _check_integrity
 from tests.product_spec_test_utils import approved_factory_job
@@ -247,6 +247,199 @@ class PR4MarketplaceTests(unittest.TestCase):
         with self.state.transaction() as conn:
             _check_integrity(conn)
 
+    def test_factory_publication_requires_explicit_approval_and_current_revision(self) -> None:
+        token = self.auth.login("owner1", "StrongPass!1234")
+        product_id = Products(self.auth, self.state).create(
+            token,
+            "Review-Gated Toolkit",
+            "A practical toolkit for independent operators.",
+            "1.0.0",
+            0,
+            operation_key="pr4_qa_gate_product",
+        )
+        factory = ProductFactory(self.auth, self.state)
+        spec_engine, specification, job = approved_factory_job(
+            self.auth,
+            self.state,
+            token,
+            product_id,
+            "python_tool",
+            operation_prefix="pr4_qa_gate_factory",
+            factory=factory,
+        )
+        factory.run_job(token, job["id"])
+        marketplace = MarketplaceEngine(self.auth, self.state)
+        listing = marketplace.create_listing_draft(token, product_id=product_id, provider="manual_export")
+
+        with self.assertRaisesRegex(MarketplaceEngineError, "explicit owner approval"):
+            marketplace.approve_and_publish(token, listing["id"], confirm_publish=True)
+        with patch("ai_earn.marketplace_engine.validate_public_fetch_url", return_value=None):
+            with self.assertRaisesRegex(MarketplaceEngineError, "explicit owner approval"):
+                marketplace.record_manual_publication(
+                    token,
+                    listing["id"],
+                    external_url="https://example.test/review-gated-toolkit",
+                )
+
+        # A status field alone is not proof of the owner's explicit factory approval action.
+        with self.state.transaction() as conn:
+            conn.execute("UPDATE product_jobs SET stage='ready_to_sell' WHERE id=?", (job["id"],))
+        with self.assertRaisesRegex(MarketplaceEngineError, "Explicit owner approval of the Product Factory job"):
+            marketplace.approve_and_publish(token, listing["id"], confirm_publish=True)
+
+        factory.approve_job(token, job["id"])
+        current = spec_engine.get(token, specification["id"])
+        spec_engine.patch(
+            token,
+            specification["id"],
+            patch={"product_category": "Revised after the factory package was approved"},
+            operation_key="pr4_qa_gate_revision_after_build",
+            expected_revision_id=current["revision_id"],
+            expected_hash=current["content_hash"],
+        )
+        with self.assertRaisesRegex(MarketplaceEngineError, "current, owner-approved specification revision"):
+            marketplace.approve_and_publish(token, listing["id"], confirm_publish=True)
+        with patch("ai_earn.marketplace_engine.validate_public_fetch_url", return_value=None):
+            with self.assertRaisesRegex(MarketplaceEngineError, "current, owner-approved specification revision"):
+                marketplace.record_manual_publication(
+                    token,
+                    listing["id"],
+                    external_url="https://example.test/review-gated-toolkit",
+                )
+
+    def test_publication_rejects_package_changed_after_factory_approval(self) -> None:
+        token = self.auth.login("owner1", "StrongPass!1234")
+        product_id = Products(self.auth, self.state).create(
+            token,
+            "Tamper-Checked Toolkit",
+            "A package whose approved bytes must remain unchanged.",
+            "1.0.0",
+            0,
+            operation_key="pr4_package_hash_product",
+        )
+        factory = ProductFactory(self.auth, self.state)
+        _spec_engine, _specification, job = approved_factory_job(
+            self.auth,
+            self.state,
+            token,
+            product_id,
+            "python_tool",
+            operation_prefix="pr4_package_hash_factory",
+            factory=factory,
+        )
+        built = factory.run_job(token, job["id"])
+        factory.approve_job(token, job["id"])
+        package_path = Path(built["package_path"])
+        package_path.write_bytes(package_path.read_bytes() + b"post-approval modification")
+
+        publisher_calls: list[dict] = []
+        marketplace = MarketplaceEngine(
+            self.auth,
+            self.state,
+            publishers={"shopify": lambda payload: publisher_calls.append(payload) or {}},
+        )
+        api_listing = marketplace.create_listing_draft(token, product_id=product_id, provider="shopify")
+        with self.assertRaisesRegex(MarketplaceEngineError, "changed after QA approval"):
+            marketplace.approve_and_publish(token, api_listing["id"], confirm_publish=True)
+        self.assertEqual(publisher_calls, [])
+
+        manual_listing = marketplace.create_listing_draft(token, product_id=product_id, provider="manual_export")
+        with patch("ai_earn.marketplace_engine.validate_public_fetch_url", return_value=None):
+            with self.assertRaisesRegex(MarketplaceEngineError, "changed after QA approval"):
+                marketplace.record_manual_publication(
+                    token,
+                    manual_listing["id"],
+                    external_url="https://example.test/tamper-checked-toolkit",
+                )
+
+    def test_publication_fails_closed_without_a_factory_qa_job(self) -> None:
+        token = self.auth.login("owner1", "StrongPass!1234")
+        product_id = Products(self.auth, self.state).create(
+            token,
+            "Unreviewed Marketplace Product",
+            "A product with no Product Factory QA record.",
+            "1.0.0",
+            0,
+            operation_key="pr4_missing_factory_job_product",
+        )
+        publisher_calls: list[dict] = []
+        marketplace = MarketplaceEngine(
+            self.auth,
+            self.state,
+            publishers={"shopify": lambda payload: publisher_calls.append(payload) or {}},
+        )
+        api_listing = marketplace.create_listing_draft(token, product_id=product_id, provider="shopify")
+        with self.assertRaisesRegex(MarketplaceEngineError, "Product Factory QA job"):
+            marketplace.approve_and_publish(token, api_listing["id"], confirm_publish=True)
+        self.assertEqual(publisher_calls, [])
+        self.assertEqual(marketplace.get_listing(token, api_listing["id"])["status"], "draft")
+
+        export_listing = marketplace.create_listing_draft(token, product_id=product_id, provider="manual_export")
+        with self.assertRaisesRegex(MarketplaceEngineError, "Product Factory QA job"):
+            marketplace.approve_and_publish(token, export_listing["id"], confirm_publish=True)
+        with patch("ai_earn.marketplace_engine.validate_public_fetch_url", return_value=None):
+            with self.assertRaisesRegex(MarketplaceEngineError, "Product Factory QA job"):
+                marketplace.record_manual_publication(
+                    token,
+                    export_listing["id"],
+                    external_url="https://example.test/unreviewed-product",
+                )
+        self.assertEqual(marketplace.get_listing(token, export_listing["id"])["status"], "draft")
+
+    def test_website_publication_requires_all_six_browser_checks_including_performance(self) -> None:
+        token = self.auth.login("owner1", "StrongPass!1234")
+        product_id = Products(self.auth, self.state).create(
+            token,
+            "Reviewed Website Kit",
+            "A clear and accessible website package.",
+            "1.0.0",
+            0,
+            operation_key="pr4_browser_gate_product",
+        )
+        factory = ProductFactory(self.auth, self.state)
+        _spec_engine, _specification, job = approved_factory_job(
+            self.auth,
+            self.state,
+            token,
+            product_id,
+            "website_asset",
+            operation_prefix="pr4_browser_gate_factory",
+            factory=factory,
+        )
+        # Exercise the browser/publication gate independently of host namespace support.
+        with patch(
+            "ai_earn.product_qa._test_suite",
+            return_value=("passed", "", "Unit test stub for the generated-app sandbox."),
+        ):
+            built = factory.run_job(token, job["id"])
+        self.assertTrue(built["qa_report"]["server_passed"])
+        self.assertFalse(built["qa_report"]["passed"])
+        marketplace = MarketplaceEngine(self.auth, self.state)
+        listing = marketplace.create_listing_draft(token, product_id=product_id, provider="manual_export")
+        with self.assertRaises(ProductFactoryError):
+            factory.approve_job(token, job["id"])
+
+        first_five = [
+            {"id": "browser_console_errors", "status": "passed", "evidence": "No preview runtime errors were observed."},
+            {"id": "browser_interactions", "status": "passed", "evidence": "Local form validation passed without network access."},
+            {"id": "browser_accessibility", "status": "passed", "evidence": "Preview landmarks, labels, keyboard focus, and visible focus passed."},
+            {"id": "browser_responsiveness", "status": "passed", "evidence": "Desktop, tablet, and mobile preview widths had no horizontal overflow."},
+            {"id": "browser_navigation", "status": "passed", "evidence": "All approved preview routes rendered successfully."},
+        ]
+        partial = factory.record_browser_qa(token, job["id"], checks=first_five)
+        self.assertEqual(partial["qa_report"]["browser_gate"], {"status": "not_run", "passed": None})
+        with self.assertRaises(ProductFactoryError):
+            factory.approve_job(token, job["id"])
+        completed = factory.record_browser_qa(token, job["id"], checks=[
+            {"id": "browser_performance", "status": "passed", "evidence": "All preview checks completed within the 1500 ms client budget."},
+        ])
+        self.assertEqual(completed["qa_report"]["browser_gate"], {"status": "passed", "passed": True})
+        self.assertTrue(completed["qa_report"]["passed"])
+        approved = factory.approve_job(token, job["id"])
+        self.assertEqual(approved["stage"], "ready_to_sell")
+        published = marketplace.approve_and_publish(token, listing["id"], confirm_publish=True)
+        self.assertEqual(published["status"], "manual_publication_required")
+
     def test_duplicate_listing_prevention_edit_archive_and_http_routes(self) -> None:
         s1, c1 = self._login("owner1", "StrongPass!1234")
         s2, c2 = self._login("owner2", "StrongPass!5678")
@@ -270,6 +463,22 @@ class PR4MarketplaceTests(unittest.TestCase):
         )
         self.assertEqual(st, 201)
         pid2 = p2_res["data"]["id"]
+
+        # Manual publication API routes require a current, explicitly approved factory package.
+        factory = ProductFactory(self.auth, self.state)
+        factory_token = self.auth.login("owner1", "StrongPass!1234")
+        for index, product_id in enumerate((pid1, pid2), start=1):
+            _spec_engine, _specification, job = approved_factory_job(
+                self.auth,
+                self.state,
+                factory_token,
+                product_id,
+                "python_tool",
+                operation_prefix=f"pr4_http_publication_factory_{index}",
+                factory=factory,
+            )
+            factory.run_job(factory_token, job["id"])
+            factory.approve_job(factory_token, job["id"])
 
         # Owner 1 creates Gumroad listing
         st, lst_res = self._http(

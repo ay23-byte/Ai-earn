@@ -87,6 +87,11 @@ class ApplicationGeneratorTests(unittest.TestCase):
                 self.assertEqual(config["id"], template_id)
         fallback = ApplicationGenerator().generate({"template_id": "../../execute", "title": "Unsafe"})
         self.assertEqual(fallback.template_id, "business_website")
+        owner_scoped = ApplicationGenerator().generate({
+            "title": "Private Owner Workspace",
+            "acceptance_criteria": ["A signed-in owner cannot access another owner's private records."],
+        })
+        self.assertEqual(owner_scoped.template_id, "customer_portal")
 
     def test_generated_projects_build_launch_and_run_behavior_tests(self):
         for template_id in TEMPLATES:
@@ -161,7 +166,12 @@ class ApplicationGeneratorTests(unittest.TestCase):
                         with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2) as home:
                             self.assertEqual(home.status, 200)
                             self.assertIn(b"<!doctype html>", home.read().lower())
-                            self.assertIn("content-security-policy", {key.lower() for key in home.headers})
+                            home_headers = {key.lower(): value for key, value in home.headers.items()}
+                            self.assertEqual(home_headers.get("x-frame-options"), "DENY")
+                            generated_csp = home_headers.get("content-security-policy", "")
+                            self.assertIn("default-src 'self'", generated_csp)
+                            self.assertIn("frame-ancestors 'none'", generated_csp)
+                            self.assertNotIn("'unsafe-inline'", generated_csp.split("script-src")[1].split(";")[0])
                         with urllib.request.urlopen(f"http://127.0.0.1:{port}/static/app.js", timeout=2) as script:
                             self.assertEqual(script.status, 200)
                             self.assertIn(b"data-record-panel", script.read())
