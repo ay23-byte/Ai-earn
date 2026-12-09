@@ -4,13 +4,18 @@ import secrets
 from urllib.parse import parse_qs
 from .ai_assistant import AIAssistant, AIProviderConfig
 from .ai_provider_config import AIProviderConfigError, AIProviderConfigs
+from .development_engine import DevelopmentEngine
+from .development_engine.models import DevelopmentEngineError, InvalidTransitionError, ProjectNotFoundError
 
 class AIWorkspaceAPI:
-    def __init__(self, auth, state, assistant=None):
+    def __init__(self, auth, state, assistant=None, *, development_engine: DevelopmentEngine | None = None):
         self.auth, self.state = auth, state
         self._injected_assistant = assistant is not None
         self.provider_configs = None if self._injected_assistant else AIProviderConfigs(auth, state)
-        self.assistant = assistant or AIAssistant(auth, state)
+        self.development_engine = development_engine
+        self.assistant = assistant or AIAssistant(auth, state, development_engine=development_engine)
+        if assistant is not None and development_engine is not None:
+            assistant.attach_development_engine(development_engine)
 
     def _load_assistant(self, token):
         if self.provider_configs is None:
@@ -28,6 +33,7 @@ class AIWorkspaceAPI:
                 model=config.get("model") or "stub-draft-v1",
                 base_url=config.get("base_url") or "",
             ),
+            development_engine=self.development_engine,
         )
 
     def _provider_config(self, token):
@@ -87,8 +93,21 @@ class AIWorkspaceAPI:
                         "usage": usage,
                         "tools": self.assistant.registry.list(),
                         "tool_execution_enabled": False,
+                        "development_tool_execution_enabled": getattr(
+                            self.assistant.registry, "development_tools_enabled", False
+                        ),
+                        "development_tool_schemas": getattr(
+                            self.assistant.registry, "development_schemas", ()
+                        ),
                         "emergency_stopped": self.assistant.queue.is_stopped(token),
                         "approvals": {"count": len(rows)}})
+                if parts == ["api", "v1", "ai", "development", "tools"]:
+                    return self._ok({
+                        "enabled": getattr(self.assistant.registry, "development_tools_enabled", False),
+                        "tools": getattr(self.assistant.registry, "development_schemas", ()),
+                    })
+                if len(parts) == 6 and parts[:5] == ["api", "v1", "ai", "development", "proposals"]:
+                    return self._ok({"proposal": self.assistant.get_development_proposal(token, parts[5])})
                 if parts == ["api", "v1", "ai", "approvals"]:
                     limit = int(params.get("limit", ["20"])[0])
                     rows = self.assistant.queue.list(token, after_id=params.get("after_id", [None])[0],
@@ -103,6 +122,31 @@ class AIWorkspaceAPI:
             if method != "POST":
                 return self._error(405, "method_not_allowed", "Method is not supported.")
             key = self._key(payload, operation_key)
+            if parts == ["api", "v1", "ai", "development", "tools"]:
+                values = self._only(payload, {"tool_name", "args"})
+                if (
+                    set(values) != {"tool_name", "args"}
+                    or not isinstance(values["tool_name"], str)
+                    or not isinstance(values["args"], dict)
+                ):
+                    raise ValueError("tool_name and args object are required.")
+                result = self.assistant.execute_tool(token, values["tool_name"], values["args"])
+                return self._ok({"result": result})
+            if (
+                len(parts) == 7
+                and parts[:5] == ["api", "v1", "ai", "development", "proposals"]
+                and parts[6] == "decision"
+            ):
+                values = self._only(payload, {"decision", "confirmed"})
+                if set(values) != {"decision", "confirmed"} or values["confirmed"] is not True:
+                    raise ValueError("A confirmed human decision is required.")
+                result = self.assistant.decide_development_proposal(
+                    token,
+                    parts[5],
+                    values["decision"],
+                    confirmed=True,
+                )
+                return self._ok({"decision": values["decision"], "result": result})
             if parts == ["api", "v1", "ai", "provider"]:
                 if self.provider_configs is None:
                     raise ValueError("Provider settings are unavailable for this injected assistant.")
@@ -185,8 +229,14 @@ class AIWorkspaceAPI:
             return self._error(400, "invalid_request", str(exc))
         except Exception as exc:
             name = type(exc).__name__
+            if isinstance(exc, ProjectNotFoundError):
+                return self._error(404, "not_found", "Development resource not found.")
+            if isinstance(exc, InvalidTransitionError):
+                return self._error(409, "state_conflict", str(exc))
+            if isinstance(exc, DevelopmentEngineError):
+                return self._error(400, "development_policy", str(exc))
             if isinstance(exc, AIProviderConfigError) or name in {"AssistantError", "ApprovalError", "ToolError", "StateStorageError"}:
                 return self._error(400, "ai_policy", str(exc))
             if name == "AccessDenied":
-                return self._error(404, "not_found", "Approval not found.")
+                return self._error(404, "not_found", "Development resource not found.")
             return self._error(503, "ai_unavailable", "AI workspace operation is temporarily unavailable.")

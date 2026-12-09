@@ -261,6 +261,126 @@ class RealAIProviderConfigAPITests(unittest.TestCase):
             self.assertFalse(summary["data"]["tool_execution_enabled"])
             self.assertTrue(all(not tool["execution_available"] for tool in summary["data"]["tools"]))
 
+    def test_development_tools_are_tenant_bound_and_require_human_approval(self):
+        from ai_earn.ai_assistant import AIAssistant
+        from ai_earn.development_engine import DevelopmentEngine
+
+        engine = DevelopmentEngine(
+            self.directory / "development-workspaces",
+            self.directory / "development-state.sqlite3",
+        )
+        assistant = AIAssistant(self.auth, self.state)
+        api = AIWorkspaceAPI(
+            self.auth,
+            self.state,
+            assistant=assistant,
+            development_engine=engine,
+        )
+        try:
+            status, listing = api.dispatch(
+                "GET", "/api/v1/ai/development/tools", self.owner_token
+            )
+            self.assertEqual(status, 200, listing)
+            self.assertTrue(listing["data"]["enabled"])
+            self.assertIn(
+                "development.create_project",
+                {tool["name"] for tool in listing["data"]["tools"]},
+            )
+
+            status, created = api.dispatch(
+                "POST",
+                "/api/v1/ai/development/tools",
+                self.owner_token,
+                {"tool_name": "development.create_project", "args": {}},
+            )
+            self.assertEqual(status, 200, created)
+            project_id = created["data"]["result"]["project_id"]
+            self.assertNotIn("tenant_id", created["data"]["result"])
+
+            status, injected = api.dispatch(
+                "POST",
+                "/api/v1/ai/development/tools",
+                self.owner_token,
+                {
+                    "tool_name": "development.inspect_project",
+                    "args": {"project_id": project_id, "tenant_id": "tenant-injected"},
+                },
+            )
+            self.assertEqual(status, 400, injected)
+
+            status, cross_tenant = api.dispatch(
+                "POST",
+                "/api/v1/ai/development/tools",
+                self.other_token,
+                {
+                    "tool_name": "development.inspect_project",
+                    "args": {"project_id": project_id},
+                },
+            )
+            self.assertEqual(status, 404, cross_tenant)
+
+            status, _ = api.dispatch(
+                "POST",
+                "/api/v1/ai/development/tools",
+                self.owner_token,
+                {
+                    "tool_name": "development.create_file",
+                    "args": {"project_id": project_id, "path": "keep.txt", "content": "safe"},
+                },
+            )
+            self.assertEqual(status, 200)
+            status, file_read = api.dispatch(
+                "POST",
+                "/api/v1/ai/development/tools",
+                self.owner_token,
+                {
+                    "tool_name": "development.read_file",
+                    "args": {"project_id": project_id, "path": "keep.txt"},
+                },
+            )
+            self.assertEqual(status, 200, file_read)
+            proposal_status, proposal_response = api.dispatch(
+                "POST",
+                "/api/v1/ai/development/tools",
+                self.owner_token,
+                {
+                    "tool_name": "development.request_file_deletion",
+                    "args": {
+                        "project_id": project_id,
+                        "path": "keep.txt",
+                        "expected_sha256": file_read["data"]["result"]["sha256"],
+                    },
+                },
+            )
+            self.assertEqual(proposal_status, 200, proposal_response)
+            proposal_id = proposal_response["data"]["result"]["id"]
+
+            status, private_proposal = api.dispatch(
+                "GET",
+                f"/api/v1/ai/development/proposals/{proposal_id}",
+                self.other_token,
+            )
+            self.assertEqual(status, 404, private_proposal)
+            status, _ = api.dispatch(
+                "POST",
+                f"/api/v1/ai/development/proposals/{proposal_id}/decision",
+                self.owner_token,
+                {"decision": "approved", "confirmed": False},
+            )
+            self.assertEqual(status, 400)
+            status, decision = api.dispatch(
+                "POST",
+                f"/api/v1/ai/development/proposals/{proposal_id}/decision",
+                self.owner_token,
+                {"decision": "approved", "confirmed": True},
+            )
+            self.assertEqual(status, 200, decision)
+            self.assertEqual(
+                decision["data"]["result"]["proposal"]["status"], "approved"
+            )
+        finally:
+            engine.close()
+
     def test_remote_provider_and_api_key_are_rejected(self):
         status, body = self.api.dispatch(
             "POST",

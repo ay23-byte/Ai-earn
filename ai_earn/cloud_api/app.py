@@ -19,6 +19,8 @@ from ..agent.agent_hub import (
     LocalAgentHub,
 )
 from ..ai_api import AIWorkspaceAPI
+from ..development_engine import DevelopmentEngine
+from ..development_engine.runtime import configured_engine
 from ..auth import AccessDenied, AuthError, RateLimitError, RegistrationCapacityError
 from ..dashboard_metrics import DashboardMetrics
 from ..json_utils import to_json_safe
@@ -33,6 +35,7 @@ from .security import (
     CSRF_COOKIE,
     MAX_BODY,
     MAX_IMPORT_BODY,
+    MAX_DEVELOPMENT_BODY,
     SECURITY_HEADERS,
     SESSION_MAX_AGE,
     CloudSecurityConfig,
@@ -94,6 +97,7 @@ def create_cloud_app(
     environ: Mapping[str, str] | None = None,
     static_dir: Path | None = None,
     on_shutdown: Callable[[], None] | None = None,
+    development_engine: DevelopmentEngine | None = None,
 ) -> Any:
     """Construct the hardened FastAPI Cloud API wrapping Auth, Workspace, AI, Worker, and LocalAgent."""
     FastAPI, req_cls, JSONResponse, Response = _import_fastapi()
@@ -117,7 +121,8 @@ def create_cloud_app(
     dash_root = static_dir.resolve() if static_dir is not None else (default_dash.resolve() if default_dash.is_dir() else None)
 
     workspace_api = WorkspaceAPI(auth_service, state_storage, artifact_store=artifact_store)
-    ai_api = AIWorkspaceAPI(auth_service, state_storage)
+    dev_engine = development_engine if development_engine is not None else configured_engine(env)
+    ai_api = AIWorkspaceAPI(auth_service, state_storage, development_engine=dev_engine)
     metrics = DashboardMetrics(auth_service, state_storage)
     cloud_worker = worker if worker is not None else CloudWorker(state_storage, artifact_store=artifact_store)
     local_agent_hub = agent_hub if agent_hub is not None else LocalAgentHub(state_storage)
@@ -127,6 +132,8 @@ def create_cloud_app(
         try:
             yield
         finally:
+            if dev_engine is not None:
+                dev_engine.close()
             if on_shutdown is not None:
                 on_shutdown()
 
@@ -782,7 +789,12 @@ def create_cloud_app(
             return _error(401, "authentication_required", "Sign in to continue.")
         payload: dict[str, Any] = {}
         if mutating:
-            parsed, err = await _read_json_body(request)
+            max_bytes = (
+                MAX_DEVELOPMENT_BODY
+                if request.url.path == "/api/v1/ai/development/tools"
+                else MAX_BODY
+            )
+            parsed, err = await _read_json_body(request, max_bytes=max_bytes)
             if err is not None or parsed is None:
                 return err
             payload = parsed

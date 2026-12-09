@@ -2,9 +2,12 @@
 
 The built-in stub and optional loopback Ollama provider can produce unverified
 text drafts. The approval queue persists owner-scoped consent records and audit
-history. ToolRegistry capabilities are currently preview-only: tool execution
-is deliberately disabled and never sends, publishes, purchases, refunds, deletes,
-or mutates business records. An approval decision is not an execution event.
+history. Business ToolRegistry capabilities remain preview-only: they never send,
+publish, purchase, refund, or mutate business records. An approval decision is
+not an execution event. When explicitly configured, a separate development
+engine exposes authenticated, tenant-bound file/build tools that execute only
+inside a disposable, resource-limited, no-network container; deletes and repairs
+remain subject to distinct human approval.
 
 Live/hosted providers and consequential integrations require separate product,
 security, and operator acceptance before they can be enabled.
@@ -13,6 +16,7 @@ security, and operator acceptance before they can be enabled.
 from __future__ import annotations
 
 import builtins
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -27,6 +31,8 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from typing import Any, Dict, List
 
 from .auth import AccessDenied, AuthService
+from .development_engine import DevelopmentEngine, DevelopmentToolAdapter
+from .development_engine.models import DevelopmentEngineError
 from .opportunity_drafts import _digest as _base_digest, _key, _record_id
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
@@ -585,12 +591,15 @@ def get_provider(config: AIProviderConfig | None) -> ProviderBase:
 # ---------------------------------------------------------------------------
 
 class ToolRegistry:
-    """Validate tool-preview requests; no registered tool executes in this build."""
+    """Keep business tools preview-only and dispatch only the isolated dev allow-list."""
 
-    def __init__(self):
+    def __init__(self, development_engine: DevelopmentEngine | None = None):
         self._tools: Dict[str, ToolDefinition] = {}
         self._history: List[dict] = []  # in-memory preview/execution attempts
+        self._development_adapters: Dict[str, DevelopmentToolAdapter] = {}
         self._register_builtins()
+        if development_engine is not None:
+            self.register_development_engine(development_engine)
 
     def _register_builtins(self):
         # --- A. Read-only (no approval, authorized user) ---
@@ -632,6 +641,44 @@ class ToolRegistry:
         # Financial modifying
         self.register(ToolDefinition(name="modify_financial_record", description="Modifying financial records (consequential, requires approval)", scope="consequential", handler=self._handle_modify_financial_record))
 
+    def register_development_engine(self, engine: DevelopmentEngine) -> None:
+        """Mount only the isolated development adapter into this tool catalog.
+
+        This is the sole path that registers executable tools. Generic plugin
+        registration remains preview-only, and these handlers are dispatched
+        only through ``execute`` after server-side session authentication.
+        """
+        if not isinstance(engine, DevelopmentEngine) or self._development_adapters:
+            raise ToolError("A single trusted development engine may be registered.")
+        adapter = DevelopmentToolAdapter(engine)
+        names = adapter.tool_names
+        if names & self._tools.keys():
+            raise ToolError("Development tool name conflicts with the existing catalog.")
+        read_tools = {
+            "development.inspect_project",
+            "development.list_directory",
+            "development.read_file",
+            "development.get_build",
+            "development.inspect_build_errors",
+            "development.diagnose_build",
+            "development.version_history",
+            "development.summarize_changes",
+        }
+        for schema in adapter.schemas:
+            name = schema["name"]
+            self._development_adapters[name] = adapter
+            self._tools[name] = ToolDefinition(
+                name=name,
+                description=schema["description"],
+                scope="read" if name in read_tools else "draft",
+                handler=self._handle_development_tool_not_directly,
+                execution_available=True,
+            )
+
+    @staticmethod
+    def _handle_development_tool_not_directly(*_args, **_kwargs) -> dict:
+        raise ToolError("Development tools require authenticated ToolRegistry.execute dispatch.")
+
     def register(self, tool: ToolDefinition):
         _tool_name(tool.name)
         _description(tool.description)
@@ -652,6 +699,23 @@ class ToolRegistry:
             raise ToolError("Tool not found.")
         return self._tools[name]
 
+    @property
+    def development_tools_enabled(self) -> bool:
+        return bool(self._development_adapters)
+
+    @property
+    def development_engine(self) -> DevelopmentEngine | None:
+        if not self._development_adapters:
+            return None
+        return next(iter(self._development_adapters.values())).engine
+
+    @property
+    def development_schemas(self) -> tuple[dict[str, Any], ...]:
+        if not self._development_adapters:
+            return ()
+        adapter = next(iter(self._development_adapters.values()))
+        return adapter.schemas
+
     def list(self) -> builtins.list[dict]:
         return [
             {
@@ -659,7 +723,11 @@ class ToolRegistry:
                 "description": t.description,
                 "scope": t.scope,
                 "execution_available": t.execution_available,
-                "execution_note": "Preview/approval only; no action is executed in this build.",
+                "execution_note": (
+                    "Authenticated isolated development operation; generated code remains in a no-network container."
+                    if t.name in self._development_adapters
+                    else "Preview/approval only; no action is executed in this build."
+                ),
             }
             for t in self._tools.values()
         ]
@@ -786,6 +854,21 @@ class ToolRegistry:
     def validate_args(self, tool_name: str, args: dict) -> str:
         """Strictly validate args, return canonical JSON."""
         tool = self.get(tool_name)
+        development_adapter = self._development_adapters.get(tool_name)
+        if development_adapter is not None:
+            try:
+                validated = development_adapter.validate_arguments(tool_name, args)
+                canonical = json.dumps(validated, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
+            except Exception as exc:
+                raise ToolError("Invalid development-tool arguments.") from exc
+            limits = development_adapter.engine.limits
+            maximum = min(
+                32 * 1024 * 1024,
+                limits.max_file_bytes * 6 + limits.max_repair_bytes * 6 + 65_536,
+            )
+            if len(canonical) > maximum:
+                raise ToolError("Development-tool request exceeds the configured size limit.")
+            return canonical
         if not isinstance(args, dict):
             raise ToolError("Invalid arguments.")
         # Tool-specific schema with injection isolation checks
@@ -958,9 +1041,20 @@ class ToolRegistry:
         return canonical
 
     def execute(self, token: str, tool_name: str, args: dict, auth: AuthService, state: StateStorage, *, approval_id: str | None = None) -> dict:
-        """Fail closed for preview-only tools; approval never fabricates execution."""
+        """Dispatch isolated development tools; keep all other tools preview-only."""
         tool = self.get(tool_name)
         canonical_args = self.validate_args(tool_name, args)
+        if tool_name in self._development_adapters:
+            if approval_id is not None:
+                raise ToolError("Development tools do not accept business-approval identifiers.")
+            return self._execute_development_tool(
+                token,
+                tool,
+                args,
+                auth,
+                state,
+                canonical_args=canonical_args,
+            )
         entry: dict = {"tool": tool_name, "scope": tool.scope, "args": args, "timestamp": int(time.time())}
         try:
             with _authorized_transaction(auth, state, token) as (conn, owner, now):
@@ -992,15 +1086,92 @@ class ToolRegistry:
             self._history.append(entry)
             raise
 
+    def _execute_development_tool(
+        self,
+        token: str,
+        tool: ToolDefinition,
+        args: dict,
+        auth: AuthService,
+        state: StateStorage,
+        *,
+        canonical_args: str,
+    ) -> dict:
+        adapter = self._development_adapters[tool.name]
+        safe_args: dict[str, Any] = {}
+        for key in ("project_id", "job_id", "path", "idempotency_key", "limit", "profiles"):
+            if key in args:
+                safe_args[key] = args[key]
+        if isinstance(args.get("changes"), list):
+            safe_args["changes"] = [
+                {key: change.get(key) for key in ("operation", "path") if key in change}
+                for change in args["changes"]
+                if isinstance(change, dict)
+            ]
+        entry: dict[str, Any] = {
+            "tool": tool.name,
+            "scope": tool.scope,
+            "args_summary": safe_args,
+            "request_sha256": hashlib.sha256(canonical_args.encode("utf-8")).hexdigest(),
+            "timestamp": int(time.time()),
+        }
+        try:
+            with _authorized_transaction(auth, state, token) as (connection, tenant_id, _now):
+                _version_check(connection)
+                result = adapter.call(
+                    tool.name,
+                    args,
+                    tenant_id=tenant_id,
+                    actor_id=f"ai:{tenant_id}",
+                )
+            entry["status"] = "success"
+            self._history.append(entry)
+            return result
+        except Exception as exc:
+            entry["status"] = "failure"
+            entry["error"] = (
+                str(exc)
+                if isinstance(exc, (ToolError, DevelopmentEngineError, AccessDenied))
+                else "Development tool could not be completed."
+            )
+            self._history.append(entry)
+            raise
+
     def history(self, limit: int = 20) -> builtins.list[dict]:
         if not isinstance(limit, int) or not 1 <= limit <= 100:
             raise ToolError("Invalid limit.")
         return [dict(h) for h in self._history[-limit:]]
 
     def preview(self, tool_name: str, args: dict) -> dict:
-        """Human-readable request preview; no tool in this build executes."""
+        """Human-readable request preview; previews never invoke a handler."""
         tool = self.get(tool_name)
         canonical = self.validate_args(tool_name, args)
+        if tool_name in self._development_adapters:
+            safe_args = {
+                key: args[key]
+                for key in ("project_id", "job_id", "path", "idempotency_key", "limit", "profiles")
+                if key in args
+            }
+            if isinstance(args.get("changes"), list):
+                safe_args["changes"] = [
+                    {key: change.get(key) for key in ("operation", "path") if key in change}
+                    for change in args["changes"]
+                    if isinstance(change, dict)
+                ]
+            return {
+                "tool": tool_name,
+                "scope": tool.scope,
+                "description": tool.description,
+                "args": safe_args,
+                "preview": (
+                    f"Authenticated isolated development operation '{tool_name}'. "
+                    "Generated code can only run in the no-network sandbox."
+                ),
+                "requires_approval": False,
+                "execution_available": True,
+                "note": "Preview only; call the authenticated development dispatch to perform this operation. "
+                "Deletes and proposed repairs still require a distinct human approval.",
+                "verification": "isolated_development_preview",
+            }
         preview_text = f"Preview for '{tool_name}' ({tool.scope}) with args {canonical[:500]}. "
         if tool.scope == "consequential":
             preview_text += "An explicit approval may record consent, but it will not execute or transmit the action. "
@@ -1237,10 +1408,21 @@ class ApprovalQueue:
 # ---------------------------------------------------------------------------
 
 class AIAssistant:
-    def __init__(self, auth: AuthService, state: StateStorage, registry: ToolRegistry | None = None, provider_config: AIProviderConfig | None = None):
+    def __init__(
+        self,
+        auth: AuthService,
+        state: StateStorage,
+        registry: ToolRegistry | None = None,
+        provider_config: AIProviderConfig | None = None,
+        development_engine: DevelopmentEngine | None = None,
+    ):
         self._auth = auth
         self._state = state
+        self._development_engine = development_engine
         self.registry = registry or ToolRegistry()
+        if development_engine is not None:
+            self.registry.register_development_engine(development_engine)
+        self._development_engine = development_engine or self.registry.development_engine
         self.queue = ApprovalQueue(auth, state, self.registry)
         self.config = provider_config or AIProviderConfig(provider="stub", mode="sandbox")
         self.provider: ProviderBase = get_provider(self.config)
@@ -1266,11 +1448,66 @@ class AIAssistant:
             result = self.provider.generate(prompt, external_content=external_content)
         result["available_tools"] = self.registry.list()
         result["tool_execution_enabled"] = False
-        result["policy"] = "Chat drafts and tool previews only; approvals record consent and do not execute or transmit actions in this build."
+        result["development_tool_execution_enabled"] = self.registry.development_tools_enabled
+        result["development_tool_schemas"] = self.registry.development_schemas
+        result["policy"] = (
+            "Chat is text-only; registered development tools require authenticated server-side dispatch and run only in a no-network sandbox. "
+            "Other tools remain preview-only; business approvals do not execute or transmit actions."
+            if self.registry.development_tools_enabled
+            else "Chat drafts and tool previews only; approvals record consent and do not execute or transmit actions in this build."
+        )
         # history
         entry = {"type": "chat", "prompt": prompt[:200], "external_content_present": external_content is not None, "result": result, "at": int(time.time())}
         self._chat_history.append(entry)
         return result
+
+    def attach_development_engine(self, engine: DevelopmentEngine) -> None:
+        """Attach the one trusted engine while keeping tool and proposal access aligned."""
+        if self._development_engine is engine:
+            return
+        if self._development_engine is not None:
+            raise ToolError("A different development engine is already configured.")
+        self.registry.register_development_engine(engine)
+        self._development_engine = engine
+
+    def execute_tool(self, token: str, tool_name: str, args: dict) -> dict:
+        """Execute only registered development tools after authenticated server-side binding."""
+        return self.registry.execute(token, tool_name, args, self._auth, self._state)
+
+    def get_development_proposal(self, token: str, proposal_id: str) -> dict:
+        if self._development_engine is None:
+            raise ToolError("Isolated development tools are not configured.")
+        with _authorized_transaction(self._auth, self._state, token) as (connection, tenant_id, _now):
+            _version_check(connection)
+            return self._development_engine.get_proposal(
+                tenant_id,
+                proposal_id,
+                f"human:{tenant_id}",
+            )
+
+    def decide_development_proposal(
+        self,
+        token: str,
+        proposal_id: str,
+        decision: str,
+        *,
+        confirmed: bool,
+    ) -> dict:
+        """Apply or reject a proposal from an authenticated human session.
+
+        Proposal approval is intentionally not registered as an AI tool. The
+        tenant and actor are derived from the verified session, not request JSON.
+        """
+        if self._development_engine is None:
+            raise ToolError("Isolated development tools are not configured.")
+        if confirmed is not True or decision not in {"approved", "rejected"}:
+            raise ApprovalError("Explicit human confirmation and a valid decision are required.")
+        with _authorized_transaction(self._auth, self._state, token) as (connection, tenant_id, _now):
+            _version_check(connection)
+            actor_id = f"human:{tenant_id}"
+            if decision == "approved":
+                return self._development_engine.approve_proposal(tenant_id, proposal_id, actor_id)
+            return self._development_engine.reject_proposal(tenant_id, proposal_id, actor_id)
 
     def propose_tool(self, token: str, tool_name: str, args: dict, *, operation_key: str) -> dict:
         _tool_name(tool_name)
@@ -1278,6 +1515,12 @@ class AIAssistant:
         self.registry.validate_args(tool_name, args)
         # preview before creation
         preview = self.registry.preview(tool_name, args)
+        if tool_name in self.registry._development_adapters:
+            preview.update({
+                "requires_approval": False,
+                "note": "Preview only; use authenticated development-tool dispatch to execute this isolated operation.",
+            })
+            return preview
         if tool.scope != "consequential":
             preview.update({
                 "requires_approval": False,
