@@ -122,6 +122,7 @@ class StorageConfigAndDialectTests(unittest.TestCase):
             if (
                 rel.startswith("ai_earn/migrations/")
                 or rel.startswith("ai_earn/storage/")
+                or rel.startswith("ai_earn/app_generator/")
                 or rel in {"ai_earn/state_storage.py", "ai_earn/auth_storage.py"}
             ):
                 continue

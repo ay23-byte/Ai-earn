@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from .auth import AccessDenied, AuthService
+from .app_generator import ApplicationGenerator
 from .product_workspace import ProductDeliverables, ProductFiles, ProductVersions
 from .products import Products
 from .state_authorization import _authorized_transaction
@@ -1107,79 +1108,60 @@ class ProductFactory:
             files["deliverables/pyproject.toml"] = pyproject.encode("utf-8")
             format_report["python_tool"] = {"ast_verified_files": 3, "has_cli": True, "has_tests": True}
         else:  # website_asset
-            main_name = "deliverables/index.html"
-            main_mime = "text/html"
-            html_doc = (
-                "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
-                "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
-                f"<title>{_xml_escape(title)}</title>\n<link rel=\"stylesheet\" href=\"styles.css\">\n</head>\n"
-                "<body>\n"
-                "<header class=\"hero\"><div class=\"wrap\">"
-                f"<span class=\"badge\">Ready-to-Launch Asset · v{_xml_escape(version)}</span>"
-                f"<h1>{_xml_escape(title)}</h1>"
-                f"<p class=\"lead\">{_xml_escape(desc)}</p>"
-                f"<p class=\"aud\">Built for: {_xml_escape(target)}</p>"
-                "<div class=\"actions\"><a class=\"btn\" href=\"#estimator\">ROI Estimator</a>"
-                "<a class=\"btn ghost\" href=\"#faq\">FAQ</a></div>"
-                "</div></header>\n"
-                "<main class=\"wrap\">\n"
-                "<section class=\"grid\">\n"
-                "<article class=\"card\"><h3>1. Standardized Intake</h3><p>Capture buyer scope, SLA, and pricing boundaries in minutes.</p></article>\n"
-                "<article class=\"card\"><h3>2. Built-in QA Gates</h3><p>Check completeness, formatting, and link integrity before shipping.</p></article>\n"
-                "<article class=\"card\"><h3>3. Margin Protection</h3><p>Compare effort hours against realized net revenue after platform fees.</p></article>\n"
-                "</section>\n"
-                "<section id=\"estimator\" class=\"card estimator\">\n"
-                "<h2>Interactive Project Margin Estimator</h2>\n"
-                "<label>Hours <input id=\"hrs\" type=\"number\" min=\"1\" value=\"10\"></label>\n"
-                "<label>Hourly Rate (INR) <input id=\"rate\" type=\"number\" min=\"0\" value=\"2000\"></label>\n"
-                "<label>Platform Fee (%) <input id=\"fee\" type=\"number\" min=\"0\" max=\"50\" value=\"10\"></label>\n"
-                "<button id=\"cta\" type=\"button\">Calculate Net Estimate</button>\n"
-                "<p id=\"out\" class=\"out\"></p>\n"
-                "</section>\n"
-                "<section id=\"faq\" class=\"card\">\n"
-                "<h2>Frequently Asked Questions</h2>\n"
-                "<details open><summary>Can I customize the styling and copy?</summary><p>Yes. Edit styles.css variables and index.html text directly with zero external build tools.</p></details>\n"
-                "<details><summary>Does this template require external CDNs?</summary><p>No. Everything runs offline with pure HTML, CSS, and vanilla JavaScript.</p></details>\n"
-                "</section>\n"
-                "</main>\n"
-                "<script src=\"app.js\"></script>\n</body>\n</html>\n"
-            )
-            css_doc = (
-                ":root{--bg:#0b1320;--panel:#132238;--ink:#f1f5f9;--muted:#94a3b8;--accent:#22d3ee;}"
-                "*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}"
-                ".wrap{max-width:920px;margin:0 auto;padding:24px 16px}.hero{border-bottom:1px solid #1e293b;padding:28px 0}"
-                ".badge{display:inline-block;font-size:12px;padding:4px 10px;border-radius:999px;background:#164e63;color:var(--accent);font-weight:700}"
-                ".lead{color:var(--muted);font-size:18px}.aud{font-size:14px;color:#34d399}.actions{display:flex;gap:12px;flex-wrap:wrap;margin-top:16px}"
-                ".btn{display:inline-block;padding:10px 16px;border-radius:8px;background:var(--accent);color:#05101c;font-weight:700;text-decoration:none;border:0;cursor:pointer}"
-                ".btn.ghost{background:transparent;color:var(--ink);border:1px solid #334155}"
-                ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:20px 0}"
-                ".card{background:var(--panel);border:1px solid #1e293b;border-radius:12px;padding:18px;margin-bottom:16px}"
-                ".estimator label{display:inline-block;margin:6px 14px 10px 0;font-size:14px}"
-                ".estimator input{display:block;margin-top:4px;padding:8px;border-radius:6px;border:1px solid #334155;background:#0b1320;color:var(--ink);width:150px}"
-                "button{padding:10px 16px;border-radius:8px;border:0;background:var(--accent);color:#05101c;font-weight:700;cursor:pointer}.out{margin-top:10px;font-weight:600;color:#34d399}\n"
-            )
-            js_doc = (
-                'function calc(){var h=Number(document.getElementById("hrs").value||0);'
-                'var r=Number(document.getElementById("rate").value||0);'
-                'var f=Number(document.getElementById("fee").value||0);'
-                'var gross=h*r;var net=gross*(1-Math.min(50,Math.max(0,f))/100);'
-                'document.getElementById("out").textContent="Gross: INR "+gross.toFixed(0)+" | Est. Net: INR "+net.toFixed(0);}'
-                'document.getElementById("cta").addEventListener("click",calc);calc();\n'
-            )
-            files["deliverables/index.html"] = html_doc.encode("utf-8")
-            files["deliverables/styles.css"] = css_doc.encode("utf-8")
-            files["deliverables/app.js"] = js_doc.encode("utf-8")
-            linked = re.findall(r'(?:href|src)="([^"#][^"]*)"', html_doc)
-            broken = [ref for ref in linked if not ref.startswith(("http://", "https://")) and f"deliverables/{ref}" not in files]
-            if broken:
-                raise ProductFactoryError(f"Website asset has broken local asset links: {broken}")
-            format_report["website_asset"] = {"linked_assets": linked, "broken_links": len(broken)}
+            application_spec = dict(spec)
+            application_spec.setdefault("title", title)
+            application_spec.setdefault("product_name", str(spec.get("focus") or title))
+            application_spec.setdefault("description", desc)
+            application_spec.setdefault("customer_problem", str(spec.get("problem") or ""))
+            if "target_customers" not in application_spec:
+                audience = spec.get("target_customer", target)
+                application_spec["target_customers"] = [audience] if isinstance(audience, str) else []
+            if "product_category" not in application_spec and isinstance(spec.get("category"), str):
+                application_spec["product_category"] = spec["category"]
+            generated_app = ApplicationGenerator().generate(application_spec)
+            app_config = generated_app.config
+            project_root = "website_app"
+            main_name = f"{project_root}/app.py"
+            main_mime = "text/x-python"
+            for relative_path, content in generated_app.files.items():
+                files[f"{project_root}/{relative_path}"] = content
+            format_report["website_asset"] = {
+                "generated_application": True,
+                "template_id": generated_app.template_id,
+                "technology_profile": generated_app.technology_profile,
+                "project_files": len(generated_app.files),
+                "project_bytes": generated_app.total_bytes,
+                "zip_bytes": len(generated_app.to_zip()),
+                "routes": len(app_config["pages"]),
+                "authentication_enabled": app_config["auth_enabled"],
+                "payments_enabled": False,
+                "build_command": "python -m compileall -q app.py app tests",
+                "test_command": "python -m unittest discover -s tests -v",
+            }
 
         # Standard package metadata & documentation files
         files["preview.svg"] = _build_preview_svg(title, target, product_type)
         files["DESCRIPTION.md"] = f"# {title}\n\n{desc}\n".encode("utf-8")
-        files["USAGE.md"] = f"# Usage Instructions — {title}\n\n1. Extract this archive.\n2. Open `{main_name}`.\n3. Follow inline instructions.\n".encode("utf-8")
-        files["README.md"] = f"# {title} (v{version})\n\nTarget customer: {target}\n\nMain deliverable: `{main_name}`\n".encode("utf-8")
+        if product_type == "website_asset":
+            usage = (
+                f"# Usage Instructions — {title}\n\n"
+                "1. Extract the archive and enter the runnable project directory: `cd website_app`.\n"
+                "2. Use Python 3.11 or newer; no third-party runtime packages are required.\n"
+                "3. Run the project tests: `python -m unittest discover -s tests -v`.\n"
+                "4. Start the local development server: `python app.py serve`, then open `http://127.0.0.1:8000/`.\n"
+                "5. For private templates, create the first administrator with `python app.py create-admin admin@example.test`; enter a strong password at the hidden prompt.\n\n"
+                "The bundled server is development-only. Read `website_app/README.md` before any deployment. Payment processing and card-data collection are not included.\n"
+            )
+            outer_readme = (
+                f"# {title} (v{version})\n\nTarget customer: {target}\n\n"
+                f"Runnable application project: `{project_root}/`\n\n"
+                f"Start here: `{project_root}/README.md`. Main application entry point: `{main_name}`.\n"
+            )
+        else:
+            usage = f"# Usage Instructions — {title}\n\n1. Extract this archive.\n2. Open `{main_name}`.\n3. Follow inline instructions.\n"
+            outer_readme = f"# {title} (v{version})\n\nTarget customer: {target}\n\nMain deliverable: `{main_name}`\n"
+        files["USAGE.md"] = usage.encode("utf-8")
+        files["README.md"] = outer_readme.encode("utf-8")
         files["VERSION"] = f"{version}\n".encode("utf-8")
         files["LICENSE"] = b"Commercial Single-Owner Digital Product License (All Rights Reserved by Creator)\n"
         files["CHANGELOG.md"] = f"## v{version}\n- Initial generated & QA-verified release package.\n".encode("utf-8")
@@ -1196,7 +1178,7 @@ class ProductFactory:
         for path_str, content in files.items():
             if not content:
                 raise ProductFactoryError(f"Generated deliverable file is empty: {path_str}")
-            if path_str.endswith((".md", ".py", ".html", ".css", ".js", ".toml", ".txt", ".csv")):
+            if path_str.endswith((".md", ".py", ".html", ".css", ".js", ".toml", ".txt", ".csv", ".json", ".sql", ".example", ".svg")):
                 txt = content.decode("utf-8", errors="replace")
                 for pat in _SECRET_PATTERNS:
                     if pat.search(txt):

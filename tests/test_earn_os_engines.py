@@ -307,10 +307,12 @@ class EarnOSEnginesTests(unittest.TestCase):
                         self.assertIn("deliverables/tests/test_tool.py", names)
                         self.assertIn("deliverables/pyproject.toml", names)
                     elif ptype == "website_asset":
-                        html_txt = zf.read("deliverables/index.html").decode("utf-8")
-                        self.assertIn("estimator", html_txt)
-                        self.assertIn("styles.css", html_txt)
-                        self.assertIn("app.js", html_txt)
+                        self.assertIn("website_app/app.py", names)
+                        self.assertIn("website_app/README.md", names)
+                        self.assertIn("website_app/app/migrations/0001_initial.sql", names)
+                        self.assertIn("website_app/tests/test_generated_application.py", names)
+                        project_config = json.loads(zf.read("website_app/app/app_config.json"))
+                        self.assertTrue(project_config["id"])
 
                 # Cross-owner cannot read package
                 with self.assertRaises(AccessDenied):
