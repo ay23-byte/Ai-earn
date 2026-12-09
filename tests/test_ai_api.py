@@ -1,3 +1,4 @@
+import os
 import unittest
 
 from ai_earn.ai_api import AIWorkspaceAPI
@@ -261,14 +262,35 @@ class RealAIProviderConfigAPITests(unittest.TestCase):
             self.assertFalse(summary["data"]["tool_execution_enabled"])
             self.assertTrue(all(not tool["execution_available"] for tool in summary["data"]["tools"]))
 
+    def test_development_engine_fails_closed_without_no_follow_primitives(self):
+        from unittest.mock import patch
+
+        from ai_earn.development_engine import DevelopmentEngine, WorkspaceSecurityError
+
+        workspace_root = self.directory / "unsupported-development-workspaces"
+        database_path = self.directory / "unsupported-development-state.sqlite3"
+        with patch("ai_earn.development_engine.workspace.fcntl", None):
+            with self.assertRaisesRegex(WorkspaceSecurityError, "requires POSIX no-follow"):
+                DevelopmentEngine(workspace_root, database_path)
+        self.assertFalse(workspace_root.exists())
+        self.assertFalse(database_path.exists())
+
     def test_development_tools_are_tenant_bound_and_require_human_approval(self):
         from ai_earn.ai_assistant import AIAssistant
-        from ai_earn.development_engine import DevelopmentEngine
+        from ai_earn.development_engine import DevelopmentEngine, WorkspaceSecurityError
 
-        engine = DevelopmentEngine(
-            self.directory / "development-workspaces",
-            self.directory / "development-state.sqlite3",
-        )
+        workspace_root = self.directory / "development-workspaces"
+        database_path = self.directory / "development-state.sqlite3"
+        if os.name != "posix":
+            # The engine deliberately requires POSIX openat/O_NOFOLLOW/flock guarantees.
+            # Unsupported platforms must fail before creating workspace or metadata paths.
+            with self.assertRaisesRegex(WorkspaceSecurityError, "requires POSIX no-follow"):
+                DevelopmentEngine(workspace_root, database_path)
+            self.assertFalse(workspace_root.exists())
+            self.assertFalse(database_path.exists())
+            return
+
+        engine = DevelopmentEngine(workspace_root, database_path)
         assistant = AIAssistant(self.auth, self.state)
         api = AIWorkspaceAPI(
             self.auth,
