@@ -1,7 +1,7 @@
 """Product QA gates for generated deliverables and website/SaaS projects.
 
 Generated project tests run only inside a bounded Linux user, mount, PID, and
-network namespace with read-only system/project mounts and no inherited secrets.
+network namespace with read-only system, interpreter, and project mounts and no inherited secrets.
 If that OS sandbox is unavailable, executable checks stay explicitly unverified;
 a temporary directory or subprocess timeout is never treated as a sandbox.
 """
@@ -48,11 +48,14 @@ result = unittest.TextTestRunner(verbosity=2).run(suite)
 sys.exit(0 if result.wasSuccessful() else 1)
 '''
 
+_QA_SYSTEM_MOUNT_ROOTS = ("/usr", "/lib", "/lib64", "/bin")
+
 _SANDBOX_SETUP = r'''set -eu
 root=$1
 project=$2
 python_path=$3
-runner=$4
+python_root=$4
+runner=$5
 mount --make-rprivate /
 mount -t tmpfs -o size=96m,nosuid,nodev tmpfs "$root"
 for source in /usr /lib /lib64 /bin; do
@@ -72,6 +75,12 @@ for device in null zero urandom; do
   : > "$root/dev/$device"
   mount --bind "/dev/$device" "$root/dev/$device"
 done
+if [ -n "$python_root" ]; then
+  target="$root$python_root"
+  mkdir -p "$target"
+  mount --bind "$python_root" "$target"
+  mount -o remount,ro,bind "$target"
+fi
 exec "$python_path" -c 'import os,sys; root, executable, test_runner = sys.argv[1:]; os.chroot(root); os.chdir("/workspace"); os.execv(executable, [executable, "-I", "-B", "-c", test_runner])' "$root" "$python_path" "$runner"
 '''
 
@@ -210,6 +219,44 @@ def _qa_resource_limits() -> None:
         resource.setrlimit(resource.RLIMIT_NPROC, (64, 64))
 
 
+def _path_is_within(path: str, root: str) -> bool:
+    try:
+        return os.path.commonpath((path, root)) == root
+    except ValueError:
+        return False
+
+
+def _sandbox_python_runtime_paths(
+    python_executable: str,
+    base_prefix: str,
+) -> tuple[str, str | None] | None:
+    """Return the interpreter and any extra install root that must be mounted read-only."""
+    if not os.path.isabs(python_executable) or not os.path.isabs(base_prefix):
+        return None
+    executable = os.path.realpath(python_executable)
+    prefix = os.path.realpath(base_prefix)
+    if prefix == os.path.sep or not os.path.isfile(executable) or not os.path.isdir(prefix):
+        return None
+    if not _path_is_within(executable, prefix):
+        return None
+    if any(_path_is_within(prefix, root) for root in _QA_SYSTEM_MOUNT_ROOTS):
+        return executable, None
+
+    protected_roots = (
+        os.path.realpath(tempfile.gettempdir()),
+        os.path.realpath(os.path.expanduser("~")),
+        os.path.realpath(os.getcwd()),
+    )
+    if any(_path_is_within(root, prefix) for root in protected_roots):
+        return None
+    if any(
+        _path_is_within(prefix, mountpoint) or _path_is_within(mountpoint, prefix)
+        for mountpoint in ("/dev", "/proc", "/sys")
+    ):
+        return None
+    return executable, prefix
+
+
 def _test_suite(files: Mapping[str, bytes]) -> tuple[str, str, str]:
     """Run only the fixed generated unittest profile in a Linux user/mount/PID/net sandbox."""
     project_files = _normalized_project_files(files)
@@ -228,13 +275,19 @@ def _test_suite(files: Mapping[str, bytes]) -> tuple[str, str, str]:
             "The unshare executable is unavailable; generated project code was not executed.",
             "The generated application test suite remains unverified because an OS sandbox is unavailable.",
         )
-    sandbox_python = os.path.realpath(getattr(sys, "_base_executable", sys.executable))
-    if not any(sandbox_python.startswith(root) for root in ("/usr/", "/lib/", "/lib64/", "/bin/")):
+    base_executable = getattr(sys, "_base_executable", sys.executable)
+    runtime_paths = (
+        _sandbox_python_runtime_paths(base_executable, sys.base_prefix)
+        if isinstance(base_executable, str)
+        else None
+    )
+    if runtime_paths is None:
         return (
             "unverified",
-            "The base Python interpreter is outside the sandbox's read-only system mounts; generated project code was not executed.",
+            "The base Python runtime cannot be safely mounted read-only in the QA sandbox; generated project code was not executed.",
             "The generated application test suite remains unverified because the interpreter is unavailable inside the OS sandbox.",
         )
+    sandbox_python, extra_python_root = runtime_paths
     with tempfile.TemporaryDirectory(prefix="ai-earn-product-qa-") as temporary:
         base = Path(temporary)
         project_root = base / "workspace"
@@ -265,6 +318,7 @@ def _test_suite(files: Mapping[str, bytes]) -> tuple[str, str, str]:
             str(rootfs),
             str(project_root),
             sandbox_python,
+            extra_python_root or "",
             _TEST_RUNNER,
         ]
         with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
@@ -302,7 +356,7 @@ def _test_suite(files: Mapping[str, bytes]) -> tuple[str, str, str]:
     ran = re.search(r"Ran\s+(\d+)\s+tests?\s+in\s+([0-9.]+)s", output)
     fail_names = re.findall(r"^(?:FAIL|ERROR):\s*([A-Za-z0-9_.-]+)", output, re.MULTILINE)
     if return_code == 0 and ran and int(ran.group(1)) > 0:
-        return "passed", "", f"{ran.group(1)} generated tests passed in {ran.group(2)}s inside a Linux user, PID, mount, and network namespace with read-only project/system mounts."
+        return "passed", "", f"{ran.group(1)} generated tests passed in {ran.group(2)}s inside a Linux user, PID, mount, and network namespace with read-only project/system/interpreter mounts."
     if return_code == 0:
         return "failed", "The generated test runner reported no executed test cases.", "The fixed generated unittest profile exited successfully without running tests."
     detail = "Generated test cases failed inside the Linux QA sandbox"

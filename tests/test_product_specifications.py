@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -15,8 +17,11 @@ from ai_earn.auth_storage import AuthStorage
 from ai_earn.data_export import export_user_data
 from ai_earn.product_factory import ProductFactory, ProductFactoryError
 from ai_earn.product_qa import (
+    _SANDBOX_SETUP,
     _normalized_project_files,
+    _sandbox_python_runtime_paths,
     _secret_scan,
+    _test_suite,
     acceptance_digest,
     qa_report_valid_for_approval,
     update_browser_checks,
@@ -49,6 +54,76 @@ class _FakeResponse:
 
     def close(self) -> None:
         return None
+
+
+class ProductQASandboxRuntimeTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the product QA namespace sandbox is Linux-only")
+    def test_external_interpreter_prefix_is_mounted_read_only(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="qa-python-runtime-") as tmp:
+            prefix = Path(tmp) / "runtime"
+            executable = prefix / "bin" / "python"
+            executable.parent.mkdir(parents=True)
+            executable.write_bytes(b"trusted interpreter placeholder")
+
+            runtime_paths = _sandbox_python_runtime_paths(str(executable), str(prefix))
+
+        self.assertIsNotNone(runtime_paths)
+        assert runtime_paths is not None
+        self.assertEqual(runtime_paths[0], str(executable.resolve()))
+        self.assertEqual(runtime_paths[1], str(prefix.resolve()))
+        self.assertIn('mount --bind "$python_root" "$target"', _SANDBOX_SETUP)
+        self.assertIn('mount -o remount,ro,bind "$target"', _SANDBOX_SETUP)
+
+    @unittest.skipUnless(
+        sys.platform.startswith("linux") and shutil.which("unshare"),
+        "requires the Linux product QA namespace sandbox",
+    )
+    def test_generated_tests_run_with_an_external_read_only_interpreter_mount(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="qa-python-runtime-") as tmp:
+            prefix = Path(tmp) / "runtime"
+            executable = prefix / "bin" / "python"
+            executable.parent.mkdir(parents=True)
+            executable.write_text(
+                chr(10).join(("#!/bin/sh", 'exec /usr/bin/python3 "$@"', "")),
+                encoding="utf-8",
+            )
+            executable.chmod(0o755)
+            files = {
+                "tests/test_generated_application.py": chr(10).join((
+                    "import unittest",
+                    "class RuntimeMountSmokeTest(unittest.TestCase):",
+                    "    def test_generated_suite_executes(self):",
+                    "        self.assertTrue(True)",
+                    "",
+                )).encode("utf-8"),
+            }
+            with patch.object(sys, "_base_executable", str(executable)), patch.object(sys, "base_prefix", str(prefix)):
+                status, failure, evidence = _test_suite(files)
+
+        self.assertEqual(status, "passed", failure or evidence)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the product QA namespace sandbox is Linux-only")
+    def test_interpreter_outside_its_declared_prefix_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="qa-python-runtime-") as tmp:
+            prefix = Path(tmp) / "runtime"
+            executable = Path(tmp) / "other" / "python"
+            prefix.mkdir()
+            executable.parent.mkdir()
+            executable.write_bytes(b"not in the declared runtime")
+
+            runtime_paths = _sandbox_python_runtime_paths(str(executable), str(prefix))
+
+        self.assertIsNone(runtime_paths)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the product QA namespace sandbox is Linux-only")
+    def test_broad_temp_prefix_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="qa-python-runtime-") as tmp:
+            executable = Path(tmp) / "bin" / "python"
+            executable.parent.mkdir()
+            executable.write_bytes(b"runtime placeholder")
+            runtime_paths = _sandbox_python_runtime_paths(str(executable), tempfile.gettempdir())
+
+        self.assertIsNone(runtime_paths)
 
 
 class ProductSpecificationTests(unittest.TestCase):
