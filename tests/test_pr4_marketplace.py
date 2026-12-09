@@ -406,7 +406,12 @@ class PR4MarketplaceTests(unittest.TestCase):
             operation_prefix="pr4_browser_gate_factory",
             factory=factory,
         )
-        built = factory.run_job(token, job["id"])
+        # Exercise the browser/publication gate independently of host namespace support.
+        with patch(
+            "ai_earn.product_qa._test_suite",
+            return_value=("passed", "", "Unit test stub for the generated-app sandbox."),
+        ):
+            built = factory.run_job(token, job["id"])
         self.assertTrue(built["qa_report"]["server_passed"])
         self.assertFalse(built["qa_report"]["passed"])
         marketplace = MarketplaceEngine(self.auth, self.state)
