@@ -156,9 +156,8 @@ def render_page(
 
 
 def render_not_found(*, csrf_token: str, user: Mapping[str, Any] | None) -> bytes:
-    page = {"path": "/404", "title": "Page not found", "kind": "not_found", "roles": []}
     body = '<section class="panel"><p class="eyebrow">404</p><h1>Page not found</h1><p>The page may have moved or you may not have access to that route.</p><a class="button secondary" href="/">Return home</a></section>'
-    return layout(title="Page not found", description="The requested page was not found.", path=page["path"], body=body, csrf_token=csrf_token, user=user, status=404)
+    return layout(title="Page not found", description="The requested page was not found.", path="/404", body=body, csrf_token=csrf_token, user=user, status=404)
 
 
 def render_forbidden(*, csrf_token: str, user: Mapping[str, Any] | None) -> bytes:

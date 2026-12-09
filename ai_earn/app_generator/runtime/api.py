@@ -21,7 +21,8 @@ from .security import (
 from .settings import ALLOW_SIGNUP, APP
 
 
-_EMAIL_KEY = lambda email: hashlib.sha256(email.encode("utf-8")).hexdigest()
+def _email_key(email: str) -> str:
+    return hashlib.sha256(email.encode("utf-8")).hexdigest()
 
 
 class ApiError(Exception):
@@ -79,7 +80,7 @@ def _bounded_text(value: Any, name: str, maximum: int, *, minimum: int = 1) -> s
 
 def _rate_limit(email: str) -> bool:
     now = int(time.time())
-    key = _EMAIL_KEY(email)
+    key = _email_key(email)
     with database.connect() as connection:
         row = connection.execute("SELECT failures,window_started,locked_until FROM auth_attempts WHERE email_key=?", (key,)).fetchone()
         if row is None:
@@ -89,7 +90,7 @@ def _rate_limit(email: str) -> bool:
 
 def _record_login_failure(email: str) -> None:
     now = int(time.time())
-    key = _EMAIL_KEY(email)
+    key = _email_key(email)
     with database.connect() as connection:
         row = connection.execute("SELECT failures,window_started FROM auth_attempts WHERE email_key=?", (key,)).fetchone()
         if row is None or now - int(row["window_started"]) > 900:
@@ -147,6 +148,8 @@ def handle_api(
                 email = normalize_email(body.get("email"))
                 name = _bounded_text(body.get("name"), "name", 100)
                 password = body.get("password")
+                if not isinstance(password, str):
+                    raise ApiError(400, "invalid_input", "Password must be between 12 and 128 characters.")
                 try:
                     account = create_user(email, name, password)
                 except sqlite3.IntegrityError as exc:
@@ -172,7 +175,7 @@ def handle_api(
                     raise ApiError(401, "invalid_credentials", "Email or password is incorrect.")
                 now = int(time.time())
                 with database.connect() as connection:
-                    connection.execute("DELETE FROM auth_attempts WHERE email_key=?", (_EMAIL_KEY(email),))
+                    connection.execute("DELETE FROM auth_attempts WHERE email_key=?", (_email_key(email),))
                     connection.execute("DELETE FROM sessions WHERE expires_at<=?", (now,))
                 _token, _csrf, headers = create_session(account["id"])
                 safe_user = {"id": account["id"], "email": account["email"], "display_name": account["display_name"], "role": account["role"]}
@@ -196,12 +199,12 @@ def handle_api(
             return _ok({"items": items})
 
         if path == "/api/records" and method == "GET":
-            account = _require_user(user)
+            authenticated_user = _require_user(user)
             kind = (query.get("kind") or [""])[0]
             if kind not in APP["record_kinds"]:
                 raise ApiError(400, "invalid_input", "Record kind is not supported by this template.")
             with database.connect() as connection:
-                if account["role"] == "admin":
+                if authenticated_user["role"] == "admin":
                     rows = connection.execute(
                         "SELECT id,kind,name,description,is_sample,created_at FROM app_records WHERE kind=? ORDER BY created_at DESC,id LIMIT 100",
                         (kind,),
@@ -210,40 +213,41 @@ def handle_api(
                     rows = connection.execute(
                         "SELECT id,kind,name,description,is_sample,created_at FROM app_records "
                         "WHERE kind=? AND (owner_id=? OR (owner_id IS NULL AND is_sample=1)) ORDER BY created_at DESC,id LIMIT 100",
-                        (kind, account["id"]),
+                        (kind, authenticated_user["id"]),
                     ).fetchall()
             return _ok({"items": [{**dict(row), "is_sample": bool(row["is_sample"])} for row in rows]})
 
         if path == "/api/records" and method == "POST":
-            account = _require_user(user)
-            _validate_csrf(environ, account, body)
+            authenticated_user = _require_user(user)
+            _validate_csrf(environ, authenticated_user, body)
             if set(body) - {"kind", "name", "description", "csrf"}:
                 raise ApiError(400, "invalid_input", "Unsupported record fields were supplied.")
-            kind = body.get("kind")
-            if kind not in APP["record_kinds"]:
+            record_kind = body.get("kind")
+            if not isinstance(record_kind, str) or record_kind not in APP["record_kinds"]:
                 raise ApiError(400, "invalid_input", "Record kind is not supported by this template.")
-            if kind == "course":
-                allowed = ("admin", "instructor")
-            elif kind == "product":
-                allowed = ("admin",)
+            allowed_roles: tuple[str, ...]
+            if record_kind == "course":
+                allowed_roles = ("admin", "instructor")
+            elif record_kind == "product":
+                allowed_roles = ("admin",)
             else:
-                allowed = tuple(APP["record_permissions"].get(kind, []))
-            _require_role(account, allowed)
+                allowed_roles = tuple(APP["record_permissions"].get(record_kind, []))
+            _require_role(authenticated_user, allowed_roles)
             name = _bounded_text(body.get("name"), "name", 120)
             description = _bounded_text(body.get("description"), "description", 1000)
             identifier, now = secrets.token_hex(16), int(time.time())
-            public = kind in {"course", "product"} and account["role"] in {"admin", "instructor"}
-            owner_id = None if public else account["id"]
+            public = record_kind in {"course", "product"} and authenticated_user["role"] in {"admin", "instructor"}
+            owner_id = None if public else authenticated_user["id"]
             with database.connect() as connection:
                 connection.execute(
                     "INSERT INTO app_records(id,owner_id,kind,name,description,is_sample,created_at) VALUES(?,?,?,?,?,0,?)",
-                    (identifier, owner_id, kind, name, description, now),
+                    (identifier, owner_id, record_kind, name, description, now),
                 )
             return _ok({"id": identifier, "message": "Saved successfully."}, 201)
 
         if path == "/api/admin/overview" and method == "GET":
-            account = _require_user(user)
-            _require_role(account, ("admin",))
+            authenticated_user = _require_user(user)
+            _require_role(authenticated_user, ("admin",))
             with database.connect() as connection:
                 users_count = connection.execute("SELECT count(*) FROM users WHERE disabled=0").fetchone()[0]
                 records_count = connection.execute("SELECT count(*) FROM app_records").fetchone()[0]
@@ -251,8 +255,8 @@ def handle_api(
             return _ok({"metrics": {"Active accounts": users_count, "Application records": records_count, "New contact messages": contacts_count}})
 
         if path == "/api/admin/users" and method == "GET":
-            account = _require_user(user)
-            _require_role(account, ("admin",))
+            authenticated_user = _require_user(user)
+            _require_role(authenticated_user, ("admin",))
             with database.connect() as connection:
                 rows = connection.execute(
                     "SELECT email,display_name,role,created_at FROM users WHERE disabled=0 ORDER BY created_at DESC LIMIT 100"
@@ -260,8 +264,8 @@ def handle_api(
             return _ok({"users": [dict(row) for row in rows]})
 
         if path == "/api/admin/contacts" and method == "GET":
-            account = _require_user(user)
-            _require_role(account, ("admin",))
+            authenticated_user = _require_user(user)
+            _require_role(authenticated_user, ("admin",))
             with database.connect() as connection:
                 rows = connection.execute(
                     "SELECT id,name,email,message,created_at,status FROM contact_messages ORDER BY created_at DESC LIMIT 100"
