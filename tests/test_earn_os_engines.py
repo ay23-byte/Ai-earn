@@ -280,6 +280,17 @@ class EarnOSEnginesTests(unittest.TestCase):
                     operation_prefix=f"earn_phase_e_{ptype}_{idx}", factory=factory,
                 )
                 ran = factory.run_job(self.t1, job["id"])
+                if ptype == "website_asset":
+                    generated_tests = next(
+                        item for item in ran["qa_report"]["tests"]
+                        if item.get("id") == "generated_unit_tests"
+                    )
+                    if generated_tests["status"] == "unverified":
+                        self.assertEqual(ran["stage"], "failed")
+                        self.assertFalse(ran["qa_report"]["server_passed"])
+                        with self.assertRaises(ProductFactoryError):
+                            factory.approve_job(self.t1, job["id"])
+                        continue
                 self.assertEqual(ran["stage"], "quality_review")
                 if ptype == "website_asset":
                     self.assertFalse(ran["qa_report"]["passed"])

@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -241,6 +242,22 @@ class PR3ProductFactoryTests(unittest.TestCase):
                 self.assertEqual(len(qa["checks"]), 6)
                 self.assertTrue(all(chk["passed"] for chk in qa["checks"]), qa)
                 if ptype == "website_asset":
+                    generated_tests = next(
+                        item for item in qa["tests"]
+                        if item.get("id") == "generated_unit_tests"
+                    )
+                    if generated_tests["status"] == "unverified":
+                        self.assertFalse(qa["server_passed"])
+                        self.assertEqual(qa["status"], "failed")
+                        st, blocked_approval = self._http(
+                            "POST",
+                            f"/api/v1/workspace/factory/jobs/{jid}/approve",
+                            {},
+                            session=s1,
+                            csrf=c1,
+                        )
+                        self.assertEqual(st, 400, blocked_approval)
+                        continue
                     self.assertFalse(qa["passed"])
                     self.assertEqual(qa["status"], "pending_browser")
                     st, blocked_approval = self._http(
@@ -347,7 +364,12 @@ class PR3ProductFactoryTests(unittest.TestCase):
             operation_prefix="pr3_repair_factory",
             factory=factory,
         )
-        built = factory.run_job(token, job["id"])
+        # This test covers repair/retest binding; the OS sandbox itself is integration-tested separately.
+        with patch(
+            "ai_earn.product_qa._test_suite",
+            return_value=("passed", "", "Unit test stub for the generated-app sandbox."),
+        ):
+            built = factory.run_job(token, job["id"])
         self.assertTrue(built["qa_report"]["server_passed"], built["qa_report"])
         checks = [
             {"id": "browser_console_errors", "status": "passed", "evidence": "No preview runtime errors were observed."},
@@ -370,13 +392,17 @@ class PR3ProductFactoryTests(unittest.TestCase):
                 confirmed=True,
                 confirmation_sha256="0" * 64,
             )
-        repaired = factory.apply_safe_repair(
-            token,
-            job["id"],
-            check_id="responsive_layout",
-            confirmed=True,
-            confirmation_sha256=proposal["confirmation_sha256"],
-        )
+        with patch(
+            "ai_earn.product_qa._test_suite",
+            return_value=("passed", "", "Unit test stub for the generated-app sandbox."),
+        ):
+            repaired = factory.apply_safe_repair(
+                token,
+                job["id"],
+                check_id="responsive_layout",
+                confirmed=True,
+                confirmation_sha256=proposal["confirmation_sha256"],
+            )
         self.assertNotEqual(repaired["qa_report"]["package_sha256"], built["qa_report"]["package_sha256"])
         self.assertTrue(repaired["qa_report"]["server_passed"])
         self.assertFalse(repaired["qa_report"]["passed"])

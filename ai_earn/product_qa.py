@@ -261,6 +261,17 @@ def _sandbox_python_runtime_paths(
     return executable, prefix
 
 
+def _namespace_sandbox_unavailable(output: str) -> bool:
+    for line in output.splitlines():
+        diagnostic = line.strip().casefold()
+        if diagnostic.startswith("unshare:") and any(
+            marker in diagnostic
+            for marker in ("operation not permitted", "permission denied", "uid_map", "setgroups")
+        ):
+            return True
+    return False
+
+
 def _test_suite(files: Mapping[str, bytes]) -> tuple[str, str, str]:
     """Run only the fixed generated unittest profile in a Linux user/mount/PID/net sandbox."""
     project_files = _normalized_project_files(files)
@@ -367,6 +378,13 @@ def _test_suite(files: Mapping[str, bytes]) -> tuple[str, str, str]:
             stdout_file.seek(0)
             stderr_file.seek(0)
             output = (stdout_file.read() + b"\n" + stderr_file.read()).decode("utf-8", errors="replace").replace("\r", "")
+
+    if _namespace_sandbox_unavailable(output):
+        return (
+            "unverified",
+            "The host denied the Linux user namespace needed for QA; generated project code was not executed.",
+            "The generated application test suite remains unverified because the OS sandbox could not start.",
+        )
 
     ran = re.search(r"Ran\s+(\d+)\s+tests?\s+in\s+([0-9.]+)s", output)
     fail_names = re.findall(r"^(?:FAIL|ERROR):\s*([A-Za-z0-9_.-]+)", output, re.MULTILINE)

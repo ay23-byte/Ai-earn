@@ -18,6 +18,7 @@ from ai_earn.data_export import export_user_data
 from ai_earn.product_factory import ProductFactory, ProductFactoryError
 from ai_earn.product_qa import (
     _SANDBOX_SETUP,
+    _namespace_sandbox_unavailable,
     _normalized_project_files,
     _sandbox_python_runtime_paths,
     _secret_scan,
@@ -57,6 +58,39 @@ class _FakeResponse:
 
 
 class ProductQASandboxRuntimeTests(unittest.TestCase):
+    def test_unshare_permission_failure_is_classified_as_unverified(self) -> None:
+        self.assertTrue(_namespace_sandbox_unavailable(
+            "unshare: write failed /proc/self/uid_map: Operation not permitted"
+        ))
+        self.assertTrue(_namespace_sandbox_unavailable(
+            "unshare: unshare failed: Permission denied"
+        ))
+        self.assertFalse(_namespace_sandbox_unavailable(
+            "Generated test failed with PermissionError"
+        ))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the product QA namespace sandbox is Linux-only")
+    def test_host_denied_user_namespace_is_reported_as_unverified(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="qa-unshare-denied-") as tmp:
+            unshare = Path(tmp) / "unshare"
+            unshare.write_text(
+                chr(10).join((
+                    "#!/bin/sh",
+                    "echo 'unshare: write failed /proc/self/uid_map: Operation not permitted' >&2",
+                    "exit 1",
+                    "",
+                )),
+                encoding="utf-8",
+            )
+            unshare.chmod(0o755)
+            test_files = {
+                "tests/test_generated_application.py": b"import unittest\n",
+            }
+            with patch.dict(os.environ, {"PATH": tmp}):
+                status, failure, _evidence = _test_suite(test_files)
+
+        self.assertEqual(status, "unverified", failure)
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "the product QA namespace sandbox is Linux-only")
     def test_external_interpreter_prefix_is_mounted_read_only(self) -> None:
         with tempfile.TemporaryDirectory(prefix="qa-python-runtime-") as tmp:
@@ -102,6 +136,8 @@ class ProductQASandboxRuntimeTests(unittest.TestCase):
             with patch.object(sys, "_base_executable", str(executable)), patch.object(sys, "base_prefix", str(prefix)):
                 status, failure, evidence = _test_suite(files)
 
+        if status == "unverified":
+            self.skipTest(f"host namespace sandbox unavailable: {failure}")
         self.assertEqual(status, "passed", failure or evidence)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "the product QA namespace sandbox is Linux-only")
