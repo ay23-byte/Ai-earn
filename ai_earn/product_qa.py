@@ -55,7 +55,8 @@ root=$1
 project=$2
 python_path=$3
 python_root=$4
-runner=$5
+python_lib_path=$5
+runner=$6
 mount --make-rprivate /
 mount -t tmpfs -o size=96m,nosuid,nodev tmpfs "$root"
 for source in /usr /lib /lib64 /bin; do
@@ -80,6 +81,9 @@ if [ -n "$python_root" ]; then
   mkdir -p "$target"
   mount --bind "$python_root" "$target"
   mount -o remount,ro,bind "$target"
+fi
+if [ -n "$python_lib_path" ]; then
+  export LD_LIBRARY_PATH="$python_lib_path"
 fi
 exec "$python_path" -c 'import os,sys; root, executable, test_runner = sys.argv[1:]; os.chroot(root); os.chdir("/workspace"); os.execv(executable, [executable, "-I", "-B", "-c", test_runner])' "$root" "$python_path" "$runner"
 '''
@@ -288,6 +292,16 @@ def _test_suite(files: Mapping[str, bytes]) -> tuple[str, str, str]:
             "The generated application test suite remains unverified because the interpreter is unavailable inside the OS sandbox.",
         )
     sandbox_python, extra_python_root = runtime_paths
+    extra_python_lib_path = ""
+    if extra_python_root is not None:
+        extra_python_lib_path = os.pathsep.join(
+            path
+            for path in (
+                os.path.join(extra_python_root, "lib"),
+                os.path.join(extra_python_root, "lib64"),
+            )
+            if os.path.isdir(path)
+        )
     with tempfile.TemporaryDirectory(prefix="ai-earn-product-qa-") as temporary:
         base = Path(temporary)
         project_root = base / "workspace"
@@ -319,6 +333,7 @@ def _test_suite(files: Mapping[str, bytes]) -> tuple[str, str, str]:
             str(project_root),
             sandbox_python,
             extra_python_root or "",
+            extra_python_lib_path,
             _TEST_RUNNER,
         ]
         with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
@@ -362,6 +377,14 @@ def _test_suite(files: Mapping[str, bytes]) -> tuple[str, str, str]:
     detail = "Generated test cases failed inside the Linux QA sandbox"
     if fail_names:
         detail += ": " + ", ".join(fail_names[:4])
+    else:
+        diagnostics = [line.strip() for line in output.splitlines() if line.strip()]
+        if diagnostics:
+            diagnostic = "".join(
+                " " if ord(char) < 32 or ord(char) == 127 else char
+                for char in diagnostics[-1]
+            ).strip()[:120]
+            detail += ": " + diagnostic
     if return_code < 0:
         detail = "The generated test process was terminated by a signal inside the Linux QA sandbox."
     return "failed", detail[:220], f"Fixed unittest profile exited with code {return_code} inside the Linux QA sandbox."

@@ -73,6 +73,7 @@ class ProductQASandboxRuntimeTests(unittest.TestCase):
         self.assertEqual(runtime_paths[1], str(prefix.resolve()))
         self.assertIn('mount --bind "$python_root" "$target"', _SANDBOX_SETUP)
         self.assertIn('mount -o remount,ro,bind "$target"', _SANDBOX_SETUP)
+        self.assertIn('export LD_LIBRARY_PATH="$python_lib_path"', _SANDBOX_SETUP)
 
     @unittest.skipUnless(
         sys.platform.startswith("linux") and shutil.which("unshare"),
@@ -83,6 +84,7 @@ class ProductQASandboxRuntimeTests(unittest.TestCase):
             prefix = Path(tmp) / "runtime"
             executable = prefix / "bin" / "python"
             executable.parent.mkdir(parents=True)
+            (prefix / "lib").mkdir()
             executable.write_text(
                 chr(10).join(("#!/bin/sh", 'exec /usr/bin/python3 "$@"', "")),
                 encoding="utf-8",
