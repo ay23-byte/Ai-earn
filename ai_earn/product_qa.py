@@ -548,6 +548,7 @@ def qa_report_valid_for_approval(
             return False
         if any(item.get("status") == "passed" and not str(item.get("evidence") or "").strip() for item in browser_tests):
             return False
+        expected_browser_gate: dict[str, Any]
         if (
             required_browser_ids.issubset(browser_by_id)
             and all(browser_by_id[item].get("status") in {"passed", "failed"} for item in required_browser_ids)
@@ -562,8 +563,10 @@ def qa_report_valid_for_approval(
         if browser_tests or browser_gate.get("status") != "not_applicable" or browser_gate.get("passed") is not True:
             return False
 
-    all_passed = expected_server_passed and expected_gate["passed"] and (
-        not website or browser_gate.get("passed") is True
+    all_passed = bool(
+        expected_server_passed
+        and expected_gate.get("passed") is True
+        and (not website or browser_gate.get("passed") is True)
     )
     if report.get("passed") is not all_passed:
         return False
@@ -879,7 +882,9 @@ def run_product_qa(
         suggested="Replace or remove the unresolved placeholder and rerun the placeholder scan.",
         severity="high",
     ))
-    format_ok = bool(format_checks) and all(value is not False for value in format_checks.values())
+    format_ok = bool(format_checks) and all(
+        value is not False for value in (format_checks or {}).values()
+    )
     if product_type == "website_asset":
         format_ok = format_ok and bool(project_files.get("app.py")) and bool(project_files.get("product-manifest.json"))
     checks.append(_base_check(
@@ -1054,6 +1059,8 @@ def update_browser_checks(
     seen: set[str] = set()
     for item in payload_checks:
         check_id = item.get("id")
+        if not isinstance(check_id, str):
+            raise ValueError("Browser QA results contain an unsupported check.")
         status = item.get("status")
         evidence = item.get("evidence", "")
         failure = item.get("failure_details", "")

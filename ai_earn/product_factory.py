@@ -41,7 +41,6 @@ from .product_specification_model import (
     validate_specification,
 )
 from .product_qa import (
-    acceptance_digest,
     add_repair_to_report,
     apply_safe_repair,
     build_package,
@@ -1355,7 +1354,8 @@ class ProductFactory:
         if not isinstance(expected_package_sha, str) or not hmac.compare_digest(hashlib.sha256(package_bytes).hexdigest(), expected_package_sha):
             raise ProductFactoryError("Safe repair requires the exact QA-bound package; rerun server QA before proposing a repair.")
         package_files = extract_package_files(package_bytes)
-        _repaired_files, repair = apply_safe_repair(package_files, check_id)
+        _repaired_files, repair_data = apply_safe_repair(package_files, check_id)
+        repair: dict[str, Any] = dict(repair_data)
         repair["confirmation_sha256"] = hashlib.sha256(repair["diff"].encode("utf-8")).hexdigest()
         repair["allowlisted_recipe"] = True
         repair["model_output_executed"] = False
