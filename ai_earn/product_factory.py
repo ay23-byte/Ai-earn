@@ -40,6 +40,16 @@ from .product_specification_model import (
     revision_hash,
     validate_specification,
 )
+from .product_qa import (
+    acceptance_digest,
+    add_repair_to_report,
+    apply_safe_repair,
+    build_package,
+    extract_package_files,
+    run_product_qa,
+    update_browser_checks,
+    qa_report_valid_for_approval,
+)
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
 from .storage.artifact_store import ArtifactStore, ArtifactStoreError, LocalArtifactStore
@@ -595,6 +605,7 @@ def _factory_payload_from_specification(model: ProductSpecification, product_typ
                 {"name": item["name"][:100], "description": item["description"][:240], "included": item["included"]}
                 for item in content["features"] if item["included"]
             ][:8],
+            "acceptance_criteria": list(content["acceptance_criteria"][:50]),
             "user_roles": [
                 {"name": item["name"][:100], "description": item["description"][:180]}
                 for item in content["user_roles"][:8]
@@ -920,6 +931,9 @@ class ProductFactory:
             product_dict = dict(product)
             job_type = row["product_type"]
             spec = json.loads(row["spec_json"])
+            approved_revision_id = binding["revision_id"]
+            approved_revision_hash = binding["revision_hash"]
+            acceptance_criteria = list(approved_model.acceptance_criteria)
 
         try:
             package_bytes, main_name, main_mime, extra_qa = self._build_and_qa_package(
@@ -927,6 +941,29 @@ class ProductFactory:
                 product_type=job_type,
                 spec=spec,
             )
+            package_files = extract_package_files(package_bytes)
+            qa_report = run_product_qa(
+                job_type,
+                package_files,
+                acceptance_criteria=acceptance_criteria,
+                format_checks=extra_qa.get("format_checks", {}),
+                package_bytes=len(package_bytes),
+                archive_integrity=True,
+                acceptance_revision_hash=approved_revision_hash,
+                acceptance_revision_id=approved_revision_id,
+                revision_binding_verified=True,
+            )
+            qa_report.update({
+                "version": product_dict["version"],
+                "spec_hash": extra_qa.get("spec_hash", ""),
+                "package_sha256": hashlib.sha256(package_bytes).hexdigest(),
+                "file_count": len(package_files),
+                "required_files_present": True,
+                "zip_reopen_verified": True,
+                "secret_scan_clean": bool(next((item["passed"] for item in qa_report["tests"] if item["id"] == "secret_scan"), False)),
+                "placeholder_scan_clean": bool(next((item["passed"] for item in qa_report["tests"] if item["id"] == "placeholder_scan"), False)),
+                "reproducible_manifest": bool(next((item["passed"] for item in qa_report["tests"] if item["id"] == "manifest_checksums"), False)),
+            })
         except Exception as exc:
             with _authorized_transaction(self._auth, self._state, token) as (conn, owner_id, now2):
                 conn.execute(
@@ -971,14 +1008,13 @@ class ProductFactory:
             file_hash=pkg_hash,
         )
 
-        qa_report = dict(extra_qa)
-        next_stage = "quality_review" if qa_report.get("passed") else "failed"
+        next_stage = "quality_review" if qa_report.get("server_passed") else "failed"
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner_id, now3):
             conn.execute(
                 "UPDATE product_jobs SET stage=?, status=?, qa_report_json=?, package_path=?, updated_at=? WHERE id=? AND owner_id=? AND lease_id=?",
                 (
                     next_stage,
-                    "completed" if qa_report.get("passed") else "failed",
+                    "completed" if qa_report.get("server_passed") else "failed",
                     json.dumps(qa_report, ensure_ascii=True),
                     pkg_ref,
                     now3,
@@ -989,7 +1025,7 @@ class ProductFactory:
             )
             conn.execute(
                 "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
-                (now3, owner_id, "factory_job_completed" if qa_report.get("passed") else "factory_job_failed", "product_factory_job", job_id),
+                (now3, owner_id, "factory_job_completed" if qa_report.get("server_passed") else "factory_job_failed", "product_factory_job", job_id),
             )
         return self.get_job(token, job_id)
 
@@ -1050,6 +1086,388 @@ class ProductFactory:
             if row is None:
                 raise AccessDenied("Access denied.")
             return self._row_to_dict(row), owner
+
+    def _bound_job_context(self, token: str, job_id: str) -> tuple[dict[str, Any], str, dict[str, Any], ProductSpecification, str]:
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            row = conn.execute(
+                "SELECT * FROM product_jobs WHERE id=? AND owner_id=?",
+                (job_id, owner),
+            ).fetchone()
+            if row is None:
+                raise AccessDenied("Access denied.")
+            binding = conn.execute(
+                "SELECT * FROM product_specification_job_bindings WHERE job_id=? AND owner_id=?",
+                (job_id, owner),
+            ).fetchone()
+            if binding is None:
+                raise ProductFactoryError("A current owner-approved specification revision is required for Product QA.")
+            root, _revision, model = self._approved_specification_snapshot(
+                conn,
+                owner,
+                product_id=row["product_id"],
+                product_type=row["product_type"],
+                specification_id=binding["specification_id"],
+                revision_id=binding["revision_id"],
+                expected_hash=binding["revision_hash"],
+            )
+            if root["product_id"] != row["product_id"] or root["product_type"] != row["product_type"]:
+                raise ProductFactoryError("Factory job no longer matches its approved specification.")
+            return self._row_to_dict(row), owner, dict(binding), model, row["qa_report_json"]
+
+    @staticmethod
+    def _assert_qa_approvable(
+        qa: dict[str, Any],
+        *,
+        product_type: str,
+        revision_id: str,
+        revision_hash_value: str,
+        criteria: list[str],
+    ) -> None:
+        if not qa_report_valid_for_approval(
+            qa,
+            product_type=product_type,
+            revision_id=revision_id,
+            revision_hash_value=revision_hash_value,
+            acceptance_criteria=criteria,
+        ):
+            raise ProductFactoryError(
+                "Product QA evidence, acceptance results, package revision, and required browser or owner-review gates must all pass for this exact approved specification."
+            )
+
+    def preview_job(self, token: str, job_id: str) -> dict[str, Any]:
+        """Return an owner-scoped, data-only preview model from the verified website package."""
+        job, _owner, binding, model, _qa_json = self._bound_job_context(token, job_id)
+        if not job.get("package_path"):
+            raise ProductFactoryError("The generated project package is not available yet.")
+        qa = job.get("qa_report", {})
+        criteria_rows = qa.get("acceptance_criteria", []) if isinstance(qa, dict) else []
+        if job["product_type"] != "website_asset":
+            self.verify_package(token, job_id)
+            return {
+                "job_id": job_id,
+                "stage": job["stage"],
+                "status": job["status"],
+                "product_type": job["product_type"],
+                "specification_revision_id": binding["revision_id"],
+                "specification_revision_hash": binding["revision_hash"],
+                "product": {
+                    "title": model.product_name[:120],
+                    "description": model.description[:500],
+                    "target_audience": list(model.target_customers[:4]),
+                    "template_id": "",
+                    "template_name": job["product_type"].replace("_", " ").title(),
+                    "auth_enabled": False,
+                    "default_role": "",
+                    "routes": [],
+                    "features": [],
+                },
+                "acceptance_criteria": [
+                    {
+                        "id": row.get("id", f"AC-{index + 1}"),
+                        "name": str(model.acceptance_criteria[index])[:500] if index < len(model.acceptance_criteria) else "Acceptance criterion",
+                        **{key: row.get(key) for key in ("status", "passed", "evidence", "failure_details", "suggested_fix", "check_ids", "retest_status")},
+                    }
+                    for index, row in enumerate(criteria_rows[:50])
+                    if isinstance(row, dict)
+                ],
+                "qa_report": qa,
+                "preview_mode": "format_review_no_web_preview",
+                "note": "This file-based deliverable has no interactive web preview. Review the verified ZIP and record any required human-review evidence below.",
+            }
+        package_bytes, _filename = self.read_package_bytes(token, job_id, verify=True)
+        package_files = extract_package_files(package_bytes)
+        try:
+            app_config = json.loads(package_files["website_app/app/app_config.json"].decode("utf-8"))
+        except (KeyError, UnicodeDecodeError, ValueError) as exc:
+            raise ProductFactoryError("The generated application preview manifest is invalid.") from exc
+        if not isinstance(app_config, dict):
+            raise ProductFactoryError("The generated application preview manifest is invalid.")
+        routes = app_config.get("pages", [])
+        features = app_config.get("features", [])
+        if not isinstance(routes, list) or not isinstance(features, list):
+            raise ProductFactoryError("The generated application preview manifest is invalid.")
+        safe_routes = [
+            {key: str(page.get(key, ""))[:160] for key in ("path", "label", "title", "kind")}
+            | {"roles": [str(role)[:80] for role in page.get("roles", [])[:8] if isinstance(role, str)]}
+            for page in routes[:24]
+            if isinstance(page, dict)
+            and isinstance(page.get("path"), str)
+            and page["path"].startswith("/")
+            and len(page["path"]) <= 200
+        ]
+        if app_config.get("auth_enabled"):
+            safe_routes.extend([
+                {"path": "/login", "label": "Sign in", "title": "Sign in", "kind": "login", "roles": []},
+                {"path": "/register", "label": "Create account", "title": "Create account", "kind": "register", "roles": []},
+            ])
+        safe_features = [
+            {"name": str(item.get("name", ""))[:100], "description": str(item.get("description", ""))[:240]}
+            for item in features[:12]
+            if isinstance(item, dict)
+        ]
+        qa = job.get("qa_report", {})
+        criteria_rows = qa.get("acceptance_criteria", []) if isinstance(qa, dict) else []
+        return {
+            "job_id": job_id,
+            "stage": job["stage"],
+            "status": job["status"],
+            "product_type": job["product_type"],
+            "specification_revision_id": binding["revision_id"],
+            "specification_revision_hash": binding["revision_hash"],
+            "product": {
+                "title": str(app_config.get("site_title") or model.product_name)[:120],
+                "description": str(app_config.get("site_description") or "")[:500],
+                "target_audience": [str(value)[:160] for value in app_config.get("target_audience", [])[:4] if isinstance(value, str)],
+                "template_id": str(app_config.get("id") or "")[:80],
+                "template_name": str(app_config.get("template_name") or "")[:120],
+                "auth_enabled": bool(app_config.get("auth_enabled")),
+                "default_role": str(app_config.get("default_role") or "")[:80],
+                "routes": safe_routes,
+                "features": safe_features,
+            },
+            "acceptance_criteria": [
+                {
+                    "id": row.get("id", f"AC-{index + 1}"),
+                    "name": str(model.acceptance_criteria[index])[:500] if index < len(model.acceptance_criteria) else "Acceptance criterion",
+                    **{key: row.get(key) for key in ("status", "passed", "evidence", "failure_details", "suggested_fix", "check_ids", "retest_status")},
+                }
+                for index, row in enumerate(criteria_rows[:50])
+                if isinstance(row, dict)
+            ],
+            "qa_report": qa,
+            "preview_mode": "data_only_no_app_code_execution_no_persistence",
+            "note": "The preview renderer displays approved specification data only; it does not run customer code or write to production data.",
+        }
+
+    def record_browser_qa(
+        self,
+        token: str,
+        job_id: str,
+        *,
+        checks: list[dict[str, Any]],
+        screenshots: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Record owner-browser observations after the verified package was previewed."""
+        _job, _owner, binding, model, _qa_json = self._bound_job_context(token, job_id)
+        verification = self.verify_package(token, job_id)
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            row = conn.execute(
+                "SELECT * FROM product_jobs WHERE id=? AND owner_id=?",
+                (job_id, owner),
+            ).fetchone()
+            if row is None:
+                raise AccessDenied("Access denied.")
+            if row["stage"] not in {"quality_review", "failed"}:
+                raise ProductFactoryError("Browser QA can only be recorded for a job awaiting quality review.")
+            current_binding = conn.execute(
+                "SELECT * FROM product_specification_job_bindings WHERE job_id=? AND owner_id=?",
+                (job_id, owner),
+            ).fetchone()
+            if current_binding is None or current_binding["revision_id"] != binding["revision_id"] or not hmac.compare_digest(current_binding["revision_hash"], binding["revision_hash"]):
+                raise ProductFactoryError("The approved specification binding changed; reload Product QA.")
+            _root, _revision, current_model = self._approved_specification_snapshot(
+                conn,
+                owner,
+                product_id=row["product_id"],
+                product_type=row["product_type"],
+                specification_id=current_binding["specification_id"],
+                revision_id=current_binding["revision_id"],
+                expected_hash=current_binding["revision_hash"],
+            )
+            qa = json.loads(row["qa_report_json"])
+            if qa.get("qa_version") != 2 or not qa.get("server_passed"):
+                raise ProductFactoryError("Server-side Product QA must pass before browser evidence can be recorded.")
+            if qa.get("package_sha256") != verification["package_sha256"]:
+                raise ProductFactoryError("The package changed while browser QA was being recorded; reload Product QA.")
+            if not hmac.compare_digest(str(qa.get("specification_revision_hash") or ""), current_binding["revision_hash"]):
+                raise ProductFactoryError("Product QA evidence does not match the current specification binding.")
+            updated = update_browser_checks(
+                qa,
+                checks,
+                screenshots or [],
+                acceptance_criteria=list(current_model.acceptance_criteria),
+            )
+            has_browser_evidence = any(
+                isinstance(item, dict) and item.get("status") in {"passed", "failed"}
+                for item in updated.get("browser_tests", [])
+            )
+            has_human_evidence = any(
+                isinstance(item, dict) and item.get("id") == "human_review_plan"
+                for item in updated.get("tests", [])
+            )
+            review_sources = []
+            if row["product_type"] == "website_asset" and has_browser_evidence:
+                review_sources.append("authenticated_owner_sandboxed_preview")
+            if has_human_evidence:
+                review_sources.append("authenticated_owner_manual_deliverable_review")
+            updated["browser_review"] = {
+                "source": "+".join(review_sources) or "authenticated_owner_review",
+                "recorded_at": now,
+                "specification_revision_id": binding["revision_id"],
+                "specification_revision_hash": binding["revision_hash"],
+                "package_sha256": verification["package_sha256"],
+                "acceptance_hash": updated["acceptance_hash"],
+                "evidence_note": (
+                    "Browser checks cover only the authenticated dashboard's sandboxed, data-only preview renderer; generated project code is not executed or validated by those browser checks. Server project tests run separately in the Linux namespace sandbox. "
+                    if row["product_type"] == "website_asset" and has_browser_evidence else ""
+                ) + (
+                    "The owner separately attests to a manual review of the verified package against the exact approved-revision criteria; this is not automated verification."
+                    if has_human_evidence else ""
+                ),
+            }
+            if not qa_report_valid_for_approval(
+                updated,
+                product_type=row["product_type"],
+                revision_id=binding["revision_id"],
+                revision_hash_value=binding["revision_hash"],
+                acceptance_criteria=list(current_model.acceptance_criteria),
+                require_passed=False,
+            ):
+                raise ProductFactoryError("Updated QA evidence is inconsistent with the approved specification or required gates.")
+            updated_json = json.dumps(updated, ensure_ascii=True, separators=(",", ":"))
+            if len(updated_json) > 15_000:
+                raise ProductFactoryError("Product QA report exceeds the safe report-size budget.")
+            conn.execute(
+                "UPDATE product_jobs SET qa_report_json=?, status='completed', updated_at=? WHERE id=? AND owner_id=?",
+                (updated_json, now, job_id, owner),
+            )
+            conn.execute(
+                "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                (now, owner, "product_qa_browser_review_recorded", "product_factory_job", job_id),
+            )
+            saved = conn.execute("SELECT * FROM product_jobs WHERE id=? AND owner_id=?", (job_id, owner)).fetchone()
+        return self._row_to_dict(saved)
+
+    def preview_safe_repair(self, token: str, job_id: str, check_id: str) -> dict[str, Any]:
+        """Produce an uncommitted diff for an allow-listed repair recipe."""
+        job, _owner, _binding, _model, _qa_json = self._bound_job_context(token, job_id)
+        if job["product_type"] != "website_asset":
+            raise ProductFactoryError("Safe source repair is available for generated website projects only.")
+        if job["stage"] not in {"quality_review", "failed"}:
+            raise ProductFactoryError("A repair proposal is available only while the job awaits QA review.")
+        qa = job.get("qa_report", {})
+        findings = [item for item in qa.get("tests", []) if isinstance(item, dict) and item.get("id") == check_id]
+        browser_findings = [item for item in qa.get("browser_tests", []) if isinstance(item, dict) and item.get("id") == "browser_responsiveness"]
+        if not ((findings and not findings[0].get("passed")) or (check_id == "responsive_layout" and browser_findings and not browser_findings[0].get("passed"))):
+            raise ProductFactoryError("A failed QA finding is required before a repair can be proposed.")
+        package_bytes, _filename = self.read_package_bytes(token, job_id, verify=True)
+        expected_package_sha = qa.get("package_sha256")
+        if not isinstance(expected_package_sha, str) or not hmac.compare_digest(hashlib.sha256(package_bytes).hexdigest(), expected_package_sha):
+            raise ProductFactoryError("Safe repair requires the exact QA-bound package; rerun server QA before proposing a repair.")
+        package_files = extract_package_files(package_bytes)
+        _repaired_files, repair = apply_safe_repair(package_files, check_id)
+        repair["confirmation_sha256"] = hashlib.sha256(repair["diff"].encode("utf-8")).hexdigest()
+        repair["allowlisted_recipe"] = True
+        repair["model_output_executed"] = False
+        return repair
+
+    def apply_safe_repair(
+        self,
+        token: str,
+        job_id: str,
+        *,
+        check_id: str,
+        confirmed: bool,
+        confirmation_sha256: str,
+    ) -> dict[str, Any]:
+        """Apply only a server-allow-listed repair after explicit owner confirmation, then retest."""
+        if confirmed is not True or not isinstance(confirmation_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", confirmation_sha256):
+            raise ProductFactoryError("An explicit owner approval of the exact repair diff is required.")
+        job, owner, binding, model, original_qa_json = self._bound_job_context(token, job_id)
+        if job["product_type"] != "website_asset" or job["stage"] not in {"quality_review", "failed"}:
+            raise ProductFactoryError("Only website jobs awaiting quality review can accept a safe repair.")
+        qa = job.get("qa_report", {})
+        findings = [item for item in qa.get("tests", []) if isinstance(item, dict) and item.get("id") == check_id]
+        browser_findings = [item for item in qa.get("browser_tests", []) if isinstance(item, dict) and item.get("id") == "browser_responsiveness"]
+        if not ((findings and not findings[0].get("passed")) or (check_id == "responsive_layout" and browser_findings and not browser_findings[0].get("passed"))):
+            raise ProductFactoryError("A failed QA finding is required before applying a repair.")
+        package_bytes, _filename = self.read_package_bytes(token, job_id, verify=True)
+        expected_package_sha = qa.get("package_sha256")
+        if not isinstance(expected_package_sha, str) or not hmac.compare_digest(hashlib.sha256(package_bytes).hexdigest(), expected_package_sha):
+            raise ProductFactoryError("Safe repair requires the exact QA-bound package; rerun server QA before applying a repair.")
+        package_files = extract_package_files(package_bytes)
+        repaired_files, repair = apply_safe_repair(package_files, check_id)
+        expected_diff_hash = hashlib.sha256(repair["diff"].encode("utf-8")).hexdigest()
+        if not hmac.compare_digest(expected_diff_hash, confirmation_sha256):
+            raise ProductFactoryError("The repair diff changed after review; request a new proposal before applying it.")
+        new_package_bytes = build_package(repaired_files)
+        if len(new_package_bytes) > _MAX_PACKAGE_BYTES:
+            raise ProductFactoryError("Repaired package exceeds the 10 MiB archive limit.")
+        new_package_files = extract_package_files(new_package_bytes)
+        new_qa = run_product_qa(
+            job["product_type"],
+            new_package_files,
+            acceptance_criteria=list(model.acceptance_criteria),
+            format_checks=qa.get("format_checks", {}),
+            package_bytes=len(new_package_bytes),
+            archive_integrity=True,
+            acceptance_revision_hash=binding["revision_hash"],
+            acceptance_revision_id=binding["revision_id"],
+            revision_binding_verified=True,
+        )
+        new_qa.update({
+            "version": job["qa_report"].get("version", "1.0.0"),
+            "spec_hash": job["qa_report"].get("spec_hash", ""),
+            "package_sha256": hashlib.sha256(new_package_bytes).hexdigest(),
+            "file_count": len(new_package_files),
+            "required_files_present": True,
+            "zip_reopen_verified": True,
+            "secret_scan_clean": bool(next((item["passed"] for item in new_qa["tests"] if item["id"] == "secret_scan"), False)),
+            "placeholder_scan_clean": bool(next((item["passed"] for item in new_qa["tests"] if item["id"] == "placeholder_scan"), False)),
+            "reproducible_manifest": bool(next((item["passed"] for item in new_qa["tests"] if item["id"] == "manifest_checksums"), False)),
+        })
+        new_qa["repair_history"] = [dict(item) for item in qa.get("repair_history", []) if isinstance(item, dict)][-1:]
+        new_qa = add_repair_to_report(new_qa, repair, retest_passed=bool(new_qa.get("server_passed")))
+        product = self._products.get(token, job["product_id"])
+        repair_number = len(new_qa.get("repair_history", []))
+        package_name = f"{_safe_slug(product['title'])}-v{product['version']}-qa{repair_number}.zip"
+        package_ref = self._artifact_store.put_bytes(product["owner_id"], product["id"], package_name, new_package_bytes)
+        operation_base = f"factory_{job_id[:16]}_repair{repair_number}"
+        digest_bytes = hashlib.sha256(new_package_bytes).digest()
+        self._deliverables.add(
+            token, product["id"], package_name, len(new_package_bytes), "application/zip",
+            operation_key=f"{operation_base}_deliv"[:128], file_hash=digest_bytes,
+        )
+        self._files.add(
+            token, product["id"], f"website_app/app.py (QA repair {repair_number})", len(new_package_bytes),
+            "application/zip", operation_key=f"{operation_base}_file"[:128], file_hash=digest_bytes,
+        )
+        new_qa_json = json.dumps(new_qa, ensure_ascii=True, separators=(",", ":"))
+        if len(new_qa_json) > 15_000:
+            raise ProductFactoryError("Repaired Product QA report exceeds the safe report-size budget.")
+        with _authorized_transaction(self._auth, self._state, token) as (conn, current_owner, now):
+            row = conn.execute("SELECT * FROM product_jobs WHERE id=? AND owner_id=?", (job_id, current_owner)).fetchone()
+            if row is None:
+                raise AccessDenied("Access denied.")
+            if row["qa_report_json"] != original_qa_json or row["package_path"] != job["package_path"] or row["stage"] not in {"quality_review", "failed"}:
+                raise ProductFactoryError("Product QA or review state changed during repair approval; reload the job and review a new diff.")
+            current_binding = conn.execute(
+                "SELECT * FROM product_specification_job_bindings WHERE job_id=? AND owner_id=?",
+                (job_id, current_owner),
+            ).fetchone()
+            if current_binding is None or current_binding["revision_id"] != binding["revision_id"] or not hmac.compare_digest(current_binding["revision_hash"], binding["revision_hash"]):
+                raise ProductFactoryError("The approved specification binding changed during repair; reload Product QA.")
+            self._approved_specification_snapshot(
+                conn,
+                current_owner,
+                product_id=row["product_id"],
+                product_type=row["product_type"],
+                specification_id=current_binding["specification_id"],
+                revision_id=current_binding["revision_id"],
+                expected_hash=current_binding["revision_hash"],
+            )
+            status = "completed" if new_qa.get("server_passed") else "failed"
+            stage = "quality_review" if new_qa.get("server_passed") else "failed"
+            conn.execute(
+                "UPDATE product_jobs SET stage=?,status=?,qa_report_json=?,package_path=?,updated_at=? WHERE id=? AND owner_id=?",
+                (stage, status, new_qa_json, package_ref, now, job_id, current_owner),
+            )
+            conn.execute(
+                "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                (now, current_owner, "product_qa_safe_repair_applied", "product_factory_job", job_id),
+            )
+        self.verify_package(token, job_id)
+        return self.get_job(token, job_id)
 
     def verify_package(self, token: str, job_id: str) -> dict[str, Any]:
         """Verify archived ZIP integrity, required files, and MANIFEST.json SHA-256 checksums."""
@@ -1125,21 +1543,57 @@ class ProductFactory:
         }
 
     def approve_job(self, token: str, job_id: str) -> dict[str, Any]:
-        """Promote a QA-passed and manifest-verified job from quality_review -> ready_to_sell."""
-        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+        """Promote a job only after exact-revision criteria, server QA, browser QA, and ZIP verification pass."""
+        job, _owner, binding, model, original_qa_json = self._bound_job_context(token, job_id)
+        if job["stage"] not in {"quality_review", "approved", "ready_to_sell"}:
+            raise ProductFactoryError("Job must pass quality_review before approval.")
+        qa = job.get("qa_report", {})
+        if not isinstance(qa, dict):
+            raise ProductFactoryError("The Product QA report is invalid.")
+        self._assert_qa_approvable(
+            qa,
+            product_type=job["product_type"],
+            revision_id=binding["revision_id"],
+            revision_hash_value=binding["revision_hash"],
+            criteria=list(model.acceptance_criteria),
+        )
+        verification = self.verify_package(token, job_id)
+        if not hmac.compare_digest(str(qa.get("package_sha256") or ""), verification["package_sha256"]):
+            raise ProductFactoryError("The package changed after QA; rerun verification before approval.")
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             row = conn.execute(
                 "SELECT * FROM product_jobs WHERE id=? AND owner_id=?",
                 (job_id, owner),
             ).fetchone()
             if row is None:
                 raise AccessDenied("Access denied.")
-            if row["stage"] not in {"quality_review", "approved"}:
-                raise ProductFactoryError("Job must pass quality_review before approval.")
-            qa = json.loads(row["qa_report_json"])
-            if not qa.get("passed"):
-                raise ProductFactoryError("Cannot approve a job whose QA checks failed.")
-        self.verify_package(token, job_id)
-        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            if row["qa_report_json"] != original_qa_json:
+                raise ProductFactoryError("Product QA changed during approval; reload and review the latest report.")
+            current_binding = conn.execute(
+                "SELECT * FROM product_specification_job_bindings WHERE job_id=? AND owner_id=?",
+                (job_id, owner),
+            ).fetchone()
+            if current_binding is None or current_binding["revision_id"] != binding["revision_id"] or not hmac.compare_digest(current_binding["revision_hash"], binding["revision_hash"]):
+                raise ProductFactoryError("The approved specification binding changed during approval.")
+            _root, _revision, current_model = self._approved_specification_snapshot(
+                conn,
+                owner,
+                product_id=row["product_id"],
+                product_type=row["product_type"],
+                specification_id=current_binding["specification_id"],
+                revision_id=current_binding["revision_id"],
+                expected_hash=current_binding["revision_hash"],
+            )
+            current_qa = json.loads(row["qa_report_json"])
+            self._assert_qa_approvable(
+                current_qa,
+                product_type=row["product_type"],
+                revision_id=current_binding["revision_id"],
+                revision_hash_value=current_binding["revision_hash"],
+                criteria=list(current_model.acceptance_criteria),
+            )
+            if not hmac.compare_digest(str(current_qa.get("package_sha256") or ""), verification["package_sha256"]):
+                raise ProductFactoryError("The package changed during approval; rerun verification.")
             conn.execute(
                 "UPDATE product_jobs SET stage='ready_to_sell', updated_at=? WHERE id=? AND owner_id=?",
                 (now, job_id, owner),

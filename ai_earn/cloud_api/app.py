@@ -78,6 +78,9 @@ _STATIC_ALLOWLIST: dict[str, str] = {
     "/connected.html": "connected.html",
     "/app.js": "app.js",
     "/app.css": "app.css",
+    "/product-specifications.js": "product-specifications.js",
+    "/qa_preview_runtime.js": "qa_preview_runtime.js",
+    "/qa_preview.css": "qa_preview.css",
     "/snapshot.js": "snapshot.js",
 }
 

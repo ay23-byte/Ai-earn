@@ -204,6 +204,44 @@ def _starter_content(idea: str, product_type: str, research: dict[str, Any] | No
         "competitor_analysis": [],
         "research_report_id": "",
     }
+    acceptance_criteria = {
+        "pdf_ebook": [
+            "The generated PDF starts with a valid PDF 1.4 header and EOF trailer and contains a table of contents and named chapters.",
+            "Every included feature appears as a named chapter with its approved description and requirements.",
+            "The package archive reopens and its SHA-256 manifest matches every generated file.",
+        ],
+        "spreadsheet_xlsx": [
+            "The generated workbook is a valid OOXML XLSX archive with the expected worksheets.",
+            "The workbook includes live calculation formulas and labeled sample inputs for review.",
+            "The package archive reopens and its SHA-256 manifest matches every generated file.",
+        ],
+        "notion_template": [
+            "The template includes a structured Markdown setup guide and a parseable CSV database.",
+            "The CSV fields and sample rows include actionable guidance for the approved workflow.",
+            "The package archive reopens and its SHA-256 manifest matches every generated file.",
+        ],
+        "python_tool": [
+            "Every shipped Python source file passes static AST validation and the package declares a CLI entry point.",
+            "The bundle includes a generated unit-test file and a labeled sample CSV fixture.",
+            "The package archive reopens and its SHA-256 manifest matches every generated file.",
+        ],
+        "website_asset": [
+            "Every internal navigation link targets a configured route and each configured page responds successfully.",
+            "The contact form rejects invalid email input and stores a valid message in the local SQLite database.",
+            "Every page provides semantic landmarks and labeled controls, visible keyboard focus, and narrow-screen reflow.",
+        ],
+    }[product_type]
+    if product_type == "website_asset" and re.search(
+        r"account|multi.?user|customer portal|client portal|subscription|membership|sign.?in|login|private workspace|role-based",
+        idea,
+        re.IGNORECASE,
+    ):
+        acceptance_criteria = [
+            "Registration assigns the configured non-admin role, login/logout rotates secure sessions, and CSRF guards mutations.",
+            "A signed-in owner can save records and cannot read another owner's private records.",
+            "Every private route has server-side role checks, semantic labels, visible focus, and responsive layout.",
+            "The specification and generated package remain bound to the exact approved immutable revision.",
+        ]
     return {
         "schema_version": 1,
         "product_name": title,
@@ -264,13 +302,7 @@ def _starter_content(idea: str, product_type: str, research: dict[str, Any] | No
             "Provide text alternatives and accessible names for non-text controls; announce validation errors and status changes.",
             "Respect reduced-motion preferences and support zoom/reflow without horizontal page scrolling.",
         ],
-        "acceptance_criteria": [
-            "A new user can reach the primary value without relying on hidden controls or a pointer.",
-            "Every included feature has testable requirements and at least one success and failure/empty state.",
-            "Users cannot access another owner's records by changing an identifier or replaying a request.",
-            "A specification can be reviewed, revised, and approved against the exact immutable revision shown in history.",
-            "The documented accessibility and security requirements are exercised by automated tests and a human review plan.",
-        ],
+        "acceptance_criteria": acceptance_criteria,
         "estimated_build_complexity": {
             "level": level,
             "rationale": "A preliminary estimate inferred from the described roles, account needs, and feature breadth; integration, compliance, content, and scale risks remain unverified.",

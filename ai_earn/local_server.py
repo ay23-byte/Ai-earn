@@ -104,7 +104,7 @@ class EarnOSHandler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
-        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'sha256-VZtLCmPCmfP1J9sUcgWhe64zNyMCoHu9QvcvpyBkTWE='; style-src 'self' 'unsafe-inline' 'sha256-ExLjijXKEdYrz92TpOmCa6bGTMSAQJz3rqzpEm4u34c='; img-src 'self' data:; connect-src 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
         for key, value in (extra or []):
             self.send_header(key, value)
         self.end_headers()

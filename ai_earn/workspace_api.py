@@ -788,15 +788,40 @@ class WorkspaceAPI:
                             operation_key=key,
                         )
                         return 201, self._ok({"job": job, "id": job["id"]})
-                if len(parts) == 7 and parts[4] == "jobs" and method == "POST":
+                if len(parts) == 7 and parts[4] == "jobs":
                     jid, act = parts[5], parts[6]
-                    if act == "run":
+                    if method == "GET" and act == "preview":
+                        return 200, self._ok({"preview": factory.preview_job(token, jid)})
+                    if method == "GET" and act == "repair-proposal":
+                        check_id = params.get("check_id", [""])[0]
+                        if not check_id:
+                            raise WorkspaceAPIError("check_id is required.")
+                        return 200, self._ok({"proposal": factory.preview_safe_repair(token, jid, check_id)})
+                    if method == "POST" and act == "browser-qa":
+                        values = self._only(payload, {"checks", "screenshots"})
+                        checks = values.get("checks")
+                        screenshots = values.get("screenshots", [])
+                        if not isinstance(checks, list) or not 1 <= len(checks) <= 7 or not isinstance(screenshots, list):
+                            raise WorkspaceAPIError("checks and screenshots must be bounded arrays.")
+                        return 200, self._ok({"job": factory.record_browser_qa(token, jid, checks=checks, screenshots=screenshots)})
+                    if method == "POST" and act == "repair":
+                        values = self._only(payload, {"check_id", "confirmed", "confirmation_sha256"})
+                        if not isinstance(values.get("check_id"), str) or not isinstance(values.get("confirmed"), bool) or not isinstance(values.get("confirmation_sha256"), str):
+                            raise WorkspaceAPIError("check_id, confirmed, and confirmation_sha256 are required.")
+                        return 200, self._ok({"job": factory.apply_safe_repair(
+                            token,
+                            jid,
+                            check_id=values["check_id"],
+                            confirmed=values["confirmed"],
+                            confirmation_sha256=values["confirmation_sha256"],
+                        )})
+                    if method == "POST" and act == "run":
                         return 200, self._ok({"job": factory.run_job(token, jid)})
-                    if act == "approve":
+                    if method == "POST" and act == "approve":
                         return 200, self._ok({"job": factory.approve_job(token, jid)})
-                    if act == "verify":
+                    if method == "POST" and act == "verify":
                         return 200, self._ok({"verification": factory.verify_package(token, jid)})
-                    if act == "retry":
+                    if method == "POST" and act == "retry":
                         values = self._only(payload, {"spec"})
                         return 200, self._ok({"job": factory.retry_job(token, jid, spec=values.get("spec"))})
                 return 404, self._error("not_found", "Product factory route not found.")

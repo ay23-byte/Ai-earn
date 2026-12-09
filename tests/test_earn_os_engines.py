@@ -281,6 +281,20 @@ class EarnOSEnginesTests(unittest.TestCase):
                 )
                 ran = factory.run_job(self.t1, job["id"])
                 self.assertEqual(ran["stage"], "quality_review")
+                if ptype == "website_asset":
+                    self.assertFalse(ran["qa_report"]["passed"])
+                    self.assertEqual(ran["qa_report"]["status"], "pending_browser")
+                    with self.assertRaises(ProductFactoryError):
+                        factory.approve_job(self.t1, job["id"])
+                    browser_checks = [
+                        {"id": "browser_console_errors", "status": "passed", "evidence": "No uncaught errors appeared in the isolated data-only preview."},
+                        {"id": "browser_interactions", "status": "passed", "evidence": "Required fields and local email validation passed without network writes."},
+                        {"id": "browser_accessibility", "status": "passed", "evidence": "Preview landmarks, names, keyboard focus, and visible focus styling passed."},
+                        {"id": "browser_responsiveness", "status": "passed", "evidence": "Desktop, tablet, and mobile preview widths had no horizontal overflow."},
+                        {"id": "browser_navigation", "status": "passed", "evidence": "All configured routes rendered in the isolated data-only preview."},
+                        {"id": "browser_performance", "status": "passed", "evidence": "Isolated preview checks completed within the 1500 ms client budget."},
+                    ]
+                    ran = factory.record_browser_qa(self.t1, job["id"], checks=browser_checks)
                 self.assertTrue(ran["qa_report"]["passed"])
 
                 approved = factory.approve_job(self.t1, job["id"])
@@ -325,6 +339,13 @@ class EarnOSEnginesTests(unittest.TestCase):
     def test_phase_f_g_marketplace_honesty_and_marketing_pack(self):
         prods = Products(self.auth, self.state)
         pid = prods.create(self.t1, title="Automation Kit", description="Ready scripts", version="1.0.0", price_paise=149900, operation_key="mp_prod_1")
+        factory = ProductFactory(self.auth, self.state)
+        _spec_engine, _specification, job = approved_factory_job(
+            self.auth, self.state, self.t1, pid, "python_tool",
+            operation_prefix="earn_phase_fg_factory", factory=factory,
+        )
+        factory.run_job(self.t1, job["id"])
+        factory.approve_job(self.t1, job["id"])
         mp = MarketplaceEngine(self.auth, self.state)
 
         # Gumroad does not support API upload -> honest manual_publication_required, NOT published
@@ -636,6 +657,13 @@ class EarnOSEnginesTests(unittest.TestCase):
         tok = self.t1
         prods = Products(self.auth, self.state)
         pid = prods.create(tok, "Sync Sheet", "Cashflow sheet", "1.0.0", 50000, operation_key="sync_prod_1")
+        factory = ProductFactory(self.auth, self.state)
+        _spec_engine, _specification, factory_job = approved_factory_job(
+            self.auth, self.state, tok, pid, "python_tool",
+            operation_prefix="earn_sync_publication_factory", factory=factory,
+        )
+        factory.run_job(tok, factory_job["id"])
+        factory.approve_job(tok, factory_job["id"])
 
         gumroad_payload = json.dumps({
             "sales": [

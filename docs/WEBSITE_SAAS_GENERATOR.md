@@ -55,3 +55,5 @@ python -m unittest discover -s tests -p 'test_app_generator.py' -v
 ```
 
 They build all eight templates, verify the factory packaging integration, compile projects, run generated tests, launch generated servers, and check HTTP health/page/static-asset responses. Product-specification and existing factory regression suites should also pass.
+
+Factory QA, the non-executing data-only website preview, owner-review evidence, exact-diff repair, and publication gates are described in [Product QA, Preview, and Publication Gates](PRODUCT_QA.md). The dashboard preview is not the generated app or a live deployment.

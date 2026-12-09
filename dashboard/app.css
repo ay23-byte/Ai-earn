@@ -750,3 +750,44 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
   .metric:hover, .live-record:hover, .nav-list a:hover { transform: none; }
 }
+/* Product Preview & QA Studio: separate, data-only renderer inside the authenticated dashboard. */
+.product-qa-studio { display: block; border: 1px solid var(--line-2); border-radius: var(--radius-lg); background: var(--surface-muted); padding: clamp(14px, 2vw, 22px); }
+.product-qa-studio[hidden] { display: none; }
+.qa-studio-heading,.qa-studio-panel-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.qa-studio-heading h3,.qa-studio-panel h4 { margin:.15rem 0 .55rem; }
+.qa-studio-summary { display:flex; gap:8px; flex-wrap:wrap; margin:12px 0; }
+.qa-studio-summary .pill { max-width:100%; white-space:normal; }
+.qa-studio-grid { display:grid; grid-template-columns:minmax(0,1.25fr) minmax(300px,.9fr); gap:14px; align-items:start; }
+.qa-studio-evidence { display:grid; gap:14px; min-width:0; }
+.qa-studio-panel { min-width:0; border:1px solid var(--line); border-radius:var(--radius-md); background:var(--panel); padding:14px; }
+.qa-viewport-controls { display:flex; flex-wrap:wrap; gap:6px; }
+.qa-viewport-controls .button { min-height:2.2rem; padding:.4rem .65rem; font-size:11px; }
+.qa-preview-window { width:100%; max-width:1280px; max-height:800px; overflow:auto; margin:10px auto 0; border:1px solid var(--line-2); border-radius:12px; background:#f5f7fb; box-shadow:var(--shadow-soft); }
+.qa-preview-window iframe { display:block; width:1280px; height:680px; border:0; background:#f5f7fb; }
+.qa-preview-window[data-viewport="tablet"] iframe { width:768px; }
+.qa-preview-window[data-viewport="mobile"] iframe { width:390px; }
+.qa-preview-window[data-viewport="desktop"] iframe { width:1280px; }
+.qa-evidence-list { display:grid; gap:9px; }
+.qa-evidence-item { min-width:0; padding:10px; border:1px solid var(--line); border-radius:9px; background:var(--surface-raised); }
+.qa-evidence-item[data-status="failed"],.qa-evidence-item[data-status="unverified"] { border-color:var(--warn); }
+.qa-evidence-item[data-status="passed"] { border-color:var(--ok); }
+.qa-evidence-item h5 { margin:0 0 5px; font-size:13px; }
+.qa-evidence-item p { margin:4px 0; color:var(--muted-2); font-size:12px; overflow-wrap:anywhere; }
+.qa-evidence-actions { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
+.qa-evidence-actions .button { min-height:2rem; padding:.35rem .6rem; font-size:11px; }
+.qa-repair-results { display:grid; gap:10px; }
+.qa-repair-advisory,.qa-repair-diff { max-width:100%; padding:10px; border:1px solid var(--line); border-radius:8px; background:var(--surface-muted); white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace; }
+.qa-repair-confirm { display:flex; align-items:flex-start; gap:8px; color:var(--muted-2); font-size:12px; }
+.qa-repair-confirm input { margin-top:3px; }
+.qa-status-badge { display:inline-flex; align-items:center; border-radius:999px; padding:3px 8px; background:var(--surface-raised); border:1px solid var(--line); font-size:11px; font-weight:750; }
+.qa-status-badge[data-status="passed"] { color:var(--ok); }
+.qa-status-badge[data-status="failed"] { color:var(--danger); }
+.qa-status-badge[data-status="unverified"],.qa-status-badge[data-status="not_run"],.qa-status-badge[data-status="pending_browser"] { color:var(--warn); }
+.qa-preview-note { margin:8px 0 0; font-size:11px; }
+.qa-notice { margin:8px 0; padding:9px 11px; border:1px solid var(--warn); border-radius:8px; background:var(--surface-raised); color:var(--muted-2); font-size:12px; }
+.qa-notice.error { border-color:var(--danger); color:var(--danger); }
+.qa-human-review-form { display:grid; gap:8px; }
+.qa-human-review-form label { display:grid; gap:5px; color:var(--muted-2); font-size:12px; }
+.qa-human-review-form textarea { min-height:84px; resize:vertical; border:1px solid var(--line-2); border-radius:8px; padding:9px; background:var(--surface-raised); color:var(--text); font:inherit; }
+@media(max-width:1000px) { .qa-studio-grid { grid-template-columns:1fr; } }
+@media(max-width:640px) { .qa-studio-heading { align-items:stretch; } .qa-studio-heading>.button { align-self:flex-start; } }
