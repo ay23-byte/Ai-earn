@@ -2585,7 +2585,7 @@ function initSettingsForm() {
 }
 
 function populateProductSelectors(products) {
-  ["factoryProductSelect", "mpProductSelect", "specProductInput"].forEach((selId) => {
+  ["factoryProductSelect", "mpProductSelect", "deploymentProductSelect", "specProductInput"].forEach((selId) => {
     const sel = $(selId);
     if (!sel) return;
     const prev = sel.value;
@@ -2599,7 +2599,7 @@ function populateProductSelectors(products) {
 
 function clearEarnOsEngines() {
   qaCancelPendingPreviewWork();
-  ["intelSourcesList", "intelSyncRunsList", "intelRadarList", "productResearchList", "factoryJobsList", "mpChannelsSummary", "mpListingsList", "marketingAssetsList", "orchRunsList", "earningsIntelRows"].forEach((id) => {
+  ["intelSourcesList", "intelSyncRunsList", "intelRadarList", "productResearchList", "factoryJobsList", "mpChannelsSummary", "mpListingsList", "marketingAssetsList", "deploymentReleasesList", "orchRunsList", "earningsIntelRows"].forEach((id) => {
     const el = $(id);
     if (el) el.innerHTML = '<div class="empty">Sign in to view live Earn OS data.</div>';
   });
@@ -3209,7 +3209,7 @@ function initProductQaStudio() {
 async function refreshEarnOsEngines() {
   if (!apiState.account) return;
   const safeGet = (url) => apiJson(url).catch(() => null);
-  const [profRes, srcRes, runsRes, radarRes, prRes, jobsRes, chanRes, listRes, mktRes, agentsRes, earnRes, recRes] = await Promise.all([
+  const [profRes, srcRes, runsRes, radarRes, prRes, jobsRes, chanRes, listRes, mktRes, deploymentRes, agentsRes, earnRes, recRes] = await Promise.all([
     safeGet("/api/v1/workspace/intel/profile"),
     safeGet("/api/v1/workspace/intel/sources"),
     safeGet("/api/v1/workspace/intel/sync-runs?limit=15"),
@@ -3219,6 +3219,7 @@ async function refreshEarnOsEngines() {
     safeGet("/api/v1/workspace/marketplace/channels"),
     safeGet("/api/v1/workspace/marketplace/listings?limit=20"),
     safeGet("/api/v1/workspace/marketing/assets?limit=20"),
+    safeGet("/api/v1/workspace/deployments/releases?limit=20"),
     safeGet("/api/v1/workspace/agents"),
     safeGet("/api/v1/workspace/earnings-intel"),
     safeGet("/api/v1/workspace/reconciliation"),
@@ -3393,6 +3394,47 @@ async function refreshEarnOsEngines() {
           '<pre class="ai-output">' + escapeHtml(a.content || "") + "</pre></div></article>"
         ).join("")
       : '<div class="empty">No marketing assets generated yet.</div>';
+  }
+
+  const deploymentList = $("deploymentReleasesList");
+  if (deploymentList) {
+    if (!deploymentRes) {
+      deploymentList.innerHTML = '<div class="empty">Deployment history is unavailable. Sign in and check that the v36 state migration has been applied.</div>';
+    } else {
+      const releases = Array.isArray(deploymentRes.items) ? deploymentRes.items : [];
+      deploymentList.innerHTML = releases.length
+        ? releases.map((r) => {
+            const id = String(r.id || "");
+            const env = Array.isArray(r.public_env) ? r.public_env.join(", ") : "";
+            const secretEnv = Array.isArray(r.secret_env_names) ? r.secret_env_names.join(", ") : "";
+            const estimate = r.cost_estimate_minor === null || r.cost_estimate_minor === undefined
+              ? "Provider pricing not checked"
+              : String(r.cost_estimate_minor) + " minor units " + String(r.cost_currency || "") + " / " + String(r.cost_period || "unknown");
+            const download = r.export_available && /^[0-9a-f]{32}$/.test(id)
+              ? '<a class="button ghost" href="/api/v1/workspace/deployments/releases/' + encodeURIComponent(id) + '/download" download>Download manual ZIP</a>'
+              : "";
+            const approve = r.status === "awaiting_approval"
+              ? '<button type="button" class="button primary" data-deploy-action="approve" data-release-id="' + escapeHtml(id) + '">' + (r.action === "rollback" ? "Approve rollback export" : "Approve production export") + "</button>"
+              : "";
+            const health = r.export_available
+              ? '<button type="button" class="button ghost" data-deploy-action="health-check" data-release-id="' + escapeHtml(id) + '">Check local ZIP</button>'
+              : "";
+            const rollback = r.action === "deploy" && (r.target === "staging" || r.target === "production") && r.status === "manual_export_ready" && r.export_available
+              ? '<button type="button" class="button ghost" data-deploy-action="rollback" data-release-id="' + escapeHtml(id) + '">Prepare rollback</button>'
+              : "";
+            const specDigest = String(r.specification_revision_hash || "").slice(0, 16);
+            const packageDigest = String(r.artifact_sha256 || "").slice(0, 16);
+            return '<article class="live-record"><div class="live-record-main"><strong>' + escapeHtml(r.action || "deploy") + " · " + escapeHtml(r.target || "") + " · " + escapeHtml(r.status || "") + "</strong>" +
+              "<small>Manual-only · verification: " + escapeHtml(r.verification || "unverified") + " · provider action verified: no · health: " + escapeHtml(r.health_status || "not_checked") + "</small>" +
+              '<div class="live-record-details"><span>Domain: ' + escapeHtml(r.domain || "not set") + " · HTTPS required: " + (r.https_required ? "yes" : "no") + "</span>" +
+              "<span>Package SHA-256: " + escapeHtml(packageDigest || "unavailable") + "… · approved revision: " + escapeHtml(specDigest || "unavailable") + "…</span>" +
+              "<span>Public env names: " + escapeHtml(env || "none") + " · secret env names: " + escapeHtml(secretEnv || "none") + " (values are never stored)</span>" +
+              "<span>Cost: " + escapeHtml(estimate) + (r.cost_basis ? " · " + escapeHtml(r.cost_basis) : "") + "</span>" +
+              "<span>No DNS, TLS, hosting-provider, or public health check was performed.</span></div></div>" +
+              '<div class="live-record-actions">' + approve + health + download + rollback + "</div></article>";
+          }).join("")
+        : '<div class="empty">No deployment releases prepared yet. Start with a QA-approved website package.</div>';
+    }
   }
 
   const agentSelect = $("orchAgentSelect");
@@ -3775,6 +3817,87 @@ function initEarnOsEngines() {
     });
   }
 
+  const deploymentForm = $("deploymentReleaseForm");
+  if (deploymentForm) {
+    deploymentForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!apiState.account) { showToast("Sign in first.", "error"); return; }
+      const statusEl = $("deploymentReleaseStatus");
+      const names = (id) => ($(id)?.value || "").split(",").map((value) => value.trim()).filter(Boolean);
+      const costText = $("deploymentCostMinor")?.value.trim() || "";
+      const costMinor = costText ? Number(costText) : null;
+      if (costText && (!Number.isSafeInteger(costMinor) || costMinor < 0 || costMinor > 1000000000000)) {
+        showToast("Enter a bounded whole-number cost estimate in minor units.", "error");
+        return;
+      }
+      const selectedProduct = $("deploymentProductSelect")?.value || "";
+      if (!selectedProduct) { showToast("Select a website product first.", "error"); return; }
+      if (statusEl) statusEl.textContent = "Checking the approved website package and preparing a local manual export…";
+      try {
+        const result = await apiJson("/api/v1/workspace/deployments/releases", {
+          method: "POST",
+          headers: hdrs(),
+          body: JSON.stringify({
+            product_id: selectedProduct,
+            target: $("deploymentTarget")?.value || "preview",
+            domain: $("deploymentDomain")?.value.trim() || "",
+            https_required: Boolean($("deploymentHttps")?.checked),
+            public_env: names("deploymentPublicEnv"),
+            secret_env_names: names("deploymentSecretEnv"),
+            cost_estimate_minor: costMinor,
+            cost_currency: $("deploymentCostCurrency")?.value || "INR",
+            cost_period: $("deploymentCostPeriod")?.value || "unknown",
+            cost_basis: $("deploymentCostBasis")?.value.trim() || "",
+          }),
+        });
+        if (statusEl) statusEl.textContent = result.status === "awaiting_approval"
+          ? "Prepared. Owner confirmation is required before a production manual ZIP is available."
+          : "Manual export ready. No provider or public website was contacted.";
+        showToast("Deployment release prepared as a manual-only handoff.", "success");
+        await refreshEarnOsEngines();
+      } catch (err) {
+        if (statusEl) statusEl.textContent = "No external deployment was performed.";
+        showToast(err.message, "error");
+      }
+    });
+  }
+
+  const deploymentListActions = $("deploymentReleasesList");
+  if (deploymentListActions) {
+    deploymentListActions.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-deploy-action]");
+      if (!btn || !apiState.account) return;
+      const action = btn.dataset.deployAction;
+      const releaseId = btn.dataset.releaseId;
+      if (!/^[0-9a-f]{32}$/.test(releaseId || "")) return;
+      if (action === "approve" && !window.confirm(
+        "Approve preparation of this manual export? This does not publish, deploy, configure DNS, or provision hosting."
+      )) return;
+      if (action === "rollback" && !window.confirm(
+        "Prepare a rollback request? This creates a separate rollback record that must be approved. No remote rollback will run."
+      )) return;
+      if (!["approve", "health-check", "rollback"].includes(action)) return;
+      btn.disabled = true;
+      try {
+        await apiJson(
+          "/api/v1/workspace/deployments/releases/" + encodeURIComponent(releaseId) + "/" + action,
+          {
+            method: "POST",
+            headers: hdrs(),
+            body: JSON.stringify(action === "approve" ? { confirmed: true } : {}),
+          },
+        );
+        if (action === "approve") showToast("Approved manual export prepared; no external action was performed.", "success");
+        else if (action === "health-check") showToast("Local archive integrity checked; no public URL was tested.", "success");
+        else showToast("Rollback request recorded; approve it before downloading its manual export.", "success");
+        await refreshEarnOsEngines();
+      } catch (err) {
+        btn.disabled = false;
+        showToast(err.message, "error");
+      }
+    });
+  }
+
   const mpForm = $("mpListingForm");
   if (mpForm) {
     mpForm.addEventListener("submit", async (e) => {
@@ -3893,6 +4016,7 @@ function initEarnOsEngines() {
       const archiveBtn = e.target.closest("[data-mp-archive]");
       if (!apiState.account) return;
       if (pubBtn) {
+        if (!window.confirm("Confirm preparation/publication for this marketplace listing? Depending on the configured provider this may create an external draft listing. A verified read-back is required before it is marked live.")) return;
         try {
           await apiJson("/api/v1/workspace/marketplace/listings/" + encodeURIComponent(pubBtn.dataset.mpPublish) + "/publish", {
             method: "POST",
@@ -3930,6 +4054,7 @@ function initEarnOsEngines() {
           showToast("Enter a valid https:// external listing URL.", "error");
           return;
         }
+        if (!window.confirm("Confirm that you already published this listing yourself at the supplied HTTPS URL? Ai-earn will only record your confirmation and cannot independently prove the external sale or listing.")) return;
         try {
           await apiJson("/api/v1/workspace/marketplace/listings/" + encodeURIComponent(lid) + "/confirm-manual", {
             method: "POST",

@@ -245,6 +245,23 @@ class EarnOSHandler(BaseHTTPRequestHandler):
                     else:
                         self._send_json(status, cast(dict, zip_or_err))
                     return
+                if (
+                    len(parts) == 7
+                    and parts[3:5] == ["deployments", "releases"]
+                    and parts[6] == "download"
+                ):
+                    status, export_or_err, filename = self.server.workspace_api.deployment_export_zip(token, parts[5])
+                    if status == 200 and isinstance(export_or_err, bytes):
+                        self._headers(
+                            200,
+                            "application/zip",
+                            len(export_or_err),
+                            [("Content-Disposition", f'attachment; filename="{filename}"')],
+                        )
+                        self.wfile.write(export_or_err)
+                    else:
+                        self._send_json(status, cast(dict, export_or_err))
+                    return
                 if len(parts) == 6 and parts[3] == "invoices" and parts[5] == "pdf":
                     status, payload_or_err, filename = self.server.workspace_api.invoice_pdf(token, parts[4])
                     if status == 200 and isinstance(payload_or_err, bytes):

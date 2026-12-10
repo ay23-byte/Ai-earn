@@ -1,10 +1,10 @@
-# User Guide — Ai-earn (2026-12-10, Schema v35 candidate)
+# User Guide — Ai-earn (2026-12-10, Schema v36 candidate)
 
 > **Safety Notice:** Current-main CI passed isolated Compose staging smoke/failover checks, and the readiness gate reports `ready_for_controlled_staging_soak: true`. This is a readiness decision, not proof of a remote staging deployment or sustained soak. **Live payments remain blocked (`live_blocked: true`)** until M11 human sign-off (`docs/PRODUCTION_READINESS.md`). Any sandbox or local invoice/payment record is **unverified** until settled and explicitly confirmed against external evidence.
 >
 > **Current-main status:** PR #122 is merged at `9872a620d9498a261b797c1b2d732b0796fcb73b`; exact-SHA CI passed all six Python jobs and all three Cloud Staging jobs. Production infrastructure is unprovisioned; the external pentest has not been performed; physical Windows/NVDA and human accessibility walkthroughs are incomplete; the real-user pilot is incomplete; and M11 is unsigned. Public launch remains not ready. See `docs/CURRENT_RELEASE_CHECKPOINT.md`; this guide does not certify a release or authorize deployment.
 >
-> **Candidate scope:** This working-tree guide documents schema v35, the v34 Spec Studio workflow, and Prompt 6's explicitly authenticated isolated-development tool dispatch. The linked main-branch checkpoint remains a v33 baseline until this candidate is reviewed, merged, and separately released; do not treat this candidate as deployment authorization. Generic business approvals remain consent-only, and production/payment actions remain disabled.
+> **Candidate scope:** This working-tree guide documents schema v36, the v34 Spec Studio workflow, Prompt 6's explicitly authenticated isolated-development tool dispatch, and Prompt 7's owner-scoped manual distribution workflow. The linked main-branch checkpoint remains a historical baseline until this candidate is reviewed, merged, and separately released; do not treat this candidate as infrastructure or deployment authorization. Hosting deployment is not integrated: preview/staging/production records create manual archives only, production and rollback exports require owner confirmation, and no public DNS/HTTPS/health verification is performed. Generic business approvals remain consent-only, and live payment actions remain disabled.
 
 ## Quick start (POSIX)
 
@@ -15,7 +15,7 @@ mkdir -m 700 ~/.ai-earn-private
 export AI_EARN_AUTH_DB=~/.ai-earn-private/auth.sqlite3
 export AI_EARN_STATE_DB=~/.ai-earn-private/state.sqlite3
 .venv/bin/python -m ai_earn auth register   # hidden password, save one-time code
-.venv/bin/python -m ai_earn tracker init    # type YES, creates state.sqlite3 + 34 before-v*.sqlite3 (v2→v35)
+.venv/bin/python -m ai_earn tracker init    # type YES, creates state.sqlite3 + 35 before-v*.sqlite3 (v2→v36)
 .venv/bin/python -m ai_earn serve           # starts loopback dashboard on http://127.0.0.1:8765/
 ```
 
@@ -55,7 +55,7 @@ When connecting to a hosted staging/pilot Cloud API (`AI_EARN_STORAGE_BACKEND=po
 - **List services:** `10` → optional status filter draft/published/archived → pages 50.
 - **Manage service:** `11` → ID → 1 publish / 2 archive → YES (transitions `draft→published→archived` etc, `draft→archived` allowed).
 - **Portfolio:** `12` → 1 add item (service ID + title + description) / 2 list items (service filter, pages 50). Items are demo only, linked via FK `service_id`.
-- **Dashboard:** Run `python -m ai_earn serve` (`http://127.0.0.1:8765/`) for the live authenticated SPA dashboard, or export an offline read-only snapshot via `python -m ai_earn dashboard snapshot` (`data export` 50MB redacted owner-scoped / `data delete` `DELETE <8>` two-phase) and load it in `dashboard/connected.html`. The Spec Studio supports research, editable specifications saved as append-only API revisions, explicit approval, and queueing a factory job from the exact approved spec; queueing does not start generation. Pre-hardening v34 revisions display a warning because the legacy hash did not cover generation metadata; review it before continuing. The AI Development view explicitly dispatches only allow-listed workspace/build operations when an isolated development engine is configured; build jobs need a separately configured worker. Verify backup health with `python -m ai_earn health --json --with-backups` (`34` `before-v*.sqlite3` backups expected for this v35 candidate).
+- **Dashboard:** Run `python -m ai_earn serve` (`http://127.0.0.1:8765/`) for the live authenticated SPA dashboard, or export an offline read-only snapshot via `python -m ai_earn dashboard snapshot` (`data export` 50MB redacted owner-scoped / `data delete` `DELETE <8>` two-phase) and load it in `dashboard/connected.html`. The Spec Studio supports research, editable specifications saved as append-only API revisions, explicit approval, and queueing a factory job from the exact approved spec; queueing does not start generation. Pre-hardening v34 revisions display a warning because the legacy hash did not cover generation metadata; review it before continuing. The AI Development view explicitly dispatches only allow-listed workspace/build operations when an isolated development engine is configured; build jobs need a separately configured worker. The Website Deployment Readiness panel accepts only an exact QA-approved `website_asset` package and creates checksummed manual handoff ZIPs; it does not deploy or contact a host. Production and rollback require an extra explicit confirmation to prepare a manual export only. Provider pricing, DNS, TLS, and public health remain unchecked. Verify backup health with `python -m ai_earn health --json --with-backups` (35 `before-v*.sqlite3` backups expected for this v36 candidate).
 - **Revenue CSV from the dashboard:** the current candidate quotes data fields, doubles embedded quotes, and neutralizes formula-like text from snapshots. CSV contains analytics/pipeline values, not proof of verified receipts or bank settlement. Review data before sharing; do not treat a CSV value as payment evidence.
 
 ## Troubleshooting with doctor

@@ -166,7 +166,7 @@ class PostgresSchemaParityTests(unittest.TestCase):
         self.assertEqual(set(pg_schema.auth_tables), sqlite_auth_tables)
         self.assertEqual(set(pg_schema.state_tables), sqlite_state_tables)
         self.assertEqual(len(pg_schema.auth_tables), 4)
-        self.assertEqual(len(pg_schema.state_tables), 83)
+        self.assertEqual(len(pg_schema.state_tables), 86)
         self.assertEqual(pg_schema.state_version, LATEST_SCHEMA_VERSION)
 
         # Every SQLite explicit CREATE INDEX has a corresponding Postgres CREATE INDEX.
@@ -374,7 +374,7 @@ class RealPostgresDomainParityTests(unittest.TestCase):
         with self._psycopg.connect(_DSN, autocommit=True) as admin:
             admin.execute(f"DROP SCHEMA IF EXISTS {self._schema_name} CASCADE")
 
-    def test_real_postgres_full_v35_schema_and_domain_roundtrip(self) -> None:
+    def test_real_postgres_full_v36_schema_and_domain_roundtrip(self) -> None:
         auth = AuthService(self.pg_auth, clock=lambda: 10_000)
         auth.register("pg_founder", "StrongPass!123456")
         token = auth.login("pg_founder", "StrongPass!123456")

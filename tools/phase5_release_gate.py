@@ -33,6 +33,11 @@ REQUIRED_PHASE5_PATHS: tuple[str, ...] = (
     "ai_earn/storage/postgres_schema.py",
     "ai_earn/migrations/v34.py",
     "ai_earn/migrations/v35.py",
+    "ai_earn/migrations/v36.py",
+    "ai_earn/deployment_engine.py",
+    "ai_earn/marketplace_engine.py",
+    "ai_earn/state_recovery_comparison.py",
+    "tests/test_deployment_engine.py",
     "ai_earn/state_storage.py",
     "ai_earn/ai_assistant.py",
     "ai_earn/ai_api.py",
@@ -168,10 +173,10 @@ def evaluate_phase5_closure(
     # 1. Schema parity
     pg_schema = build_postgres_schema()
     schema_ok = (
-        LATEST_SCHEMA_VERSION == 35
+        LATEST_SCHEMA_VERSION == 36
         and len(pg_schema.auth_tables) == 4
-        and len(pg_schema.tenant_tables) == 81
-        and len(pg_schema.all_state_tables) == 83
+        and len(pg_schema.tenant_tables) == 84
+        and len(pg_schema.all_state_tables) == 86
     )
     checks["schema_parity"] = {
         "ok": schema_ok,

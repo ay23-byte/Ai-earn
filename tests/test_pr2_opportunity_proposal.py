@@ -138,7 +138,7 @@ class PR2OpportunityProposalTests(unittest.TestCase):
         return login_res["_cookies"]["session"], csrf
 
     def test_full_opportunity_to_proposal_approval_and_submission_lifecycle(self) -> None:
-        self.assertEqual(LATEST_SCHEMA_VERSION, 35)
+        self.assertEqual(LATEST_SCHEMA_VERSION, 36)
         s1, c1 = self._login("owner1", "StrongPass!1234")
         s2, c2 = self._login("owner2", "StrongPass!5678")
 

@@ -1259,6 +1259,104 @@ class MarketplaceEngine:
             "package_filename": self._artifact_store.display_name(snapshot["package_path"]),
         }
 
+    def _approve_marketplace_distribution(
+        self,
+        token: str,
+        listing: dict[str, Any],
+        factory_package: dict[str, Any],
+        *,
+        publish_active: bool,
+        operation_key: str | None,
+    ) -> str:
+        """Persist a short-lived, exact-package-bound owner approval before publish side effects."""
+        key = operation_key if operation_key is not None else secrets.token_urlsafe(24)
+        if not isinstance(key, str) or re.fullmatch(r"[A-Za-z0-9_-]{8,128}", key) is None:
+            raise MarketplaceEngineError("A valid marketplace approval idempotency key is required.")
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            if schema_version(conn) < 36:
+                raise MarketplaceEngineError("Distribution approval requires state schema v36.")
+            row = conn.execute(
+                "SELECT * FROM marketplace_listings WHERE id=? AND owner_id=?",
+                (listing["id"], owner),
+            ).fetchone()
+            if row is None:
+                raise AccessDenied("Access denied.")
+            try:
+                current_tags = json.loads(row["tags_json"])
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise MarketplaceEngineError("Marketplace listing tags are invalid.") from exc
+            if any((
+                row["product_id"] != listing["product_id"],
+                row["provider"] != listing["provider"],
+                row["title"] != listing["title"],
+                row["description"] != listing["description"],
+                current_tags != listing["tags"],
+                row["price_paise"] != listing["price_paise"],
+            )):
+                raise MarketplaceEngineError("Marketplace listing changed while its approval was being prepared.")
+            current_factory = self._factory_qa_snapshot(conn, owner, listing["product_id"])
+            if any(
+                current_factory.get(key_name) != factory_package.get(key_name)
+                for key_name in ("job_id", "package_sha256", "revision_id", "revision_hash")
+            ):
+                raise MarketplaceEngineError("Product Factory approval changed while marketplace approval was being prepared.")
+            bound_request = {
+                "action": "marketplace_publish",
+                "listing_id": listing["id"],
+                "product_id": row["product_id"],
+                "provider": row["provider"],
+                "title": row["title"],
+                "description": row["description"],
+                "tags": current_tags,
+                "price_paise": row["price_paise"],
+                "publish_active": bool(publish_active),
+                "factory_job_id": current_factory["job_id"],
+                "package_sha256": current_factory["package_sha256"],
+                "revision_id": current_factory["revision_id"],
+                "revision_hash": current_factory["revision_hash"],
+            }
+            request_bytes = json.dumps(
+                bound_request, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False
+            ).encode("ascii")
+            request_hash = hashlib.sha256(request_bytes).digest()
+            prior_key = conn.execute(
+                "SELECT id,request_hash,target_type,target_id,action,status,consumed_at FROM distribution_approvals "
+                "WHERE owner_id=? AND operation_key=?",
+                (owner, key),
+            ).fetchone()
+            if prior_key is not None:
+                if (
+                    not hmac.compare_digest(bytes(prior_key["request_hash"]), request_hash)
+                    or prior_key["target_type"] != "marketplace_listing"
+                    or prior_key["target_id"] != listing["id"]
+                    or prior_key["action"] != "marketplace_publish"
+                    or prior_key["status"] != "consumed"
+                    or prior_key["consumed_at"] is None
+                ):
+                    raise MarketplaceEngineError("Approval idempotency key was already used for a different distribution request.")
+                if row["approval_id"] != prior_key["id"]:
+                    conn.execute(
+                        "UPDATE marketplace_listings SET approval_id=?,updated_at=? WHERE id=? AND owner_id=?",
+                        (prior_key["id"], now, listing["id"], owner),
+                    )
+                return str(prior_key["id"])
+            # A distinct owner confirmation gets a fresh approval record even
+            # when the content is unchanged; replays with the same key returned
+            # above are the only requests that reuse an approval.
+            approval_id = secrets.token_hex(16)
+            conn.execute(
+                "INSERT INTO distribution_approvals(id,owner_id,action,target_type,target_id,request_hash,operation_key,status,created_at,expires_at,decided_at,consumed_at) "
+                "VALUES(?,?,?,?,?,?,?,'consumed',?,?,?,?)",
+                (approval_id, owner, "marketplace_publish", "marketplace_listing", listing["id"],
+                 request_hash, key, now, min(now + 300, 4_102_444_800), now, now),
+            )
+            conn.execute(
+                "UPDATE marketplace_listings SET approval_id=?,updated_at=? WHERE id=? AND owner_id=?",
+                (approval_id, now, listing["id"], owner),
+            )
+            self._audit(conn, now, owner, "marketplace_distribution_approved", "marketplace_listing", listing["id"])
+            return approval_id
+
     def approve_and_publish(
         self,
         token: str,
@@ -1266,9 +1364,14 @@ class MarketplaceEngine:
         *,
         confirm_publish: bool = False,
         publish_active: bool = False,
+        operation_key: str | None = None,
     ) -> dict[str, Any]:
-        """Approve a listing; execute API publish ONLY if confirm_publish=True and an authorized publisher exists, otherwise write manual export pack."""
+        """Approve a listing; external work remains gated by an exact bound owner approval."""
+        if type(confirm_publish) is not bool or type(publish_active) is not bool:
+            raise MarketplaceEngineError("confirm_publish and publish_active must be booleans.")
         listing = self.get_listing(token, listing_id)
+        if confirm_publish and listing["status"] == "published" and listing["verification"] == "externally_confirmed":
+            return listing
         provider = listing["provider"]
         publisher = self._resolve_publisher(provider)
 
@@ -1282,6 +1385,13 @@ class MarketplaceEngine:
             return self.get_listing(token, listing_id)
 
         factory_package = self._verified_product_factory_package(token, listing["product_id"])
+        self._approve_marketplace_distribution(
+            token,
+            listing,
+            factory_package,
+            publish_active=publish_active,
+            operation_key=operation_key,
+        )
 
         if publisher is not None and _CHANNELS[provider]["supports_api_publish"]:
             publish_payload = dict(listing)
@@ -1469,9 +1579,14 @@ class MarketplaceEngine:
         external_url: str,
         external_id: str = "",
         verify_url: bool = False,
+        operation_key: str | None = None,
     ) -> dict[str, Any]:
         """Allow the owner to record an external URL after manually uploading the export pack."""
-        url = (external_url or "").strip()
+        if type(verify_url) is not bool:
+            raise MarketplaceEngineError("verify_url must be a boolean.")
+        if not isinstance(external_url, str) or not isinstance(external_id, str):
+            raise MarketplaceEngineError("external_url and external_id must be strings.")
+        url = external_url.strip()
         if not url.startswith("https://") or len(url) > 2048:
             raise MarketplaceEngineError("external_url must be a valid https:// URL.")
         try:
@@ -1480,6 +1595,13 @@ class MarketplaceEngine:
             raise MarketplaceEngineError(f"external_url blocked by URL safety check: {exc}") from exc
         listing_snapshot = self.get_listing(token, listing_id)
         factory_package = self._verified_product_factory_package(token, listing_snapshot["product_id"])
+        self._approve_marketplace_distribution(
+            token,
+            listing_snapshot,
+            factory_package,
+            publish_active=True,
+            operation_key=operation_key,
+        )
         verified_status: int | None = None
         if verify_url:
             verified_status = self._verify_public_listing_url(url)

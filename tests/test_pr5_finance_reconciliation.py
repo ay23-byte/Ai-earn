@@ -126,7 +126,7 @@ class PR5FinanceReconciliationTests(unittest.TestCase):
         return login_res["_cookies"]["ai_earn_session"], csrf
 
     def test_v33_migration_and_integrity(self) -> None:
-        self.assertEqual(LATEST_SCHEMA_VERSION, 35)
+        self.assertEqual(LATEST_SCHEMA_VERSION, 36)
         sub = self.priv / "v32_test"
         if os.name == "nt":
             from ai_earn.windows_security import create_private_directory

@@ -1,14 +1,16 @@
 # Testing history and current validation
 
-> Dated audit and release-checkpoint results below are historical evidence, not a description of current behavior or the current test total. This active, unmerged Prompt 6 branch is `arena/d598fc26-ai-earn`, based on `ca174c122a1c667c9643f7da355055be9856d386`.
+> Dated audit and release-checkpoint results below are historical evidence, not a description of current behavior or the current test total. The active Prompt 7 change set is on `arena/d598fc26-ai-earn`; `origin/main` already contains merged PR #130 (Prompt 6). Compare this change set against `origin/main` rather than treating every base-relative worktree change as new work.
 
 ## Current branch validation — 2026-12-10 (active worktree; not merged)
 
-- **Behavior under test:** Generic business approvals remain consent-only. Chat does not invoke tools. When a development engine is configured, only fixed owner-scoped workspace/build handlers are explicitly dispatchable, and the v35 state store records their idempotency, execution status, bounded result/error, timeout, cancellation, and audit history. A separate worker is required to run queued sandbox builds.
-- **Focused suites:** `python -m unittest tests.test_ai_tool_execution tests.test_ai_assistant tests.test_ai_api tests.test_development_engine -v` ran **63 tests — OK**. Coverage includes idempotent replay/conflict, concurrent duplicates, cancellation, timeout recovery without replay, owner isolation, exact-change-set approvals, expiry/revocation, fail-closed generic business actions, and development-engine policy/lifecycle tests.
-- **Frontend syntax:** `node --check dashboard/app.js` passed.
-- **Not yet run for this branch:** Full unittest discovery, rootless-Docker worker integration, and the manual API history/integrity smoke. These remain unverified; the focused tests are not a full suite or production/security sign-off.
-- **Scope limits:** No live provider, customer communication, marketplace publication, bank settlement, Windows acceptance, external penetration test, or production-readiness claim was exercised by this validation.
+- **Behavior boundary:** Generic business approvals remain consent-only. Chat does not invoke tools. The v35 ledger covers fixed authenticated development-tool dispatch; schema v36 adds exact-package-bound marketplace approvals and owner-scoped deployment/rollback history. Website distribution remains a manual handoff; no remote deployment is implemented or claimed.
+- **Deployment and legacy migration:** `python -m unittest tests.test_deployment_engine -v` ran **6 tests — OK**, including v35→v36 migration with an unbound legacy marketplace approval marker, approval binding/replay, manual export, tampered-ZIP rejection, export redaction, v36 recovery comparison, and verified-backup account deletion. `python -m unittest tests.test_pr4_marketplace -v` ran **7 tests — OK**; its harness reported no configured providers and made no provider call or live write.
+- **Frontend and syntax:** `python -m unittest tests.test_frontend_spa -v` ran **29 tests — OK** (static structure/behavior checks; not browser interaction). `node --check dashboard/app.js` and targeted `py_compile` checks passed.
+- **Related regressions:** AI execution/API ran **21 tests — OK**; state recovery comparison plus product specifications ran **41 — OK**; CRM/product/service ran **35 — OK**; opportunity/finance ran **7 — OK**; Phase 5 completion plus PostgreSQL adapter/schema tests ran **26 — OK, 3 real-PostgreSQL tests skipped** (no disposable DSN).
+- **Release gate and bundle:** Phase 5 closure, release-bundle, and v36 schema-parity tests ran **10 — OK, 1 cloud E2E test skipped** because `fastapi/httpx` are not installed. The gate reported **76 required artifacts, none missing**, schema v36, 86 state tables, 84 tenant/RLS tables, clean secret scan, and live payments blocked. Release-bundle round-trip and tamper checks passed.
+- **Not run:** Full unittest discovery, browser-level SPA interaction, real PostgreSQL/cloud integration, Windows acceptance, or any external-provider/deployment test. These targeted checks are not a full suite or production/security sign-off.
+- **Scope limits:** No hosting provider call, infrastructure provisioning, website deployment, marketplace live write, customer communication, bank settlement, external penetration test, or production-readiness claim was performed.
 
 ## Historical baseline audit (2026-10-30)
 

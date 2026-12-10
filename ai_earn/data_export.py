@@ -41,6 +41,9 @@ EXPORT_TABLES = [
     "product_specification_revisions",
     "product_specification_events",
     "product_specification_job_bindings",
+    "distribution_approvals",
+    "deployment_releases",
+    "deployment_events",
     "customers",
     "communications",
     "ledger_entries",
@@ -69,7 +72,9 @@ EXPORT_TABLES = [
 ]
 
 # Columns to redact if ever present (defense-in-depth)
-REDACTED_COLUMNS = {"password_salt", "password_hash", "recovery_hash", "token_hash", "request_hash"}
+REDACTED_COLUMNS = {
+    "password_salt", "password_hash", "recovery_hash", "token_hash", "request_hash", "export_ref"
+}
 
 MAX_EXPORT_BYTES = 50 * 1024 * 1024  # 50 MB hard cap (snapshot is 1 MB but export may be larger)
 ROW_LIMIT_PER_TABLE = 10000

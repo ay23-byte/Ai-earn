@@ -10,6 +10,7 @@ from .connectors.github import GitHubConnector
 from .connectors.gmail import GmailConnector
 from .crm import ActivityTimeline, CustomerNotes, CustomerProjects, CustomerRequirements
 from .customers import Customers
+from .deployment_engine import DeploymentEngine, DeploymentError
 from .finance import (
     ChargebackRecords,
     ExpenseRecords,
@@ -95,6 +96,12 @@ class WorkspaceAPI:
             product_factory=self.product_factory,
         )
         self.marketplace = MarketplaceEngine(auth, state, artifact_store=artifact_store)
+        self.deployments = DeploymentEngine(
+            auth,
+            state,
+            marketplace=self.marketplace,
+            artifact_store=self.marketplace._artifact_store,
+        )
         self.orchestrator = AgentOrchestrator(auth, state)
         self.reconciliation = ReportingReconciliation(auth, state)
         self.settlement = SettlementReconciliation(auth, state)
@@ -215,6 +222,18 @@ class WorkspaceAPI:
             if type(exc).__name__ in {"ProductFactoryError", "ArtifactStoreError"}:
                 return 400, self._error("domain_validation", str(exc)), ""
             return 503, self._error("workspace_unavailable", "Package download is temporarily unavailable."), ""
+
+    def deployment_export_zip(self, token: str, release_id: str) -> tuple[int, bytes | dict, str]:
+        """Return an owner-authorized manual deployment export archive."""
+        try:
+            data, filename = self.deployments.download_export(token, release_id)
+            return 200, data, filename
+        except Exception as exc:
+            if type(exc).__name__ == "AccessDenied":
+                return 404, self._error("not_found", "Record not found."), ""
+            if type(exc).__name__ in {"DeploymentError", "ArtifactStoreError"}:
+                return 400, self._error("domain_validation", str(exc)), ""
+            return 503, self._error("workspace_unavailable", "Deployment export is temporarily unavailable."), ""
 
     def factory_package_download_url(
         self, token: str, job_id: str, *, expires_in: int = 300
@@ -826,6 +845,51 @@ class WorkspaceAPI:
                         return 200, self._ok({"job": factory.retry_job(token, jid, spec=values.get("spec"))})
                 return 404, self._error("not_found", "Product factory route not found.")
 
+            if resource == "deployments":
+                deployments = getattr(self, "deployments", None)
+                if deployments is None:
+                    raise WorkspaceAPIError("Deployment preparation is unavailable.")
+                if len(parts) == 4 and method == "GET":
+                    product_filter = params["product_id"][0] if "product_id" in params else None
+                    limit = self._int_param(params, "limit", 50)
+                    return 200, self._ok({
+                        "items": deployments.list_releases(token, product_id=product_filter, limit=limit)
+                    })
+                if len(parts) == 5 and parts[4] == "releases":
+                    if method == "GET":
+                        product_filter = params["product_id"][0] if "product_id" in params else None
+                        limit = self._int_param(params, "limit", 50)
+                        return 200, self._ok({
+                            "items": deployments.list_releases(token, product_id=product_filter, limit=limit)
+                        })
+                    if method == "POST":
+                        values = self._only(payload, {
+                            "product_id", "target", "domain", "https_required", "public_env",
+                            "secret_env_names", "cost_estimate_minor", "cost_currency", "cost_period", "cost_basis",
+                        })
+                        if not values.get("product_id") or not values.get("target"):
+                            raise WorkspaceAPIError("product_id and target are required.")
+                        release = deployments.create_release(token, operation_key=key, **values)
+                        return 201, self._ok({"release": release, "id": release["id"]})
+                if len(parts) == 6 and parts[4] == "releases" and method == "GET":
+                    return 200, self._ok({"release": deployments.get_release(token, parts[5])})
+                if len(parts) == 7 and parts[4] == "releases" and method == "POST":
+                    release_id, action = parts[5], parts[6]
+                    if action == "approve":
+                        values = self._only(payload, {"confirmed"})
+                        release = deployments.approve_release(
+                            token, release_id, confirmed=values.get("confirmed", False), operation_key=key
+                        )
+                        return 200, self._ok({"release": release})
+                    if action == "health-check":
+                        self._only(payload, set())
+                        return 200, self._ok({"release": deployments.health_check(token, release_id)})
+                    if action == "rollback":
+                        self._only(payload, set())
+                        release = deployments.create_rollback(token, release_id, operation_key=key)
+                        return 201, self._ok({"release": release, "id": release["id"]})
+                return 404, self._error("not_found", "Deployment route not found.")
+
             if resource == "marketplace":
                 mp = getattr(self, "marketplace", None)
                 if mp is None:
@@ -887,8 +951,9 @@ class WorkspaceAPI:
                             "listing": mp.approve_and_publish(
                                 token,
                                 lid,
-                                confirm_publish=bool(values.get("confirm_publish")),
-                                publish_active=bool(values.get("publish_active", False)),
+                                confirm_publish=values.get("confirm_publish", False),
+                                publish_active=values.get("publish_active", False),
+                                operation_key=key,
                             )
                         })
                     if act == "confirm-manual":
@@ -899,7 +964,8 @@ class WorkspaceAPI:
                                 lid,
                                 external_url=values.get("external_url", ""),
                                 external_id=values.get("external_id", ""),
-                                verify_url=bool(values.get("verify_url", False)),
+                                verify_url=values.get("verify_url", False),
+                                operation_key=key,
                             )
                         })
                     if act == "verify":
@@ -1102,7 +1168,7 @@ class WorkspaceAPI:
                 "FinanceError", "LedgerError", "DraftError", "AuditQueryError",
                 "RevenueAnalyticsError", "ConnectorError", "ProductWorkspaceError",
                 "SourceAdapterError", "OpportunityIntelError", "OpportunityAgentError",
-                "ProductResearchError", "ProductSpecificationError", "ProductSpecificationValidationError", "ProductFactoryError", "MarketplaceEngineError",
+                "ProductResearchError", "ProductSpecificationError", "ProductSpecificationValidationError", "ProductFactoryError", "MarketplaceEngineError", "DeploymentError",
                 "OrchestratorError", "SettlementError", "ReportingReconciliationError",
             }:
                 return 400, self._error("domain_validation", str(exc))
