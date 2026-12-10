@@ -362,7 +362,7 @@
         <div class="ai-hero-copy">
           <div class="ai-kicker"><span class="ai-live-dot"></span> EARN OS INTELLIGENCE</div>
           <h2 id="h-ai-assistant">Your AI workspace.<br><span>Ideas into drafts.</span></h2>
-          <p>Generate unverified drafts and inspect local tool previews. Approval records consent only; AI tool actions are not executed in this build.</p>
+          <p>Generate unverified drafts and run allow-listed local development tools through a separate authenticated dispatch. AI chat cannot invoke tools. External publishing, payments and purchases remain unavailable.</p>
           <div class="ai-hero-tags"><span>PRIVATE BY DEFAULT</span><span>HUMAN REVIEW</span><span>LOCAL INFERENCE</span></div>
         </div>
         <div class="ai-orbit-scene" aria-hidden="true">
@@ -374,10 +374,11 @@
       </div>
       <div class="ai-status-grid">
         <article class="ai-status-card"><span class="ai-status-icon" aria-hidden="true">◈</span><div><small>ACTIVE PROVIDER</small><strong id="aiProviderStatus">—</strong><span id="aiProviderInfo">Sign in to inspect local provider</span></div></article>
-        <article class="ai-status-card"><span class="ai-status-icon" aria-hidden="true">⌁</span><div><small>APPROVAL QUEUE</small><strong id="aiCount">—</strong><span id="aiStatus">Owner-scoped approval queue</span></div></article>
+        <article class="ai-status-card"><span class="ai-status-icon" aria-hidden="true">⌁</span><div><small>APPROVAL QUEUE</small><strong id="aiCount">—</strong><span id="aiStatus">Owner-scoped consent history</span></div></article>
+        <article class="ai-status-card"><span class="ai-status-icon" aria-hidden="true">▤</span><div><small>TOOL EXECUTIONS</small><strong id="aiExecutionCount">—</strong><span id="aiExecutionStatus">Persisted owner-scoped history</span></div></article>
         <article class="ai-status-card ai-safety-card"><span class="ai-status-icon" aria-hidden="true">⛨</span><div><small>SAFETY SYSTEM</small><strong id="emergencyState">—</strong><span id="emergencyStatus">Safety control</span></div></article>
       </div>
-      <div class="ai-safety-note">AI output is draft-only and unverified. Tool entries and approval requests are preview-only in this build. Approving records consent; no AI tool action is executed or transmitted.</div>
+      <div class="ai-safety-note">AI output is unverified. Chat is text-only; tools run only after a separate authenticated dispatch and explicit confirmation. Only implemented isolated development actions are available here. File deletion and repair proposals require a separate, explicit human approval of the exact stored change set and workspace revision. Production, payment, purchase, publishing and external transmission actions remain disabled; generic business approvals record consent only.</div>
       <div class="panel ai-panel">
         <h3>Local AI provider</h3>
         <p class="muted">Use the built-in stub or a model served by Ollama on this computer. Remote AI providers remain disabled.</p>
@@ -397,19 +398,29 @@
           <button class="button primary" type="submit">Generate draft</button>
         </form><pre class="ai-output" id="aiChatOutput" aria-live="polite">No AI response yet.</pre>
       </div>
-      <div class="panel ai-panel"><h3>Prepare a tool preview / approval request</h3>
-        <p class="muted" role="note">The catalog is preview-only. Approval status is a saved consent record, not an instruction that will execute.</p>
+      <div class="panel ai-panel"><h3>Preview and run an implemented development tool</h3>
+        <p class="muted" role="note">Review the target and expected changes first. Running is a separate authenticated request, requires an idempotency key, and is audited. Build jobs continue asynchronously in the isolated worker.</p>
         <form id="aiProposalForm" class="ai-form">
-          <label class="live-field">Tool<select id="aiToolName" required><option value="">Load tools after sign-in</option></select></label>
-          <label class="live-field">Arguments (JSON)<textarea id="aiToolArgs" rows="4" required spellcheck="false">{}</textarea></label>
-          <button class="button" type="submit">Prepare preview</button>
-        </form><pre class="ai-output" id="aiProposalOutput" aria-live="polite">No proposal prepared.</pre>
+          <label class="live-field">Implemented tool<select id="aiToolName" required><option value="">Load tools after sign-in</option></select></label>
+          <label class="live-field">Arguments (JSON)<textarea id="aiToolArgs" rows="5" required spellcheck="false">{}</textarea><small id="aiToolSchemaHelp">Sign in to load available parameter schemas.</small></label>
+          <div class="live-record-actions"><button class="button ghost" type="submit">Preview request</button><button class="button primary" type="button" id="aiRunToolButton" disabled>Run this exact request</button></div>
+        </form><pre class="ai-output" id="aiProposalOutput" aria-live="polite">No preview prepared.</pre>
       </div>
-      <div class="panel ai-panel"><div class="panel-head"><h3>Approval queue</h3><button class="button ghost" type="button" id="aiRefreshButton">Refresh</button></div>
-        <div id="aiApprovalList"><div class="empty">Sign in to load your approvals.</div></div>
+      <div class="panel ai-panel"><div class="panel-head"><h3>Development approval proposals</h3><button class="button ghost" type="button" id="aiRefreshButton">Refresh</button></div>
+        <p class="muted">These records bind the exact stored file change set and workspace revision. Review the full change set before approving; approval can apply that local change. Proposals expire after 15 minutes and can be revoked.</p>
+        <div id="aiDevelopmentProposalList"><div class="empty">Sign in to load development proposals.</div></div>
+      </div>
+      <div class="panel ai-panel"><div class="panel-head"><h3>Tool execution history</h3><button class="button ghost" type="button" id="aiRefreshExecutionsButton">Refresh history</button></div>
+        <p class="muted">History is owner-scoped and persistent. List view omits file contents; open a record to inspect its full result. Cancellation of an in-flight adapter call is best-effort; queued build jobs can be cancelled.</p>
+        <div id="aiExecutionHistory"><div class="empty">Sign in to load execution history.</div></div>
+        <pre class="ai-output" id="aiExecutionDetail" aria-live="polite" hidden>No execution selected.</pre>
+      </div>
+      <div class="panel ai-panel"><div class="panel-head"><h3>Legacy consent records</h3></div>
+        <p class="muted">Historical generic approvals record consent only; they do not authorize or execute a tool. New unimplemented business tools cannot be added to this queue.</p>
+        <div id="aiApprovalList"><div class="empty">Sign in to load consent history.</div></div>
       </div>
       <div class="panel ai-panel ai-emergency"><h3>Emergency control</h3>
-        <p class="muted">The stop blocks new approval requests and approval decisions. Tool execution is disabled in this build; clearing the stop requires explicit confirmation.</p>
+        <p class="muted">The stop blocks new AI tool dispatch and approval decisions. It does not undo work already completed; inspect execution and build history. Clearing the stop requires explicit confirmation.</p>
         <div class="live-record-actions"><button class="button danger" type="button" id="aiEmergencyStop">Activate emergency stop</button><button class="button ghost" type="button" id="aiEmergencyClear">Clear emergency stop</button></div>
       </div>
       <div class="panel ai-panel" id="agentOrchestratorPanel">

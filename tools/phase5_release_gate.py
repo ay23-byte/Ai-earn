@@ -32,7 +32,20 @@ REQUIRED_PHASE5_PATHS: tuple[str, ...] = (
     "ai_earn/storage/sqlite_backend.py",
     "ai_earn/storage/postgres_schema.py",
     "ai_earn/migrations/v34.py",
+    "ai_earn/migrations/v35.py",
     "ai_earn/state_storage.py",
+    "ai_earn/ai_assistant.py",
+    "ai_earn/ai_api.py",
+    "ai_earn/service_workspace.py",
+    "tests/test_workspace_http_e2e.py",
+    "tests/test_frontend_spa.py",
+    "ai_earn/development_engine/engine.py",
+    "ai_earn/development_engine/tools.py",
+    "ai_earn/development_engine/store.py",
+    "ai_earn/development_engine/worker.py",
+    "ai_earn/development_engine/runtime.py",
+    "ai_earn/development_engine/sandbox.py",
+    "tests/test_ai_tool_execution.py",
     "ai_earn/product_specification_model.py",
     "ai_earn/product_specifications.py",
     "ai_earn/product_factory.py",
@@ -42,7 +55,10 @@ REQUIRED_PHASE5_PATHS: tuple[str, ...] = (
     "ai_earn/account_deletion.py",
     "ai_earn/data_export.py",
     "docs/API.md",
+    "docs/AI_ASSISTANT.md",
+    "docs/AI_DEVELOPMENT_ENGINE.md",
     "docs/STATE_MIGRATIONS.md",
+    "docs/TESTING.md",
     "docs/USER_GUIDE.md",
     "README.md",
     "dashboard/app.html",
@@ -152,10 +168,10 @@ def evaluate_phase5_closure(
     # 1. Schema parity
     pg_schema = build_postgres_schema()
     schema_ok = (
-        LATEST_SCHEMA_VERSION == 34
+        LATEST_SCHEMA_VERSION == 35
         and len(pg_schema.auth_tables) == 4
-        and len(pg_schema.tenant_tables) == 80
-        and len(pg_schema.all_state_tables) == 82
+        and len(pg_schema.tenant_tables) == 81
+        and len(pg_schema.all_state_tables) == 83
     )
     checks["schema_parity"] = {
         "ok": schema_ok,

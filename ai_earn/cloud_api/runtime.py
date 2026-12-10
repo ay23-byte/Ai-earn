@@ -138,7 +138,7 @@ def run_cloud_preflight(
 
 
 def run_cloud_migrations(environ: Mapping[str, str] | None = None) -> dict[str, Any]:
-    """Run idempotent PostgreSQL v34, auth, worker, RLS, and app-role grants."""
+    """Run idempotent latest PostgreSQL state schema, auth, worker, RLS, and app-role grants."""
     env = os.environ if environ is None else environ
     if env.get("AI_EARN_ENV", "").strip() == "production":
         require_cloud_production_ready(env, include_api_controls=False)

@@ -29,6 +29,7 @@ from .policy import validate_actor_id, validate_identifier, validate_idempotency
 from .secret_scan import contains_secret_material
 
 
+_PROPOSAL_TTL_SECONDS = 15 * 60
 _TERMINAL_STATES = {BuildJobState.COMPLETED.value, BuildJobState.FAILED.value, BuildJobState.CANCELLED.value}
 _ACTIVE_STATES = {
     BuildJobState.PREPARING.value,
@@ -162,6 +163,9 @@ class DevelopmentStore:
                     summary TEXT NOT NULL,
                     created_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL DEFAULT 0,
+                    revoked_at INTEGER,
+                    revoked_by TEXT,
                     FOREIGN KEY (tenant_id, project_id)
                         REFERENCES development_projects(tenant_id, project_id)
                         ON DELETE CASCADE,
@@ -188,6 +192,18 @@ class DevelopmentStore:
                 INSERT OR IGNORE INTO development_engine_meta(key, value) VALUES('emergency_stop', '0');
                 """
             )
+            for definition in (
+                "expires_at INTEGER NOT NULL DEFAULT 0",
+                "revoked_at INTEGER",
+                "revoked_by TEXT",
+            ):
+                try:
+                    connection.execute(
+                        f"ALTER TABLE development_proposals ADD COLUMN {definition}"
+                    )
+                except sqlite3.OperationalError as exc:
+                    if "duplicate column name" not in str(exc).lower():
+                        raise
         finally:
             connection.close()
 
@@ -1000,7 +1016,8 @@ class DevelopmentStore:
             connection.execute(
                 "INSERT INTO development_proposals"
                 "(id,tenant_id,project_id,job_id,proposal_type,status,created_by,workspace_revision,"
-                "changes_json,summary,created_at,updated_at) VALUES(?,?,?,?,'repair','pending',?,?,?,?,?,?)",
+                "changes_json,summary,created_at,updated_at,expires_at) "
+                "VALUES(?,?,?,?,'repair','pending',?,?,?,?,?,?,?)",
                 (
                     proposal_id,
                     tenant_id,
@@ -1012,6 +1029,7 @@ class DevelopmentStore:
                     summary[:1000],
                     timestamp,
                     timestamp,
+                    timestamp + _PROPOSAL_TTL_SECONDS,
                 ),
             )
             connection.execute(
@@ -1042,7 +1060,8 @@ class DevelopmentStore:
                 now=timestamp,
             )
             return self._proposal_dict(
-                connection.execute("SELECT * FROM development_proposals WHERE id=?", (proposal_id,)).fetchone()
+                connection.execute("SELECT * FROM development_proposals WHERE id=?", (proposal_id,)).fetchone(),
+                now=timestamp,
             )
 
     def request_delete(
@@ -1072,7 +1091,8 @@ class DevelopmentStore:
             connection.execute(
                 "INSERT INTO development_proposals"
                 "(id,tenant_id,project_id,job_id,proposal_type,status,created_by,workspace_revision,"
-                "changes_json,summary,created_at,updated_at) VALUES(?,?,?,NULL,'delete','pending',?,?,?,?,?,?)",
+                "changes_json,summary,created_at,updated_at,expires_at) "
+                "VALUES(?,?,?,NULL,'delete','pending',?,?,?,?,?,?,?)",
                 (
                     proposal_id,
                     tenant_id,
@@ -1083,6 +1103,7 @@ class DevelopmentStore:
                     "File deletion requested; explicit operator approval is required.",
                     timestamp,
                     timestamp,
+                    timestamp + _PROPOSAL_TTL_SECONDS,
                 ),
             )
             self._audit_in_transaction(
@@ -1096,28 +1117,63 @@ class DevelopmentStore:
                 now=timestamp,
             )
             return self._proposal_dict(
-                connection.execute("SELECT * FROM development_proposals WHERE id=?", (proposal_id,)).fetchone()
+                connection.execute("SELECT * FROM development_proposals WHERE id=?", (proposal_id,)).fetchone(),
+                now=timestamp,
             )
 
     @staticmethod
-    def _proposal_dict(row: sqlite3.Row | None) -> dict[str, Any]:
+    def _proposal_dict(
+        row: sqlite3.Row | None, *, now: int | None = None
+    ) -> dict[str, Any]:
         if row is None:
             raise ProjectNotFoundError("Approval proposal not found.")
+        changes = json.loads(row["changes_json"])
+        expires_at = int(row["expires_at"])
+        current_time = int(time.time()) if now is None else int(now)
+        effective_status = row["status"]
+        if row["revoked_at"] is not None:
+            effective_status = "revoked"
+        elif row["status"] == "pending" and current_time > expires_at:
+            effective_status = "expired"
         return {
             "id": row["id"],
             "tenant_id": row["tenant_id"],
             "project_id": row["project_id"],
             "job_id": row["job_id"],
             "proposal_type": row["proposal_type"],
+            "action": "apply_repair" if row["proposal_type"] == "repair" else "delete_file",
             "status": row["status"],
+            "effective_status": effective_status,
             "created_by": row["created_by"],
             "approved_by": row["approved_by"],
+            "revoked_by": row["revoked_by"],
             "workspace_revision": int(row["workspace_revision"]),
-            "changes": json.loads(row["changes_json"]),
+            "changes": changes,
+            "expected_changes": changes,
             "summary": row["summary"],
+            "external_services": [],
+            "estimated_cost_paise": 0,
+            "risks": [
+                "Applies only to the exact stored change set and workspace revision.",
+                "Approval is rejected if the workspace changes or the request expires.",
+            ],
             "created_at": int(row["created_at"]),
             "updated_at": int(row["updated_at"]),
+            "expires_at": expires_at,
+            "revoked_at": row["revoked_at"],
         }
+
+    def list_proposals(self, tenant_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
+        tenant_id = validate_identifier(tenant_id, "tenant id")
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise InputPolicyError("Invalid proposal-history limit.")
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM development_proposals WHERE tenant_id=? "
+                "ORDER BY created_at DESC,id DESC LIMIT ?",
+                (tenant_id, limit),
+            ).fetchall()
+        return [self._proposal_dict(row) for row in rows]
 
     def get_proposal(self, tenant_id: str, proposal_id: str) -> dict[str, Any]:
         tenant_id = validate_identifier(tenant_id, "tenant id")
@@ -1143,8 +1199,10 @@ class DevelopmentStore:
             ).fetchone()
             if proposal is None:
                 raise ProjectNotFoundError("Approval proposal not found.")
-            if proposal["status"] != "pending":
-                raise InvalidTransitionError("Only pending proposals can be rejected.")
+            if proposal["status"] != "pending" or proposal["revoked_at"] is not None:
+                raise InvalidTransitionError("Only active pending proposals can be rejected.")
+            if timestamp > int(proposal["expires_at"]):
+                raise InvalidTransitionError("Approval proposal has expired.")
             connection.execute(
                 "UPDATE development_proposals SET status='rejected',approved_by=?,updated_at=? WHERE id=?",
                 (actor_id, timestamp, proposal_id),
@@ -1183,7 +1241,66 @@ class DevelopmentStore:
                 now=timestamp,
             )
             updated = connection.execute("SELECT * FROM development_proposals WHERE id=?", (proposal_id,)).fetchone()
-            return self._proposal_dict(updated)
+            return self._proposal_dict(updated, now=timestamp)
+
+    def revoke_proposal(
+        self, tenant_id: str, proposal_id: str, actor_id: str, *, now: int | None = None
+    ) -> dict[str, Any]:
+        """Withdraw a pending repair/deletion proposal without applying it."""
+        tenant_id = validate_identifier(tenant_id, "tenant id")
+        actor_id = validate_actor_id(actor_id)
+        timestamp = int(time.time()) if now is None else now
+        with self._transaction() as connection:
+            proposal = connection.execute(
+                "SELECT * FROM development_proposals WHERE id=? AND tenant_id=?",
+                (proposal_id, tenant_id),
+            ).fetchone()
+            if proposal is None:
+                raise ProjectNotFoundError("Approval proposal not found.")
+            if proposal["status"] != "pending" or proposal["revoked_at"] is not None:
+                raise InvalidTransitionError("Only active pending proposals can be revoked.")
+            connection.execute(
+                "UPDATE development_proposals SET revoked_at=?,revoked_by=?,updated_at=? WHERE id=? AND tenant_id=?",
+                (timestamp, actor_id, timestamp, proposal_id, tenant_id),
+            )
+            if proposal["proposal_type"] == "repair" and proposal["job_id"]:
+                job = connection.execute(
+                    "SELECT state FROM development_jobs WHERE id=? AND tenant_id=?",
+                    (proposal["job_id"], tenant_id),
+                ).fetchone()
+                if job is not None and job["state"] == BuildJobState.AWAITING_APPROVAL.value:
+                    connection.execute(
+                        "UPDATE development_jobs SET state='repair_required',repair_proposal_id=NULL,updated_at=? "
+                        "WHERE id=? AND tenant_id=?",
+                        (timestamp, proposal["job_id"], tenant_id),
+                    )
+                    self._job_event(
+                        connection,
+                        tenant_id=tenant_id,
+                        project_id=proposal["project_id"],
+                        job_id=proposal["job_id"],
+                        actor_id=actor_id,
+                        event="repair_proposal_revoked",
+                        from_state=BuildJobState.AWAITING_APPROVAL.value,
+                        to_state=BuildJobState.REPAIR_REQUIRED.value,
+                        details={"proposal_id": proposal_id},
+                        now=timestamp,
+                    )
+            self._audit_in_transaction(
+                connection,
+                tenant_id=tenant_id,
+                project_id=proposal["project_id"],
+                actor_id=actor_id,
+                action="proposal_revoked",
+                resource_id=proposal_id,
+                details={"proposal_type": proposal["proposal_type"]},
+                now=timestamp,
+            )
+            updated = connection.execute(
+                "SELECT * FROM development_proposals WHERE id=? AND tenant_id=?",
+                (proposal_id, tenant_id),
+            ).fetchone()
+            return self._proposal_dict(updated, now=timestamp)
 
     def approve_proposal(
         self,
@@ -1209,8 +1326,10 @@ class DevelopmentStore:
                 raise ProjectNotFoundError("Approval proposal not found.")
             if self._emergency_stopped(connection):
                 raise InputPolicyError("Development-engine emergency stop is active.")
-            if proposal["status"] != "pending":
-                raise InvalidTransitionError("Only pending proposals can be approved.")
+            if proposal["status"] != "pending" or proposal["revoked_at"] is not None:
+                raise InvalidTransitionError("Only active pending proposals can be approved.")
+            if timestamp > int(proposal["expires_at"]):
+                raise InvalidTransitionError("Approval proposal has expired.")
             if proposal["created_by"] == approver_id:
                 raise InputPolicyError("A second, distinct approver is required.")
             if int(proposal["workspace_revision"]) != expected_revision:
@@ -1274,7 +1393,7 @@ class DevelopmentStore:
             updated = connection.execute(
                 "SELECT * FROM development_proposals WHERE id=?", (proposal_id,)
             ).fetchone()
-            return self._proposal_dict(updated), new_revision, job_result
+            return self._proposal_dict(updated, now=timestamp), new_revision, job_result
 
     def audit_history(
         self, tenant_id: str, project_id: str, *, limit: int = 200

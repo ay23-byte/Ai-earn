@@ -58,6 +58,16 @@ class FakeAssistant:
     def check_provider_available(self):
         return True
 
+    def tool_catalog(self, token):
+        return {
+            "enabled": False,
+            "execution_enabled": False,
+            "emergency_stopped": False,
+            "tools": self.registry.list(),
+            "schemas": (),
+            "schema_version": 35,
+        }
+
     def chat(self, token, **kwargs):
         return {"output": "draft response", "verification": "draft_unverified"}
 
@@ -81,6 +91,11 @@ class AIWorkspaceAPITests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body["data"]["provider"]["provider"], "stub")
         self.assertFalse(body["data"]["tool_execution_enabled"])
+        self.assertFalse(body["data"]["business_approval_execution_enabled"])
+        self.assertFalse(body["data"]["production_payment_execution_enabled"])
+        self.assertEqual(body["data"]["generic_approval_semantics"], "consent_only")
+        self.assertFalse(body["data"]["development_tool_execution_enabled"])
+        self.assertFalse(body["data"]["authenticated_tool_execution_enabled"])
         self.assertFalse(body["data"]["tools"][0]["execution_available"])
         status, body = self.api.dispatch(
             "GET", "/api/v1/ai/approvals", "session", query="limit=20"
@@ -112,7 +127,7 @@ class AIWorkspaceAPITests(unittest.TestCase):
         self.assertFalse(body["data"]["proposal"]["execution_available"])
         self.assertIn("consent only", body["data"]["proposal"]["note"])
 
-    def test_ai_execution_route_is_not_exposed(self):
+    def test_generic_ai_execute_route_is_not_exposed(self):
         status, body = self.api.dispatch(
             "POST",
             "/api/v1/ai/execute",
@@ -275,7 +290,7 @@ class RealAIProviderConfigAPITests(unittest.TestCase):
         self.assertFalse(workspace_root.exists())
         self.assertFalse(database_path.exists())
 
-    def test_development_tools_are_tenant_bound_and_require_human_approval(self):
+    def test_development_tools_are_tenant_bound_and_require_explicit_dispatch(self):
         from ai_earn.ai_assistant import AIAssistant
         from ai_earn.development_engine import DevelopmentEngine, WorkspaceSecurityError
 
@@ -314,10 +329,11 @@ class RealAIProviderConfigAPITests(unittest.TestCase):
                 "/api/v1/ai/development/tools",
                 self.owner_token,
                 {"tool_name": "development.create_project", "args": {}},
+                operation_key="api-create-project-0001",
             )
             self.assertEqual(status, 200, created)
-            project_id = created["data"]["result"]["project_id"]
-            self.assertNotIn("tenant_id", created["data"]["result"])
+            project_id = created["data"]["execution"]["result"]["project_id"]
+            self.assertNotIn("tenant_id", created["data"]["execution"]["result"])
 
             status, injected = api.dispatch(
                 "POST",
@@ -327,6 +343,7 @@ class RealAIProviderConfigAPITests(unittest.TestCase):
                     "tool_name": "development.inspect_project",
                     "args": {"project_id": project_id, "tenant_id": "tenant-injected"},
                 },
+                operation_key="api-injected-args-0001",
             )
             self.assertEqual(status, 400, injected)
 
@@ -338,8 +355,11 @@ class RealAIProviderConfigAPITests(unittest.TestCase):
                     "tool_name": "development.inspect_project",
                     "args": {"project_id": project_id},
                 },
+                operation_key="api-cross-tenant-0001",
             )
-            self.assertEqual(status, 404, cross_tenant)
+            self.assertEqual(status, 200, cross_tenant)
+            self.assertEqual(cross_tenant["data"]["execution"]["status"], "failed")
+            self.assertEqual(cross_tenant["data"]["execution"]["error"]["code"], "development_policy")
 
             status, _ = api.dispatch(
                 "POST",
@@ -349,6 +369,7 @@ class RealAIProviderConfigAPITests(unittest.TestCase):
                     "tool_name": "development.create_file",
                     "args": {"project_id": project_id, "path": "keep.txt", "content": "safe"},
                 },
+                operation_key="api-create-file-0001",
             )
             self.assertEqual(status, 200)
             status, file_read = api.dispatch(
@@ -359,6 +380,7 @@ class RealAIProviderConfigAPITests(unittest.TestCase):
                     "tool_name": "development.read_file",
                     "args": {"project_id": project_id, "path": "keep.txt"},
                 },
+                operation_key="api-read-file-0001",
             )
             self.assertEqual(status, 200, file_read)
             proposal_status, proposal_response = api.dispatch(
@@ -370,12 +392,13 @@ class RealAIProviderConfigAPITests(unittest.TestCase):
                     "args": {
                         "project_id": project_id,
                         "path": "keep.txt",
-                        "expected_sha256": file_read["data"]["result"]["sha256"],
+                        "expected_sha256": file_read["data"]["execution"]["result"]["sha256"],
                     },
                 },
+                operation_key="api-delete-proposal-0001",
             )
             self.assertEqual(proposal_status, 200, proposal_response)
-            proposal_id = proposal_response["data"]["result"]["id"]
+            proposal_id = proposal_response["data"]["execution"]["result"]["id"]
 
             status, private_proposal = api.dispatch(
                 "GET",
@@ -388,6 +411,7 @@ class RealAIProviderConfigAPITests(unittest.TestCase):
                 f"/api/v1/ai/development/proposals/{proposal_id}/decision",
                 self.owner_token,
                 {"decision": "approved", "confirmed": False},
+                operation_key="api-decision-unconfirmed-001",
             )
             self.assertEqual(status, 400)
             status, decision = api.dispatch(
@@ -395,11 +419,10 @@ class RealAIProviderConfigAPITests(unittest.TestCase):
                 f"/api/v1/ai/development/proposals/{proposal_id}/decision",
                 self.owner_token,
                 {"decision": "approved", "confirmed": True},
+                operation_key="api-decision-approved-001",
             )
             self.assertEqual(status, 200, decision)
-            self.assertEqual(
-                decision["data"]["result"]["proposal"]["status"], "approved"
-            )
+            self.assertEqual(decision["data"]["result"]["status"], "approved")
         finally:
             engine.close()
 

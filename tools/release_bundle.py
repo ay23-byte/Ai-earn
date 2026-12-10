@@ -2,7 +2,7 @@
 """Tamper-evident Release Evidence Manifest generator and verifier (PR #115).
 
 Produces a reproducible, secret-free JSON manifest capturing the exact Git SHA,
-schema v34 / RLS posture, unified launch-readiness verdict, and SHA-256 digests
+schema v35 / RLS posture, unified launch-readiness verdict, and SHA-256 digests
 of critical deployment, security, workflow, and runtime files.
 
 Usage:
@@ -51,7 +51,20 @@ CRITICAL_RELEASE_ARTIFACTS: tuple[str, ...] = (
     ".github/workflows/cloud_production.yml",
     "ai_earn/storage/postgres_schema.py",
     "ai_earn/migrations/v34.py",
+    "ai_earn/migrations/v35.py",
     "ai_earn/state_storage.py",
+    "ai_earn/ai_assistant.py",
+    "ai_earn/ai_api.py",
+    "ai_earn/service_workspace.py",
+    "tests/test_workspace_http_e2e.py",
+    "tests/test_frontend_spa.py",
+    "ai_earn/development_engine/engine.py",
+    "ai_earn/development_engine/tools.py",
+    "ai_earn/development_engine/store.py",
+    "ai_earn/development_engine/worker.py",
+    "ai_earn/development_engine/runtime.py",
+    "ai_earn/development_engine/sandbox.py",
+    "tests/test_ai_tool_execution.py",
     "ai_earn/product_specification_model.py",
     "ai_earn/product_specifications.py",
     "ai_earn/product_factory.py",
@@ -61,7 +74,10 @@ CRITICAL_RELEASE_ARTIFACTS: tuple[str, ...] = (
     "ai_earn/account_deletion.py",
     "ai_earn/data_export.py",
     "docs/API.md",
+    "docs/AI_ASSISTANT.md",
+    "docs/AI_DEVELOPMENT_ENGINE.md",
     "docs/STATE_MIGRATIONS.md",
+    "docs/TESTING.md",
     "docs/USER_GUIDE.md",
     "README.md",
     "dashboard/app.html",

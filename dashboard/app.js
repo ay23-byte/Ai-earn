@@ -1589,23 +1589,160 @@ function initWorkspaceCrud() {
   });
 }
 
-async function aiPost(path, payload) {
-  return apiJson(path, {
+const aiOperationKeyCache = new Map();
+let aiToolCatalog = [];
+let lastAiToolPreview = null;
+let aiDispatchEnabled = false;
+
+function aiOperationKey(scope, identity) {
+  const cacheKey = String(scope) + ":" + String(identity);
+  if (aiOperationKeyCache.has(cacheKey)) return aiOperationKeyCache.get(cacheKey);
+  const storageKey = "earn_ai_idempotency:" + cacheKey;
+  let key = "";
+  try { key = sessionStorage.getItem(storageKey) || ""; } catch (_) {}
+  if (!key) {
+    key = liveIdempotencyKey();
+    try { sessionStorage.setItem(storageKey, key); } catch (_) {}
+  }
+  aiOperationKeyCache.set(cacheKey, key);
+  return key;
+}
+
+function clearAiOperationKey(scope, identity) {
+  const cacheKey = String(scope) + ":" + String(identity);
+  aiOperationKeyCache.delete(cacheKey);
+  try { sessionStorage.removeItem("earn_ai_idempotency:" + cacheKey); } catch (_) {}
+}
+
+function aiStableJson(value) {
+  if (Array.isArray(value)) return "[" + value.map(aiStableJson).join(",") + "]";
+  if (value && typeof value === "object") {
+    return "{" + Object.keys(value).sort().map((key) => JSON.stringify(key) + ":" + aiStableJson(value[key])).join(",") + "}";
+  }
+  return JSON.stringify(value);
+}
+
+async function aiRequestFingerprint(value) {
+  const source = aiStableJson(value);
+  if (window.crypto && window.crypto.subtle && window.TextEncoder) {
+    try {
+      const bytes = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
+      return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    } catch (_) {}
+  }
+  let hash = 2166136261;
+  for (let index = 0; index < source.length; index += 1) {
+    hash ^= source.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return "fallback-" + (hash >>> 0).toString(16) + "-" + source.length;
+}
+
+function pendingAiToolOperation() {
+  try {
+    const raw = sessionStorage.getItem("earn_ai_pending_tool_operation");
+    const value = raw ? JSON.parse(raw) : null;
+    return value && typeof value === "object" ? value : null;
+  } catch (_) { return null; }
+}
+
+function savePendingAiToolOperation(value) {
+  try { sessionStorage.setItem("earn_ai_pending_tool_operation", JSON.stringify(value)); } catch (_) {}
+}
+
+function clearPendingAiToolOperation(fingerprint) {
+  const current = pendingAiToolOperation();
+  if (fingerprint && current && current.fingerprint !== fingerprint) return;
+  try { sessionStorage.removeItem("earn_ai_pending_tool_operation"); } catch (_) {}
+}
+
+async function aiPost(path, payload, operationKey) {
+  const requestBody = payload || {};
+  const requestFingerprint = await aiRequestFingerprint({ path, payload: requestBody });
+  const key = operationKey || aiOperationKey("auto-post", requestFingerprint);
+  const result = await apiJson(path, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-CSRF-Token": apiState.csrf, "Idempotency-Key":liveIdempotencyKey() },
-    body: JSON.stringify(payload || {}),
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRF-Token": apiState.csrf,
+      "Idempotency-Key": key,
+    },
+    body: JSON.stringify(requestBody),
   });
+  // A completed response starts a new user intent next time; network/HTTP
+  // failures keep the key so an unchanged retry cannot become a new action.
+  if (!operationKey) clearAiOperationKey("auto-post", requestFingerprint);
+  return result;
 }
 
 function aiPrint(id, value) {
   const el = $(id);
-  if (el) el.textContent = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  if (!el) return;
+  el.hidden = false;
+  el.textContent = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+}
+
+function aiTimestamp(value) {
+  const seconds = Number(value);
+  return Number.isFinite(seconds) && seconds > 0 ? new Date(seconds * 1000).toLocaleString() : "—";
+}
+
+function renderAiDevelopmentProposals(items) {
+  const list = $("aiDevelopmentProposalList");
+  if (!list) return;
+  if (!items.length) {
+    list.innerHTML = '<div class="empty">No development approval proposals.</div>';
+    return;
+  }
+  list.innerHTML = items.map((item) => {
+    const state = item.effective_status || item.status || "unknown";
+    const action = item.action === "delete_file" ? "Delete file" : "Apply repair";
+    const decisionButtons = state === "pending"
+      ? '<button class="button primary" type="button" data-ai-proposal-decision="approved" data-ai-proposal-id="' + escapeHtml(item.id) + '">' + escapeHtml(action === "Delete file" ? "Approve & delete" : "Approve & apply repair") + '</button><button class="button ghost" type="button" data-ai-proposal-decision="rejected" data-ai-proposal-id="' + escapeHtml(item.id) + '">Reject</button><button class="button ghost" type="button" data-ai-proposal-decision="revoked" data-ai-proposal-id="' + escapeHtml(item.id) + '">Revoke</button>'
+      : (state === "expired" ? '<button class="button ghost" type="button" data-ai-proposal-decision="revoked" data-ai-proposal-id="' + escapeHtml(item.id) + '">Withdraw expired proposal</button>' : "");
+    const exactChanges = JSON.stringify(item.expected_changes || item.changes || [], null, 2);
+    const risks = Array.isArray(item.risks) ? item.risks.map((risk) => "• " + String(risk)).join("\n") : "No additional risks listed.";
+    const review = '<details class="ai-proposal-review"><summary>Review exact stored change set and risks</summary><pre class="ai-output">' + escapeHtml(exactChanges + "\n\nRisks:\n" + risks) + '</pre></details>';
+    const context = escapeHtml(item.summary || "No summary supplied.") + " · revision " + escapeHtml(String(item.workspace_revision)) + " · expires " + escapeHtml(aiTimestamp(item.expires_at));
+    const costs = "External services: " + escapeHtml(JSON.stringify(item.external_services || [])) + " · estimated cost: " + escapeHtml(String(item.estimated_cost_paise || 0)) + " paise";
+    return '<article class="live-record ai-lifecycle-record" data-ai-proposal-card="' + escapeHtml(item.id) + '"><div class="live-record-main"><strong>' + escapeHtml(action) + ' · ' + escapeHtml(state) + '</strong><small>' + context + '</small><p>' + costs + '</p>' + review + '</div><div class="live-record-actions">' + decisionButtons + '</div></article>';
+  }).join("");
+}
+
+function renderAiExecutionHistory(items) {
+  const list = $("aiExecutionHistory");
+  if (!list) return;
+  if (!items.length) {
+    list.innerHTML = '<div class="empty">No tool executions recorded yet.</div>';
+    return;
+  }
+  list.innerHTML = items.map((item) => {
+    const status = item.status || "unknown";
+    const jobState = item.job_state || "";
+    const target = item.target && typeof item.target === "object" ? item.target : {};
+    const targetText = [target.project_id && ("project " + target.project_id), target.job_id && ("job " + target.job_id), target.path && ("path " + target.path)].filter(Boolean).join(" · ");
+    const buildTool = item.tool_name === "development.submit_build" || item.tool_name === "development.rerun_tests";
+    const activeJob = ["queued", "preparing", "building", "testing", "repair_required", "awaiting_approval"].includes(jobState);
+    const canCancel = status === "running" || (buildTool && status === "succeeded" && activeJob);
+    const detailButton = '<button class="button ghost" type="button" data-ai-execution-detail="' + escapeHtml(item.execution_id) + '">Details</button>';
+    const cancelButton = canCancel ? '<button class="button ghost" type="button" data-ai-execution-cancel="' + escapeHtml(item.execution_id) + '">Request cancel</button>' : "";
+    const summary = item.result_summary ? JSON.stringify(item.result_summary) : "Result available in details.";
+    const error = item.error && item.error.message ? " · " + item.error.message : "";
+    const stateLine = jobState ? " · build " + jobState : "";
+    return '<article class="live-record ai-lifecycle-record"><div class="live-record-main"><strong>' + escapeHtml(item.tool_name || "Tool") + ' · ' + escapeHtml(status) + escapeHtml(stateLine) + (item.cancel_requested ? " · cancellation requested" : "") + '</strong><small>' + escapeHtml(aiTimestamp(item.created_at)) + (targetText ? " · " + escapeHtml(targetText) : "") + '</small><div class="muted">' + escapeHtml(summary + error) + '</div></div><div class="live-record-actions">' + detailButton + cancelButton + '</div></article>';
+  }).join("");
 }
 
 async function refreshAiWorkspace(showErrors) {
   if (!apiState.account) return;
   try {
-    const [status, queue] = await Promise.all([apiJson("/api/v1/ai/status"), apiJson("/api/v1/ai/approvals?limit=50")]);
+    const status = await apiJson("/api/v1/ai/status");
+    const hasExecutionLedger = Number(status.schema_version || 0) >= 35;
+    const [queue, executions, proposals] = await Promise.all([
+      apiJson("/api/v1/ai/approvals?limit=50"),
+      hasExecutionLedger ? apiJson("/api/v1/ai/executions?limit=50") : Promise.resolve({ items: [] }),
+      apiJson("/api/v1/ai/development/proposals?limit=50"),
+    ]);
     const p = status.provider || {};
     setText("aiProviderInfo", (p.provider || "unknown") + " · " + (p.mode || "") + " · " + (p.model || ""));
     setText("aiProviderStatus", status.provider_available ? "Available" : "Unavailable");
@@ -1619,29 +1756,46 @@ async function refreshAiWorkspace(showErrors) {
     }
     const usage = status.usage || {};
     setText("aiProviderUsage", usage.calls === undefined ? "Provider usage is not available." : ("Recorded local calls: " + usage.calls + " · tokens: " + (usage.total_tokens || 0)));
-    const pending = (queue.items || []).filter((x) => x.effective_status === "pending").length;
-    setText("aiCount", pending + " pending / " + (queue.count || 0) + " total");
+    const approvals = queue.items || [];
+    const pending = approvals.filter((x) => x.effective_status === "pending").length;
+    setText("aiCount", pending + " pending / " + (queue.count || approvals.length) + " total");
+    const executionItems = executions.items || [];
+    const active = executionItems.filter((x) => x.status === "running" || ["queued", "preparing", "building", "testing"].includes(x.job_state)).length;
+    setText("aiExecutionCount", String(executionItems.length) + " recent");
+    setText("aiExecutionStatus", active + " active dispatch/build job(s)");
     const stopped = !!status.emergency_stopped;
     setText("emergencyState", stopped ? "STOPPED" : "Clear");
-    setText("emergencyStatus", stopped ? "Approval requests and decisions blocked" : "AI tool execution is disabled");
+    setText("emergencyStatus", stopped ? "New dispatch and approval decisions blocked" : (status.authenticated_tool_execution_enabled ? "Authenticated local dispatch available" : "No executable tool dispatch available"));
+    aiToolCatalog = Array.isArray(status.tools) ? status.tools : [];
+    aiDispatchEnabled = !!status.authenticated_tool_execution_enabled;
     const select = $("aiToolName");
     if (select) {
       const old = select.value;
-      select.innerHTML = '<option value="">Choose a tool preview</option>' + (status.tools || []).map((t) => '<option value="' + escapeHtml(t.name) + '">' + escapeHtml(t.name) + " · " + escapeHtml(t.scope) + " · " + (t.execution_available ? "executable" : "preview-only") + "</option>").join("");
+      select.innerHTML = '<option value="">Choose an implemented tool</option>' + aiToolCatalog.map((tool) => '<option value="' + escapeHtml(tool.name) + '">' + escapeHtml(tool.name) + " · " + escapeHtml(tool.scope) + "</option>").join("");
       if (old) select.value = old;
+    }
+    const selected = aiToolCatalog.find((tool) => select && tool.name === select.value);
+    setText("aiToolSchemaHelp", selected ? (selected.description + "\n\nParameters:\n" + JSON.stringify(selected.parameters || {}, null, 2)) : "Choose an implemented tool to view its strict parameter schema.");
+    const runButton = $("aiRunToolButton");
+    if (runButton) runButton.disabled = !status.authenticated_tool_execution_enabled || !select || !select.value;
+    renderAiDevelopmentProposals(proposals.items || []);
+    renderAiExecutionHistory(executionItems);
+    const pendingTool = pendingAiToolOperation();
+    if (pendingTool && pendingTool.execution_id) {
+      const completed = executionItems.find((item) => item.execution_id === pendingTool.execution_id && item.status !== "running");
+      if (completed) clearPendingAiToolOperation(pendingTool.fingerprint);
     }
     const list = $("aiApprovalList");
     if (list) {
-      const items = queue.items || [];
-      list.innerHTML = items.length ? items.map((item) => {
+      list.innerHTML = approvals.length ? approvals.map((item) => {
         let args = {};
         try { args = JSON.parse(item.args_json || "{}"); } catch (_) {}
         const state = item.effective_status || item.status || "unknown";
         const buttons = state === "pending"
-          ? '<button class="button ghost" type="button" data-ai-decision="approved" data-ai-id="' + escapeHtml(item.id) + '">Approve</button><button class="button ghost" type="button" data-ai-decision="rejected" data-ai-id="' + escapeHtml(item.id) + '">Reject</button>'
-          : (state === "approved" ? '<button class="button ghost" type="button" data-ai-revoke="1" data-ai-id="' + escapeHtml(item.id) + '">Revoke approval</button>' : "");
-        return '<article class="live-record"><div class="live-record-main"><strong>' + escapeHtml(item.tool_name || "Approval") + "</strong><small>" + escapeHtml(state) + " · expires " + escapeHtml(String(item.expires_at || "")) + '</small><div class="live-record-details"><span>' + escapeHtml(JSON.stringify(args)) + '</span></div></div><div class="live-record-actions">' + buttons + "</div></article>";
-      }).join("") : '<div class="empty">No approval records yet.</div>';
+          ? '<button class="button ghost" type="button" data-ai-decision="approved" data-ai-id="' + escapeHtml(item.id) + '">Record approval</button><button class="button ghost" type="button" data-ai-decision="rejected" data-ai-id="' + escapeHtml(item.id) + '">Reject</button>'
+          : (state === "approved" ? '<button class="button ghost" type="button" data-ai-revoke="1" data-ai-id="' + escapeHtml(item.id) + '">Revoke consent</button>' : "");
+        return '<article class="live-record"><div class="live-record-main"><strong>' + escapeHtml(item.tool_name || "Consent record") + '</strong><small>' + escapeHtml(state) + " · expires " + escapeHtml(aiTimestamp(item.expires_at)) + '</small><div class="live-record-details"><span>' + escapeHtml(JSON.stringify(args)) + '</span><small>Consent only · no tool action was executed</small></div></div><div class="live-record-actions">' + buttons + "</div></article>";
+      }).join("") : '<div class="empty">No legacy consent records.</div>';
     }
   } catch (err) {
     if (showErrors !== false) showToast(err.message, "error");
@@ -1652,14 +1806,27 @@ function clearAiWorkspace() {
   setText("aiProviderInfo", "Sign in to inspect local provider");
   setText("aiProviderStatus", "—");
   setText("aiCount", "—");
+  setText("aiExecutionCount", "—");
+  setText("aiExecutionStatus", "Persisted owner-scoped history");
   setText("emergencyState", "—");
   setText("emergencyStatus", "Safety control");
   const list = $("aiApprovalList");
-  if (list) list.innerHTML = '<div class="empty">Sign in to load your approvals.</div>';
+  if (list) list.innerHTML = '<div class="empty">Sign in to load consent history.</div>';
+  const proposals = $("aiDevelopmentProposalList");
+  if (proposals) proposals.innerHTML = '<div class="empty">Sign in to load development proposals.</div>';
+  const executions = $("aiExecutionHistory");
+  if (executions) executions.innerHTML = '<div class="empty">Sign in to load execution history.</div>';
+  const detail = $("aiExecutionDetail");
+  if (detail) { detail.hidden = true; detail.textContent = "No execution selected."; }
+  aiToolCatalog = [];
+  aiDispatchEnabled = false;
+  lastAiToolPreview = null;
+  const run = $("aiRunToolButton");
+  if (run) run.disabled = true;
   const tools = $("aiToolName");
   if (tools) tools.innerHTML = '<option value="">Load tools after sign-in</option>';
   aiPrint("aiChatOutput", "No AI response yet.");
-  aiPrint("aiProposalOutput", "No proposal prepared.");
+  aiPrint("aiProposalOutput", "No preview prepared.");
   const providerForm = $("aiProviderForm");
   if (providerForm) providerForm.dataset.loaded = "";
   const provider = $("aiProviderSelect"), model = $("aiProviderModel"), endpoint = $("aiProviderBaseUrl");
@@ -1675,16 +1842,14 @@ function initAiWorkspace() {
     providerForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (!apiState.account) { showToast("Sign in to configure the AI provider.", "error"); return; }
-      const provider = $("aiProviderSelect").value, model = $("aiProviderModel").value.trim(), base_url = provider==="ollama" ? $("aiProviderBaseUrl").value.trim() : "";
+      const provider = $("aiProviderSelect").value, model = $("aiProviderModel").value.trim(), base_url = provider === "ollama" ? $("aiProviderBaseUrl").value.trim() : "";
       if (!model) { showToast("Enter a model name.", "error"); return; }
       try {
         await aiPost("/api/v1/ai/provider", { provider, model, base_url });
         providerForm.dataset.loaded = "";
         showToast("Local AI provider settings saved.", "success");
         await refreshAiWorkspace(false);
-      } catch (err) {
-        showToast(err.message, "error");
-      }
+      } catch (err) { showToast(err.message, "error"); }
     });
   }
   const providerSelect = $("aiProviderSelect"), providerModel = $("aiProviderModel");
@@ -1699,7 +1864,7 @@ function initAiWorkspace() {
     chat.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (!apiState.account) { showToast("Sign in to use the AI assistant.", "error"); return; }
-      aiPrint("aiChatOutput", "Generating draft…");
+      aiPrint("aiChatOutput", "Generating unverified draft…");
       try {
         const payload = { prompt: $("aiPrompt").value.trim() };
         if ($("aiExternalContent").value.trim()) payload.external_content = $("aiExternalContent").value;
@@ -1711,21 +1876,130 @@ function initAiWorkspace() {
       }
     });
   }
+  const parseToolArgs = () => {
+    let args;
+    try { args = JSON.parse($("aiToolArgs").value); } catch (_) { throw new Error("Arguments must be valid JSON."); }
+    if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("Arguments must be a JSON object.");
+    return args;
+  };
+  const previewToolRequest = async () => {
+    const tool_name = $("aiToolName").value;
+    const args = parseToolArgs();
+    if (!tool_name) throw new Error("Choose an implemented tool first.");
+    const fingerprint = await aiRequestFingerprint({ tool_name, args });
+    const result = await aiPost("/api/v1/ai/previews", { tool_name, args });
+    lastAiToolPreview = { tool_name, fingerprint, preview: result.preview };
+    aiPrint("aiProposalOutput", result.preview);
+    const status = await apiJson("/api/v1/ai/status");
+    const run = $("aiRunToolButton");
+    if (run) run.disabled = !result.preview.execution_available || !status.authenticated_tool_execution_enabled;
+    return { tool_name, args, fingerprint, preview: result.preview };
+  };
   if (proposal) {
     proposal.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (!apiState.account) { showToast("Sign in to prepare a tool preview.", "error"); return; }
-      let args;
-      try { args = JSON.parse($("aiToolArgs").value); } catch (_) { showToast("Arguments must be valid JSON.", "error"); return; }
-      if (!args || typeof args !== "object" || Array.isArray(args)) { showToast("Arguments must be a JSON object.", "error"); return; }
       try {
-        const result = await aiPost("/api/v1/ai/proposals", { tool_name: $("aiToolName").value, args });
-        aiPrint("aiProposalOutput", result.proposal);
-        await refreshAiWorkspace(false);
+        const result = await previewToolRequest();
+        if (!result.preview.execution_available) showToast("This catalog entry is preview-only and has no execution handler.", "info");
       } catch (err) {
         aiPrint("aiProposalOutput", err.message);
         showToast(err.message, "error");
       }
+    });
+  }
+  const runTool = $("aiRunToolButton");
+  if (runTool) {
+    runTool.addEventListener("click", async () => {
+      if (!apiState.account) { showToast("Sign in to run a development tool.", "error"); return; }
+      let request;
+      try { request = await previewToolRequest(); }
+      catch (err) { aiPrint("aiProposalOutput", err.message); showToast(err.message, "error"); return; }
+      if (!request.preview.execution_available) { showToast("This tool has no execution implementation.", "error"); return; }
+      const expected = request.preview.expected_changes || {};
+      const confirmText = "Run " + request.tool_name + " for " + JSON.stringify(request.preview.args) + "?\n\nExpected changes: " + JSON.stringify(expected) + "\n\nThis dispatch is owner-scoped and audited. It cannot publish, send externally, spend money, or run generated code in the app process.";
+      if (!window.confirm(confirmText)) return;
+      const pending = pendingAiToolOperation();
+      const operationKey = pending && pending.fingerprint === request.fingerprint && pending.key
+        ? pending.key
+        : aiOperationKey("tool-execution", request.fingerprint);
+      savePendingAiToolOperation({ fingerprint: request.fingerprint, key: operationKey, execution_id: pending && pending.fingerprint === request.fingerprint ? pending.execution_id : null });
+      runTool.disabled = true;
+      try {
+        const result = await aiPost("/api/v1/ai/development/tools", { tool_name: request.tool_name, args: request.args }, operationKey);
+        const execution = result.execution;
+        if (execution && execution.execution_id) {
+          if (["running", "failed", "timed_out"].includes(execution.status)) {
+            savePendingAiToolOperation({ fingerprint: request.fingerprint, key: operationKey, execution_id: execution.execution_id });
+          } else {
+            clearPendingAiToolOperation(request.fingerprint);
+            clearAiOperationKey("tool-execution", request.fingerprint);
+          }
+        }
+        aiPrint("aiProposalOutput", execution);
+        showToast(execution && execution.status === "succeeded" ? "Tool dispatch completed; inspect the result and any build job state." : "Tool dispatch recorded; inspect execution history for its status.", execution && ["failed", "timed_out"].includes(execution.status) ? "error" : "success");
+        await refreshAiWorkspace(false);
+      } catch (err) {
+        aiPrint("aiProposalOutput", err.message);
+        showToast(err.message + " If the result is uncertain, retry the same request before changing its arguments.", "error");
+      } finally {
+        runTool.disabled = !apiState.account || !aiDispatchEnabled || !$("aiToolName").value;
+      }
+    });
+  }
+  const select = $("aiToolName");
+  if (select) select.addEventListener("change", () => {
+    lastAiToolPreview = null;
+    const tool = aiToolCatalog.find((item) => item.name === select.value);
+    setText("aiToolSchemaHelp", tool ? (tool.description + "\n\nParameters:\n" + JSON.stringify(tool.parameters || {}, null, 2)) : "Choose an implemented tool to view its strict parameter schema.");
+    if (runTool) runTool.disabled = true;
+  });
+  const proposalList = $("aiDevelopmentProposalList");
+  if (proposalList) {
+    proposalList.addEventListener("click", async (e) => {
+      const button = e.target.closest("[data-ai-proposal-decision]");
+      if (!button) return;
+      const id = button.dataset.aiProposalId, decision = button.dataset.aiProposalDecision;
+      const card = button.closest("[data-ai-proposal-card]");
+      const review = card && card.querySelector("details.ai-proposal-review");
+      if (decision !== "revoked" && review && !review.open) {
+        showToast("Open and review the exact stored change set before deciding.", "error");
+        review.focus();
+        return;
+      }
+      const verb = decision === "approved" ? "APPROVE AND APPLY" : decision === "rejected" ? "reject" : "revoke";
+      if (!window.confirm("Confirm: " + verb + " this owner-scoped proposal? The stored change set and revision are fixed; approval may modify local project files. No external service or spend is involved.")) return;
+      const opKey = aiOperationKey("proposal-decision", id + ":" + decision);
+      try {
+        await aiPost("/api/v1/ai/development/proposals/" + encodeURIComponent(id) + "/decision", { decision, confirmed: true }, opKey);
+        clearAiOperationKey("proposal-decision", id + ":" + decision);
+        showToast("Development proposal " + decision + ".", "success");
+        await refreshAiWorkspace(false);
+      } catch (err) { showToast(err.message, "error"); }
+    });
+  }
+  const executions = $("aiExecutionHistory");
+  if (executions) {
+    executions.addEventListener("click", async (e) => {
+      const detailButton = e.target.closest("[data-ai-execution-detail]");
+      const cancelButton = e.target.closest("[data-ai-execution-cancel]");
+      if (detailButton) {
+        try {
+          const result = await apiJson("/api/v1/ai/executions/" + encodeURIComponent(detailButton.dataset.aiExecutionDetail));
+          aiPrint("aiExecutionDetail", result.execution);
+        } catch (err) { showToast(err.message, "error"); }
+        return;
+      }
+      if (!cancelButton) return;
+      const id = cancelButton.dataset.aiExecutionCancel;
+      if (!window.confirm("Request cancellation for this execution/build job? An adapter call may finish before it observes cancellation; the final state will be shown in history.")) return;
+      const opKey = aiOperationKey("execution-cancel", id);
+      try {
+        const result = await aiPost("/api/v1/ai/executions/" + encodeURIComponent(id) + "/cancel", {}, opKey);
+        clearAiOperationKey("execution-cancel", id);
+        showToast("Cancellation status: " + (result.execution.status || "recorded") + ".", "success");
+        await refreshAiWorkspace(false);
+      } catch (err) { showToast(err.message, "error"); }
     });
   }
   if (list) {
@@ -1735,16 +2009,20 @@ function initAiWorkspace() {
       const id = (decision || revoke).dataset.aiId;
       if (decision) {
         const action = decision.dataset.aiDecision;
-        if (!window.confirm((action === "approved" ? "Approve" : "Reject") + " this consequential request? This records your decision but does not execute the action.")) return;
+        if (!window.confirm((action === "approved" ? "Record approval" : "Reject") + " this legacy consent request? This does not authorize or execute a tool action.")) return;
         try {
-          await aiPost("/api/v1/ai/approvals/" + encodeURIComponent(id) + "/decision", { decision: action, confirmed: true });
-          showToast("Approval decision recorded.", "success");
+          const opKey = aiOperationKey("legacy-approval", id + ":" + action);
+          await aiPost("/api/v1/ai/approvals/" + encodeURIComponent(id) + "/decision", { decision: action, confirmed: true }, opKey);
+          clearAiOperationKey("legacy-approval", id + ":" + action);
+          showToast("Legacy consent decision recorded; no tool was executed.", "success");
         } catch (err) { showToast(err.message, "error"); }
       } else {
-        if (!window.confirm("Revoke this approval?")) return;
+        if (!window.confirm("Revoke this legacy consent record?")) return;
         try {
-          await aiPost("/api/v1/ai/approvals/" + encodeURIComponent(id) + "/revoke", {});
-          showToast("Approval revoked.", "success");
+          const opKey = aiOperationKey("legacy-revoke", id);
+          await aiPost("/api/v1/ai/approvals/" + encodeURIComponent(id) + "/revoke", {}, opKey);
+          clearAiOperationKey("legacy-revoke", id);
+          showToast("Legacy consent record revoked.", "success");
         } catch (err) { showToast(err.message, "error"); }
       }
       await refreshAiWorkspace(false);
@@ -1752,11 +2030,13 @@ function initAiWorkspace() {
   }
   const refresh = $("aiRefreshButton");
   if (refresh) refresh.addEventListener("click", () => refreshAiWorkspace(true));
+  const refreshExecutions = $("aiRefreshExecutionsButton");
+  if (refreshExecutions) refreshExecutions.addEventListener("click", () => refreshAiWorkspace(true));
   const stop = $("aiEmergencyStop");
   if (stop) {
     stop.addEventListener("click", async () => {
       if (!apiState.account) { showToast("Sign in first.", "error"); return; }
-      if (!window.confirm("Activate emergency stop?")) return;
+      if (!window.confirm("Activate emergency stop? New AI tool dispatch and approval decisions will be blocked. Work already completed is not undone.")) return;
       try {
         await aiPost("/api/v1/ai/emergency/stop", { confirmed: true, reason: "Activated from Earn OS dashboard" });
         showToast("Emergency stop activated.", "success");

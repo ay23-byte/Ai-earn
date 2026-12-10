@@ -425,6 +425,21 @@ class DevelopmentEngine:
                 expected_revision=revision,
             )
 
+    def list_proposals(self, tenant_id: str, actor_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
+        tenant_id = validate_identifier(tenant_id, "tenant id")
+        actor_id = validate_actor_id(actor_id)
+        proposals = self.store.list_proposals(tenant_id, limit=limit)
+        for proposal in proposals:
+            self.store.audit(
+                tenant_id,
+                proposal["project_id"],
+                actor_id,
+                "proposal_history_read",
+                resource_id=proposal["id"],
+                details={"proposal_type": proposal["proposal_type"], "status": proposal["effective_status"]},
+            )
+        return proposals
+
     def get_proposal(self, tenant_id: str, proposal_id: str, actor_id: str) -> dict[str, Any]:
         tenant_id = validate_identifier(tenant_id, "tenant id")
         actor_id = validate_actor_id(actor_id)
@@ -435,7 +450,7 @@ class DevelopmentEngine:
             actor_id,
             "proposal_inspected",
             resource_id=proposal_id,
-            details={"proposal_type": proposal["proposal_type"], "status": proposal["status"]},
+            details={"proposal_type": proposal["proposal_type"], "status": proposal["effective_status"]},
         )
         return proposal
 
@@ -453,8 +468,8 @@ class DevelopmentEngine:
         tenant_id = validate_identifier(tenant_id, "tenant id")
         approver_id = validate_actor_id(approver_id)
         proposal = self.store.get_proposal(tenant_id, proposal_id)
-        if proposal["status"] != "pending":
-            raise InvalidTransitionError("Proposal is no longer pending approval.")
+        if proposal["effective_status"] != "pending":
+            raise InvalidTransitionError("Proposal is no longer pending approval or has expired.")
         if proposal["created_by"] == approver_id:
             raise ApprovalRequiredError("A second, distinct approver is required.")
         changes = self._normalize_changes(proposal["changes"])
@@ -491,6 +506,11 @@ class DevelopmentEngine:
         approver_id = validate_actor_id(approver_id)
         self.store.get_proposal(tenant_id, proposal_id)
         return self.store.reject_proposal(tenant_id, proposal_id, approver_id)
+
+    def revoke_proposal(self, tenant_id: str, proposal_id: str, actor_id: str) -> dict[str, Any]:
+        tenant_id = validate_identifier(tenant_id, "tenant id")
+        actor_id = validate_actor_id(actor_id)
+        return self.store.revoke_proposal(tenant_id, proposal_id, actor_id)
 
     def version_history(
         self,

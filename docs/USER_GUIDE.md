@@ -1,10 +1,10 @@
-# User Guide — Ai-earn (2026-12-07, Schema v34 candidate)
+# User Guide — Ai-earn (2026-12-10, Schema v35 candidate)
 
 > **Safety Notice:** Current-main CI passed isolated Compose staging smoke/failover checks, and the readiness gate reports `ready_for_controlled_staging_soak: true`. This is a readiness decision, not proof of a remote staging deployment or sustained soak. **Live payments remain blocked (`live_blocked: true`)** until M11 human sign-off (`docs/PRODUCTION_READINESS.md`). Any sandbox or local invoice/payment record is **unverified** until settled and explicitly confirmed against external evidence.
 >
 > **Current-main status:** PR #122 is merged at `9872a620d9498a261b797c1b2d732b0796fcb73b`; exact-SHA CI passed all six Python jobs and all three Cloud Staging jobs. Production infrastructure is unprovisioned; the external pentest has not been performed; physical Windows/NVDA and human accessibility walkthroughs are incomplete; the real-user pilot is incomplete; and M11 is unsigned. Public launch remains not ready. See `docs/CURRENT_RELEASE_CHECKPOINT.md`; this guide does not certify a release or authorize deployment.
 >
-> **Candidate scope:** This working-tree guide documents schema v34 (`LATEST_SCHEMA_VERSION = 34`) and the Spec Studio workflow. The linked main-branch checkpoint remains a v33 baseline until this candidate is merged and separately released; do not treat this candidate as deployment authorization.
+> **Candidate scope:** This working-tree guide documents schema v35, the v34 Spec Studio workflow, and Prompt 6's explicitly authenticated isolated-development tool dispatch. The linked main-branch checkpoint remains a v33 baseline until this candidate is reviewed, merged, and separately released; do not treat this candidate as deployment authorization. Generic business approvals remain consent-only, and production/payment actions remain disabled.
 
 ## Quick start (POSIX)
 
@@ -15,7 +15,7 @@ mkdir -m 700 ~/.ai-earn-private
 export AI_EARN_AUTH_DB=~/.ai-earn-private/auth.sqlite3
 export AI_EARN_STATE_DB=~/.ai-earn-private/state.sqlite3
 .venv/bin/python -m ai_earn auth register   # hidden password, save one-time code
-.venv/bin/python -m ai_earn tracker init    # type YES, creates state.sqlite3 + 33 before-v*.sqlite3 (v2→v34)
+.venv/bin/python -m ai_earn tracker init    # type YES, creates state.sqlite3 + 34 before-v*.sqlite3 (v2→v35)
 .venv/bin/python -m ai_earn serve           # starts loopback dashboard on http://127.0.0.1:8765/
 ```
 
@@ -51,11 +51,11 @@ When connecting to a hosted staging/pilot Cloud API (`AI_EARN_STORAGE_BACKEND=po
 - **Provider sandbox (v21):** `31` create order (amount INR, generates `order_...` sandbox), `32` list (provider/status filters), `33` webhook (paste JSON + sig, verified HMAC raw-body before parse, amount binding, idempotent event_id).
 - **Connectors (v22):** `46` list (gmail/drive/github/manual, stub sandbox), `47` fetch (choose gmail/drive/github, limit 1-100, bounded normalize, throttle 10/min), `48` import via connector (choose connector + prefix 1-64, limit, `import_from_connector` idempotent, manual fallback).
 - **Analytics (v22):** `42` summary (funnel+conversion+MRR+workload all-time glance), `43` funnel (by-status in window), `44` MRR monthly (ledger income buckets UTC), `45` export CSV (1M cap, header metric,period_from,period_to,value,verification,note).
-- **AI assistant:** `34` lists tool previews (all `execution_available=false`), `35` records a consequential approval request, `36` lists approvals, `37` records an approved/rejected consent decision, `38` revokes a request, `39` generates an unverified draft, and `40` controls the approval stop. Choice `41` is disabled. Approval never executes a tool; chat/tool preview history is not persisted, while approval records are.
+- **AI assistant:** `34` lists generic tool previews, `35` records a consequential consent request, `36` lists approvals, `37` records an approved/rejected consent decision, `38` revokes a request, `39` generates an unverified draft, and `40` controls the approval stop. Choice `41` remains disabled. Generic business approvals never execute actions, and chat cannot dispatch tools. Explicit development-tool dispatch is available only through the authenticated dashboard/API when the isolated engine is configured; it writes to the v35 owner-scoped execution ledger. File deletion and repair are separate, revision-bound human decisions. Builds only run if the separate sandbox worker is configured and running.
 - **List services:** `10` → optional status filter draft/published/archived → pages 50.
 - **Manage service:** `11` → ID → 1 publish / 2 archive → YES (transitions `draft→published→archived` etc, `draft→archived` allowed).
 - **Portfolio:** `12` → 1 add item (service ID + title + description) / 2 list items (service filter, pages 50). Items are demo only, linked via FK `service_id`.
-- **Dashboard:** Run `python -m ai_earn serve` (`http://127.0.0.1:8765/`) for the live authenticated SPA dashboard, or export an offline read-only snapshot via `python -m ai_earn dashboard snapshot` (`data export` 50MB redacted owner-scoped / `data delete` `DELETE <8>` two-phase) and load it in `dashboard/connected.html`. The Spec Studio supports research, editable specifications saved as append-only API revisions, explicit approval, and queueing a factory job from the exact approved spec; queueing does not start generation. Pre-hardening v34 revisions display a warning because the legacy hash did not cover generation metadata; review it before continuing. Verify backup health with `python -m ai_earn health --json --with-backups` (`33` `before-v*.sqlite3` backups expected for this v34 candidate).
+- **Dashboard:** Run `python -m ai_earn serve` (`http://127.0.0.1:8765/`) for the live authenticated SPA dashboard, or export an offline read-only snapshot via `python -m ai_earn dashboard snapshot` (`data export` 50MB redacted owner-scoped / `data delete` `DELETE <8>` two-phase) and load it in `dashboard/connected.html`. The Spec Studio supports research, editable specifications saved as append-only API revisions, explicit approval, and queueing a factory job from the exact approved spec; queueing does not start generation. Pre-hardening v34 revisions display a warning because the legacy hash did not cover generation metadata; review it before continuing. The AI Development view explicitly dispatches only allow-listed workspace/build operations when an isolated development engine is configured; build jobs need a separately configured worker. Verify backup health with `python -m ai_earn health --json --with-backups` (`34` `before-v*.sqlite3` backups expected for this v35 candidate).
 - **Revenue CSV from the dashboard:** the current candidate quotes data fields, doubles embedded quotes, and neutralizes formula-like text from snapshots. CSV contains analytics/pipeline values, not proof of verified receipts or bank settlement. Review data before sharing; do not treat a CSV value as payment evidence.
 
 ## Troubleshooting with doctor

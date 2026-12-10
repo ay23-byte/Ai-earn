@@ -81,7 +81,8 @@ class FrontendSPAStructureTests(unittest.TestCase):
         self.assertIn("Ideas into drafts.", html)
         self.assertIn('class="ai-orbit-scene"', html)
         self.assertIn('class="ai-status-grid"', html)
-        self.assertIn("Approval records consent only; AI tool actions are not executed in this build.", html)
+        self.assertIn("Chat is text-only; tools run only after a separate authenticated dispatch", html)
+        self.assertIn("generic business approvals record consent only", html)
 
         # These IDs are updated by app.js; duplicate IDs can silently target
         # the wrong status card after the legacy rows are removed.
@@ -90,6 +91,8 @@ class FrontendSPAStructureTests(unittest.TestCase):
             "aiProviderInfo",
             "aiCount",
             "aiStatus",
+            "aiExecutionCount",
+            "aiExecutionStatus",
             "emergencyState",
             "emergencyStatus",
         ):
@@ -113,7 +116,7 @@ class FrontendSPAStructureTests(unittest.TestCase):
         self.assertIn('<option value="ollama">Local Ollama</option>', html)
         self.assertIn('value="http://127.0.0.1:11434"', html)
         self.assertIn('aiPost("/api/v1/ai/provider"', js)
-        self.assertIn('provider==="ollama"', js)
+        self.assertRegex(js, r'provider\s*===\s*"ollama"')
 
     def test_html_has_17_nav_links_with_hash_routes(self):
         html = APP_HTML.read_text(encoding="utf-8")

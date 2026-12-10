@@ -24,9 +24,9 @@ class TestPhase5ReleaseGate(unittest.TestCase):
     def test_evaluate_phase5_closure_passes_on_repo(self) -> None:
         report = evaluate_phase5_closure()
         self.assertTrue(report["ok"], json.dumps(report, indent=2))
-        self.assertEqual(report["checks"]["schema_parity"]["schema_version"], 34)
+        self.assertEqual(report["checks"]["schema_parity"]["schema_version"], 35)
         self.assertEqual(report["checks"]["schema_parity"]["auth_tables"], 4)
-        self.assertEqual(report["checks"]["schema_parity"]["state_tables"], 82)
+        self.assertEqual(report["checks"]["schema_parity"]["state_tables"], 83)
         self.assertTrue(report["checks"]["live_payments_gate"]["live_blocked"])
         self.assertFalse(report["checks"]["live_payments_gate"]["live_ready"])
         self.assertEqual(report["checks"]["phase5_artifacts"]["missing"], [])

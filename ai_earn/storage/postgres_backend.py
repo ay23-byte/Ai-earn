@@ -325,7 +325,7 @@ class PostgresAuthStorage:
 
 
 class PostgresStateStorage:
-    """Owner-isolated PostgreSQL state store with v34 schema parity, RLS, and SKIP LOCKED claims."""
+    """Owner-isolated PostgreSQL state store with current schema parity, RLS, and SKIP LOCKED claims."""
 
     def __init__(
         self,

@@ -163,6 +163,14 @@ from .migrations.v34 import (
     _V34_SPEC_JOB_BINDING_REVISION_IDX,
     _V34_SCHEMA,
 )
+from .migrations import v35 as _migration_v35
+from .migrations.v35 import (
+    _V35_APPROVAL_INDEX,
+    _V35_APPROVAL_SCHEMA,
+    _V35_EXECUTION_OWNER_INDEX,
+    _V35_EXECUTION_APPROVAL_INDEX,
+    _V35_SCHEMA,
+)
 from .migrations.v28 import (
     _V28_TAX_INDEX,
     _V28_BILLING_ID_INDEX,
@@ -211,10 +219,11 @@ _apply_v31 = _migration_v31.apply
 _apply_v32 = _migration_v32.apply
 _apply_v33 = _migration_v33.apply
 _apply_v34 = _migration_v34.apply
+_apply_v35 = _migration_v35.apply
 
 APPLICATION_ID = 0x41494533  # AIE3, distinct from the auth-only database.
 SCHEMA_VERSION = 1  # New files still bootstrap as version 1; upgrades are explicit.
-LATEST_SCHEMA_VERSION = 34
+LATEST_SCHEMA_VERSION = 35
 SUPPORTED_STATE_VERSIONS = frozenset(range(1, LATEST_SCHEMA_VERSION + 1))
 
 
@@ -740,6 +749,15 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
             ("specification_id", "TEXT", 1, 0), ("revision_id", "TEXT", 1, 0),
             ("revision_hash", "TEXT", 1, 0), ("created_at", "INTEGER", 1, 0),
         ]
+    if version >= 35:
+        expected_columns["ai_tool_executions"] = [
+            ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0), ("approval_id", "TEXT", 0, 0),
+            ("tool_name", "TEXT", 1, 0), ("args_json", "TEXT", 1, 0), ("operation_key", "TEXT", 1, 0),
+            ("request_hash", "BLOB", 1, 0), ("status", "TEXT", 1, 0), ("cancel_requested", "INTEGER", 1, 0),
+            ("timeout_seconds", "INTEGER", 1, 0), ("created_at", "INTEGER", 1, 0), ("started_at", "INTEGER", 1, 0),
+            ("finished_at", "INTEGER", 0, 0), ("result_json", "TEXT", 0, 0), ("error_code", "TEXT", 1, 0),
+            ("error_message", "TEXT", 1, 0),
+        ]
     if version >= 29:
         expected_columns["ai_provider_configs"] = [
             ("owner_id", "TEXT", 1, 1), ("provider", "TEXT", 1, 0), ("model", "TEXT", 1, 0), ("base_url", "TEXT", 1, 0), ("api_key_hash", "BLOB", 0, 0), ("created_at", "INTEGER", 1, 0), ("updated_at", "INTEGER", 1, 0),
@@ -878,6 +896,11 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
             ("index", "product_spec_events_revision_idx"),
             ("index", "product_spec_job_bindings_revision_idx"),
         ])
+    if version >= 35:
+        expected_objects.extend([
+            ("index", "ai_tool_executions_owner_idx"),
+            ("index", "ai_tool_executions_approval_idx"),
+        ])
     if version >= 29:
         expected_objects.append(("index", "ai_provider_configs_owner_idx"))
         expected_objects.append(("index", "ai_token_usage_owner_idx"))
@@ -938,6 +961,15 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
             ("product_spec_revisions_spec_idx", _V34_SPEC_REVISION_IDX),
             ("product_spec_events_revision_idx", _V34_SPEC_EVENT_REVISION_IDX),
             ("product_spec_job_bindings_revision_idx", _V34_SPEC_JOB_BINDING_REVISION_IDX),
+        ):
+            row = conn.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name=?", (idx_name,)).fetchone()
+            if row is None or row[0] != idx_sql:
+                raise StateStorageError("State database schema constraints are incompatible.")
+    if version >= 35:
+        for idx_name, idx_sql in (
+            ("ai_approvals_id_owner_idx", _V35_APPROVAL_INDEX),
+            ("ai_tool_executions_owner_idx", _V35_EXECUTION_OWNER_INDEX),
+            ("ai_tool_executions_approval_idx", _V35_EXECUTION_APPROVAL_INDEX),
         ):
             row = conn.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name=?", (idx_name,)).fetchone()
             if row is None or row[0] != idx_sql:
@@ -1155,7 +1187,14 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
     if version >= 21:
         schemas.append(_V21_SCHEMA)
     if version >= 22:
-        schemas.append(_V22_SCHEMA)
+        schemas.append(
+            {
+                "ai_approvals": _V35_APPROVAL_SCHEMA,
+                "ai_emergency": _V22_SCHEMA["ai_emergency"],
+            }
+            if version >= 35
+            else _V22_SCHEMA
+        )
     if version >= 23:
         schemas.append(_V23_SCHEMA)
     if version >= 24:
@@ -1178,6 +1217,8 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
         schemas.append(_V33_SCHEMA)
     if version >= 34:
         schemas.append(_V34_SCHEMA)
+    if version >= 35:
+        schemas.append(_V35_SCHEMA)
     for schema in schemas:
         for name, statement in schema.items():
             # v24 alters project_tasks via ALTER TABLE; sql formatting differs from CREATE literal, so rely on PRAGMA table_info instead
@@ -1453,6 +1494,7 @@ _CREATION_EVENTS = (
     (20, "invoices", "invoice", "invoice_created"),
     (21, "payment_provider_orders", "provider_order", "provider_order_created"),
     (22, "ai_approvals", "ai_approval", "ai_approval_created"),
+    (35, "ai_tool_executions", "ai_tool_execution", "ai_tool_execution_started"),
 )
 
 
@@ -1525,6 +1567,15 @@ def _check_terminal_transition_events(conn: sqlite3.Connection, version: int) ->
 # Versioned service-event transitions. These are consistency checks only; audit
 # events are not authenticated and identical cycles can be erased undetected.
 _MULTI_STEP_HISTORIES = (
+    (35, "ai_tool_executions", "ai_tool_execution", {
+        (None, "ai_tool_execution_started"): "running",
+        ("running", "ai_tool_execution_cancel_requested"): "running",
+        ("running", "ai_tool_execution_succeeded"): "succeeded",
+        ("running", "ai_tool_execution_failed"): "failed",
+        ("running", "ai_tool_execution_cancelled"): "cancelled",
+        ("running", "ai_tool_execution_timed_out"): "timed_out",
+        ("succeeded", "ai_tool_execution_cancel_requested"): "succeeded",
+    }),
     (7, "task_queue", "task_queue", {
         (None, "queue_enqueued"): "queued",
         ("queued", "queue_leased"): "leased",
@@ -1881,6 +1932,106 @@ def _check_product_specification_integrity(conn: sqlite3.Connection) -> None:
         raise StateStorageError("Product specification factory binding is inconsistent.")
 
 
+def _check_ai_tool_execution_integrity(conn: sqlite3.Connection) -> None:
+    """Validate execution status/result/audit consistency, not audit authenticity."""
+    rows = conn.execute(
+        "SELECT id,owner_id,tool_name,args_json,operation_key,request_hash,status,started_at,"
+        "finished_at,result_json,error_code,error_message "
+        "FROM ai_tool_executions"
+    )
+    for (ident, owner_id, tool_name, args_json, operation_key, request_hash, status,
+         started_at, finished_at, result_json, error_code, error_message) in rows:
+        try:
+            args = json.loads(args_json)
+            canonical_args = json.dumps(
+                args, ensure_ascii=True, separators=(",", ":"), sort_keys=True, allow_nan=False
+            )
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise StateStorageError("AI tool execution arguments are invalid.") from exc
+        if not isinstance(args, dict) or canonical_args != args_json:
+            raise StateStorageError("AI tool execution arguments are inconsistent.")
+        request_value = json.dumps(
+            [tool_name, canonical_args, None], ensure_ascii=True, separators=(",", ":")
+        )
+        request_payload = json.dumps(
+            ["ai_tool_execution", request_value], ensure_ascii=True, separators=(",", ":")
+        ).encode("ascii")
+        expected_hash = hashlib.sha256(request_payload).digest()
+        if expected_hash != request_hash:
+            raise StateStorageError("AI tool execution request binding is inconsistent.")
+        operation = conn.execute(
+            "SELECT request_hash,resource_type,resource_id FROM state_operations "
+            "WHERE owner_id=? AND operation_key=?",
+            (owner_id, operation_key),
+        ).fetchone()
+        # Early v35 development snapshots did not yet write the shared operation
+        # record; execute() repairs those rows on a same-key replay. If present,
+        # the record must exactly match the execution, not just its ID.
+        if operation is not None and (
+            operation["resource_type"] != "ai_tool_execution"
+            or operation["resource_id"] != ident
+            or operation["request_hash"] != expected_hash
+        ):
+            raise StateStorageError("AI tool execution operation binding is inconsistent.")
+        if status == "running":
+            if finished_at is not None or result_json is not None or error_code or error_message:
+                raise StateStorageError("AI tool execution state is inconsistent.")
+        else:
+            if finished_at is None or finished_at < started_at or result_json is None:
+                raise StateStorageError("AI tool execution result is inconsistent.")
+            try:
+                result = json.loads(result_json)
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise StateStorageError("AI tool execution result is invalid.") from exc
+            if not isinstance(result, dict) or result.get("status") != status:
+                raise StateStorageError("AI tool execution result is inconsistent.")
+            stored_error = result.get("error")
+            if status in {"failed", "timed_out"}:
+                if (
+                    not error_code
+                    or not error_message
+                    or not isinstance(stored_error, dict)
+                    or stored_error.get("code") != error_code
+                    or stored_error.get("message") != error_message
+                ):
+                    raise StateStorageError("AI tool execution failure details are inconsistent.")
+            elif error_code or error_message or stored_error is not None:
+                raise StateStorageError("AI tool execution has unexpected failure details.")
+        audit_count = conn.execute(
+            "SELECT COUNT(*) FROM state_audit WHERE actor_id=? AND resource_type='ai_tool_execution' "
+            "AND resource_id=? AND event='ai_tool_execution_started'",
+            (owner_id, ident),
+        ).fetchone()[0]
+        cancel_count = conn.execute(
+            "SELECT COUNT(*) FROM state_audit WHERE actor_id=? AND resource_type='ai_tool_execution' "
+            "AND resource_id=? AND event='ai_tool_execution_cancel_requested'",
+            (owner_id, ident),
+        ).fetchone()[0]
+        if audit_count != 1 or cancel_count != int(
+            conn.execute(
+                "SELECT cancel_requested FROM ai_tool_executions WHERE id=? AND owner_id=?",
+                (ident, owner_id),
+            ).fetchone()[0]
+        ):
+            raise StateStorageError("AI tool execution audit is inconsistent.")
+    cancellations = conn.execute(
+        "SELECT owner_id,request_hash,resource_id FROM state_operations "
+        "WHERE resource_type='ai_tool_execution_cancel'"
+    )
+    for owner_id, request_hash, execution_id in cancellations:
+        request_value = json.dumps([execution_id], ensure_ascii=True, separators=(",", ":"))
+        request_payload = json.dumps(
+            ["ai_tool_execution_cancel", request_value], ensure_ascii=True, separators=(",", ":")
+        ).encode("ascii")
+        if hashlib.sha256(request_payload).digest() != request_hash:
+            raise StateStorageError("AI tool cancellation request binding is inconsistent.")
+        if conn.execute(
+            "SELECT 1 FROM ai_tool_executions WHERE id=? AND owner_id=?",
+            (execution_id, owner_id),
+        ).fetchone() is None:
+            raise StateStorageError("AI tool cancellation target is unavailable.")
+
+
 def _check_integrity(conn: sqlite3.Connection) -> None:
     rows = conn.execute("PRAGMA quick_check").fetchall()
     if len(rows) != 1 or rows[0][0] != "ok":
@@ -1888,6 +2039,8 @@ def _check_integrity(conn: sqlite3.Connection) -> None:
     if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
         raise StateStorageError("State database foreign key check failed.")
     version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version >= 35:
+        _check_ai_tool_execution_integrity(conn)
     if version >= 34:
         _check_product_specification_integrity(conn)
     if version >= 3:
@@ -2401,6 +2554,19 @@ class StateStorage:
             self.backup_to(backup, confirmed=True)
             _apply_v34(conn)
             if _validate_schema(conn) != 34:
+                raise StateStorageError("Migration produced an incompatible schema.")
+            _check_integrity(conn)
+
+    def migrate_to_v35(self, backup: Path, *, confirmed: bool = False) -> None:
+        """Upgrade version 34 only after a checked non-overwriting backup."""
+        if confirmed is not True:
+            raise StateStorageError("Explicit confirmation is required to migrate state.")
+        with self.transaction() as conn:
+            if _validate_schema(conn) != 34:
+                raise StateStorageError("Only version 34 can be upgraded to version 35.")
+            self.backup_to(backup, confirmed=True)
+            _apply_v35(conn)
+            if _validate_schema(conn) != 35:
                 raise StateStorageError("Migration produced an incompatible schema.")
             _check_integrity(conn)
 

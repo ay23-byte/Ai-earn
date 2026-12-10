@@ -29,6 +29,7 @@ DELETION_TABLES = [
     "invoices",
     "payment_provider_orders",
     "payment_provider_events",
+    "ai_tool_executions",
     "ai_approvals",
     "ai_emergency",
     "project_tasks",

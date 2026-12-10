@@ -1,11 +1,12 @@
-# Backup and Recovery — Ai-earn (2026-12-07, schema v34 candidate)
+# Backup and Recovery — Ai-earn (2026-12-10, schema v35 candidate)
 
 **Status:** Experimental, local SQLite + Cloud PostgreSQL/S3 PITR. No auto-repair. **Do not delete or overwrite files blindly.** M15 adds `health --with-backups` and a disposable restore drill; Phase 5 adds `tools/postgres_backup_drill.py` and S3 versioning recovery.
 
 ## What is backed up
 
 - **Auth DB:** `AI_EARN_AUTH_DB` (`auth.sqlite3`) – single account expected; `recovery_hash` rotation on `replace_recovery_code`/`recover`.
-- **State DB:** `AI_EARN_STATE_DB` (`state.sqlite3`, v1→v34) plus 33 `before-v*.sqlite3` backups (`before-v2.sqlite3` … `before-v34.sqlite3`) created by `tracker init`/`migrate_to_v*`.
+- **State DB:** `AI_EARN_STATE_DB` (`state.sqlite3`, v1→v35) plus 34 `before-v*.sqlite3` backups (`before-v2.sqlite3` … `before-v35.sqlite3`) created by `tracker init`/`migrate_to_v*`. The v35 AI execution ledger and history are in this database.
+- **Development engine:** When AI Development tools are enabled, `AI_EARN_DEV_STATE_DB` and `AI_EARN_DEV_WORKSPACE_ROOT` contain separate project/job metadata and workspace files. They are not included in the main StateStorage backup, export, or account-deletion flow. Back up and protect them separately; this candidate does not provide a coordinated restore/deletion drill for these companion paths.
 - **Snapshots:** `dashboard-snapshot-*.json` beside state DB (counts only, no titles/tokens; 1 MB cap; never overwrite).
 
 ## How backups are made (current code)
@@ -128,7 +129,7 @@ When running in cloud/staging mode (`AI_EARN_STORAGE_BACKEND=postgres`, `AI_EARN
 - **Private S3 Versioning & Retention:** Enable bucket versioning and `BlockPublicAcls` / `BlockPublicPolicy` on `AI_EARN_S3_BUCKET` so object deletions or overwrites can be rolled back to the matching database PITR timestamp.
 - **Automated Backup & Restore Verification Drill (`tools/postgres_backup_drill.py`):**
   ```sh
-  # Readiness check (WAL level, schema v34, FORCE ROW LEVEL SECURITY across all tenant tables)
+  # Readiness check (WAL level, schema v35, FORCE ROW LEVEL SECURITY across all tenant tables)
   AI_EARN_POSTGRES_DSN="postgresql://postgres:...@host:5432/ai_earn_staging" \
     python -m tools.postgres_backup_drill --json
 

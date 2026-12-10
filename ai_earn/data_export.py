@@ -49,6 +49,7 @@ EXPORT_TABLES = [
     "payment_provider_orders",
     "payment_provider_events",
     "ai_approvals",
+    "ai_tool_executions",
     "project_tasks",
     "customer_notes",
     "customer_requirements",

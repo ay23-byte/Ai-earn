@@ -1,14 +1,14 @@
 # Testing history and current validation
 
-> The baseline audit and dated phase results below are historical evidence, not a description of current behavior or the current test total. Current `main` is `9872a620d9498a261b797c1b2d732b0796fcb73b` (schema v33); active branch `arena/8388f7c5-ai-earn` carries unmerged Target 1 changes.
+> Dated audit and release-checkpoint results below are historical evidence, not a description of current behavior or the current test total. This active, unmerged Prompt 6 branch is `arena/d598fc26-ai-earn`, based on `ca174c122a1c667c9643f7da355055be9856d386`.
 
-## Current branch validation — 2026-12-07 (active worktree; not merged)
+## Current branch validation — 2026-12-10 (active worktree; not merged)
 
-- **Behavior under test:** AI tools are preview-only and fail closed on execution; the status API reports execution disabled and there is no AI execute route. Approval decisions record consent only. Proposal and communication send actions reject missing external-submission confirmation and, when confirmed, change only local tracking status for an action the operator says already occurred elsewhere.
-- **AI regressions:** `tests/test_ai_assistant.py` covers preview-only chat/proposals, unavailable-provider behavior, execution attempts failing even after consent, and unchanged service state/audit/operation counts. `tests/test_ai_api.py` asserts disabled execution status and the absent execute route. `tests/test_workspace_http_e2e.py` verifies missing confirmation leaves proposal/message drafts unchanged and explicit confirmation records the local transition.
-- **Full suite:** `.venv/bin/python -m unittest discover -v` ran **1,259 tests in 541.828s — OK (skipped=22)**. Skipped tests are not counted as passes; this Linux run is not Windows operator acceptance or a production/security sign-off.
-- **Additional checks:** Ruff on the changed Python source/test set; Mypy on `ai_earn/ai_assistant.py`, `ai_earn/ai_api.py`, `ai_earn/dashboard_metrics.py`, `ai_earn/workspace_api.py`, and `ai_earn/customers.py`; `python -m compileall -q ai_earn tests tools/phase5_rehearsal.py`; `node --check dashboard/app.js`; and `git diff --check` all passed.
-- **Scope limits:** No live provider, customer communication, marketplace publication, bank settlement, Windows gate, or production-readiness claim was exercised by this branch validation.
+- **Behavior under test:** Generic business approvals remain consent-only. Chat does not invoke tools. When a development engine is configured, only fixed owner-scoped workspace/build handlers are explicitly dispatchable, and the v35 state store records their idempotency, execution status, bounded result/error, timeout, cancellation, and audit history. A separate worker is required to run queued sandbox builds.
+- **Focused suites:** `python -m unittest tests.test_ai_tool_execution tests.test_ai_assistant tests.test_ai_api tests.test_development_engine -v` ran **63 tests — OK**. Coverage includes idempotent replay/conflict, concurrent duplicates, cancellation, timeout recovery without replay, owner isolation, exact-change-set approvals, expiry/revocation, fail-closed generic business actions, and development-engine policy/lifecycle tests.
+- **Frontend syntax:** `node --check dashboard/app.js` passed.
+- **Not yet run for this branch:** Full unittest discovery, rootless-Docker worker integration, and the manual API history/integrity smoke. These remain unverified; the focused tests are not a full suite or production/security sign-off.
+- **Scope limits:** No live provider, customer communication, marketplace publication, bank settlement, Windows acceptance, external penetration test, or production-readiness claim was exercised by this validation.
 
 ## Historical baseline audit (2026-10-30)
 
