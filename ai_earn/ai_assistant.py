@@ -1474,7 +1474,7 @@ class ToolRegistry:
         state: StateStorage,
         *,
         limit: int = 20,
-    ) -> list[dict[str, Any]]:
+    ) -> builtins.list[dict[str, Any]]:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ToolError("Invalid execution-history page size.")
         with _authorized_transaction(auth, state, token) as (conn, owner, now):
