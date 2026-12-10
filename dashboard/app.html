@@ -514,6 +514,20 @@
               <label class="live-field">Components (one per line)<textarea id="specUiComponents" rows="4" maxlength="5000"></textarea></label>
               <label class="live-field">Interaction guidelines<textarea id="specUiInteraction" rows="4" maxlength="800"></textarea></label>
               <label class="live-field spec-span-2">Responsive behavior<textarea id="specUiResponsive" rows="3" maxlength="800"></textarea></label>
+              <label class="live-field">Design template<select id="specDesignTemplate">
+                <option value="editorial">Editorial · book-like hierarchy</option>
+                <option value="modern">Modern Studio · product-led clarity</option>
+                <option value="workbook">Business Workbook · structured tables</option>
+                <option value="classroom">Classroom · learning-focused cues</option>
+                <option value="minimal">Minimal · restrained layout</option>
+              </select></label>
+              <label class="live-field">Brand name<input id="specBrandName" maxlength="120"></label>
+              <label class="live-field">Creator / attribution name<input id="specCreatorName" maxlength="120"></label>
+              <label class="live-field">Tagline<input id="specBrandTagline" maxlength="240"></label>
+              <label class="live-field">Primary color (hex)<input id="specBrandPrimary" type="color" aria-describedby="specBrandColorHelp"></label>
+              <label class="live-field">Accent color (hex)<input id="specBrandAccent" type="color" aria-describedby="specBrandColorHelp"></label>
+              <label class="live-field spec-span-2">License note<textarea id="specBrandLicense" rows="3" maxlength="1000" aria-describedby="specBrandLicenseHelp"></textarea><small id="specBrandLicenseHelp">Owner-selected notice only; review rights and third-party permissions. This is not legal advice.</small></label>
+              <small class="spec-span-2" id="specBrandColorHelp">Color choices are validated and readable foreground colors are selected for branded surfaces.</small>
             </div>
           </section>
 

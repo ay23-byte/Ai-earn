@@ -234,6 +234,15 @@
     setValue("specUiInteraction", ui.interaction_guidelines);
     setValue("specUiResponsive", ui.responsive_behavior);
 
+    const brand = content.brand_identity || {};
+    setValue("specDesignTemplate", content.design_template || "editorial");
+    setValue("specBrandName", brand.brand_name || "Creator Studio");
+    setValue("specCreatorName", brand.creator_name || "Creator not supplied");
+    setValue("specBrandTagline", brand.tagline || "A practical, editable product draft");
+    setValue("specBrandPrimary", brand.primary_color || "#1F2937");
+    setValue("specBrandAccent", brand.accent_color || "#B45309");
+    setValue("specBrandLicense", brand.license_note || "");
+
     const tech = content.technology_recommendations || {};
     setValue("specFrontend", tech.frontend);
     setValue("specBackend", tech.backend);
@@ -294,6 +303,15 @@
       target_customers: lines($("specCustomers").value),
       customer_problem: $("specProblem").value.trim(),
       product_category: $("specCategory").value.trim(),
+      design_template: $("specDesignTemplate").value,
+      brand_identity: {
+        brand_name: $("specBrandName").value.trim(),
+        creator_name: $("specCreatorName").value.trim(),
+        tagline: $("specBrandTagline").value.trim(),
+        primary_color: $("specBrandPrimary").value.toUpperCase(),
+        accent_color: $("specBrandAccent").value.toUpperCase(),
+        license_note: $("specBrandLicense").value.trim(),
+      },
       features,
       user_roles: jsonField("specRolesJson", "User roles"),
       user_journeys: jsonField("specJourneysJson", "User journeys"),

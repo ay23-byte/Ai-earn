@@ -37,6 +37,8 @@ CONTENT_FIELDS = (
     "user_journeys",
     "page_navigation",
     "ui_design",
+    "design_template",
+    "brand_identity",
     "technology_recommendations",
     "database_requirements",
     "api_requirements",
@@ -48,6 +50,8 @@ CONTENT_FIELDS = (
     "monetization_strategy",
 )
 _ID_RE = re.compile(r"[0-9a-f]{32}\Z")
+_COLOR_RE = re.compile(r"#[0-9A-Fa-f]{6}\Z")
+_DESIGN_TEMPLATE_IDS = frozenset({"editorial", "modern", "workbook", "classroom", "minimal"})
 
 
 class ProductSpecificationValidationError(ValueError):
@@ -361,6 +365,58 @@ class UIDesign:
 
 
 @dataclass(frozen=True)
+class BrandIdentity:
+    """Owner-editable brand and licensing fields stored with each spec revision."""
+
+    brand_name: str
+    creator_name: str
+    tagline: str
+    primary_color: str
+    accent_color: str
+    license_note: str
+
+    @classmethod
+    def from_value(cls, value: Any) -> "BrandIdentity":
+        raw = _mapping(value, "brand_identity")
+        _only(raw, {"brand_name", "creator_name", "tagline", "primary_color", "accent_color", "license_note"}, "brand_identity")
+
+        def brand_text(field: str, default: str, maximum: int) -> str:
+            raw_text = raw.get(field, default)
+            if isinstance(raw_text, str) and any(ord(char) < 32 or ord(char) == 127 for char in raw_text):
+                raise ProductSpecificationValidationError(f"brand_identity.{field} contains an unsupported control character.")
+            return _text(raw_text, f"brand_identity.{field}", maximum=maximum, minimum=1)
+
+        colors: dict[str, str] = {}
+        for field, default in (("primary_color", "#12304A"), ("accent_color", "#0E7490")):
+            color = _text(raw.get(field, default), f"brand_identity.{field}", maximum=7, minimum=7)
+            if not _COLOR_RE.fullmatch(color):
+                raise ProductSpecificationValidationError(f"brand_identity.{field} must be a six-digit hexadecimal color.")
+            colors[field] = color.upper()
+        return cls(
+            brand_name=brand_text("brand_name", "Creator Studio", 120),
+            creator_name=brand_text("creator_name", "Creator not supplied", 120),
+            tagline=brand_text("tagline", "A practical, editable product draft", 240),
+            primary_color=colors["primary_color"],
+            accent_color=colors["accent_color"],
+            license_note=brand_text(
+                "license_note",
+                "No license is granted by default. Add and review creator-approved licensing terms before distribution.",
+                1000,
+            ),
+        )
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "brand_name": self.brand_name,
+            "creator_name": self.creator_name,
+            "tagline": self.tagline,
+            "primary_color": self.primary_color,
+            "accent_color": self.accent_color,
+            "license_note": self.license_note,
+        }
+
+
+@dataclass(frozen=True)
 class TechnologyRecommendations:
     frontend: str
     backend: str
@@ -422,6 +478,8 @@ class ProductSpecification:
     user_journeys: tuple[UserJourney, ...]
     page_navigation: tuple[NavigationItem, ...]
     ui_design: UIDesign
+    design_template: str
+    brand_identity: BrandIdentity
     technology_recommendations: TechnologyRecommendations
     database_requirements: tuple[str, ...]
     api_requirements: tuple[str, ...]
@@ -460,6 +518,8 @@ class ProductSpecification:
             "user_journeys": cls._records(raw.get("user_journeys", []), "user_journeys", 20, UserJourney.from_value),
             "page_navigation": cls._records(raw.get("page_navigation", []), "page_navigation", 30, NavigationItem.from_value),
             "ui_design": UIDesign.from_value(raw.get("ui_design", {})),
+            "design_template": cls._design_template(raw.get("design_template", "editorial")),
+            "brand_identity": BrandIdentity.from_value(raw.get("brand_identity", {})),
             "technology_recommendations": TechnologyRecommendations.from_value(raw.get("technology_recommendations", {})),
             "database_requirements": _string_list(raw.get("database_requirements", []), "database_requirements", max_items=30, max_chars=500),
             "api_requirements": _string_list(raw.get("api_requirements", []), "api_requirements", max_items=40, max_chars=500),
@@ -500,6 +560,12 @@ class ProductSpecification:
         )
 
     @staticmethod
+    def _design_template(value: Any) -> str:
+        if not isinstance(value, str) or value not in _DESIGN_TEMPLATE_IDS:
+            raise ProductSpecificationValidationError("design_template is unsupported.")
+        return value
+
+    @staticmethod
     def _records(value: Any, name: str, maximum: int, parser) -> tuple[Any, ...]:
         if not isinstance(value, (list, tuple)) or len(value) > maximum:
             raise ProductSpecificationValidationError(f"{name} must be a list with at most {maximum} items.")
@@ -519,6 +585,8 @@ class ProductSpecification:
             "user_journeys": [item.to_dict() for item in self.user_journeys],
             "page_navigation": [item.to_dict() for item in self.page_navigation],
             "ui_design": self.ui_design.to_dict(),
+            "design_template": self.design_template,
+            "brand_identity": self.brand_identity.to_dict(),
             "technology_recommendations": self.technology_recommendations.to_dict(),
             "database_requirements": list(self.database_requirements),
             "api_requirements": list(self.api_requirements),

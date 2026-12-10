@@ -24,10 +24,11 @@ import io
 import json
 import re
 import secrets
+import tomllib
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 from .auth import AccessDenied, AuthService
 from .app_generator import ApplicationGenerator
@@ -48,6 +49,25 @@ from .product_qa import (
     run_product_qa,
     update_browser_checks,
     qa_report_valid_for_approval,
+)
+from .product_content import (
+    build_brand_assets,
+    build_business_kit_assets,
+    build_course_assets,
+    build_ebook_source_markdown,
+    build_marketing_assets,
+    build_preview_html,
+    build_product_documentation,
+    build_qa_artifacts,
+    educational_course_payload,
+    is_educational_product,
+)
+from .product_design import (
+    default_design_template,
+    get_design_template,
+    normalize_brand_identity,
+    css_color_variables,
+    contrast_text_color,
 )
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
@@ -77,6 +97,7 @@ _STAGES = frozenset({
     "failed",
 })
 _MAX_PACKAGE_BYTES = 10 * 1024 * 1024  # 10 MB cap
+_MAX_FACTORY_SPEC_BYTES = 8000
 _MAX_JOB_ATTEMPTS = 5
 _SECRET_PATTERNS = (
     re.compile(r"BEGIN\s+PRIVATE\s+KEY"),
@@ -101,146 +122,247 @@ def _safe_slug(title: str) -> str:
 
 
 def _pdf_escape(text: str) -> str:
-    ascii_text = text.encode("latin-1", "replace").decode("latin-1")
+    # PDF literal strings must not let untrusted metadata introduce operators or
+    # line breaks. Unsupported glyphs fall back to the standard font's encoding.
+    safe = "".join(" " if ord(char) < 32 or ord(char) == 127 else char for char in str(text))
+    ascii_text = safe.encode("latin-1", "replace").decode("latin-1")
     return ascii_text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
 
 def build_pdf_ebook(title: str, spec: dict[str, Any]) -> bytes:
-    """Build a valid multi-page commercial PDF 1.4 playbook with Cover, TOC, Chapters, Page numbers, Metadata."""
-    subtitle = str(spec.get("target_customer") or "Independent Operators & Teams")[:120]
-    problem = str(spec.get("problem") or "Structured operational workflow and monetization playbook")[:300]
-    deliverable_focus = str(spec.get("focus") or title)[:120]
-    custom_chapters = spec.get("chapters")
-    if isinstance(custom_chapters, list) and custom_chapters:
-        chapters = custom_chapters
-    else:
+    """Build a branded, paginated PDF while preserving an editable Markdown source."""
+    from .product_design import get_design_template, normalize_brand_identity
+
+    template_id = str(spec.get("design_template") or "editorial")
+    try:
+        theme = get_design_template(template_id)
+        brand = normalize_brand_identity(spec.get("brand_identity"), product_title=title, template_id=template_id)
+    except ValueError as exc:
+        raise ProductFactoryError(str(exc)) from exc
+    subtitle = str(spec.get("target_customer") or "Independent Operators & Teams")[:240]
+    problem = str(spec.get("problem") or "Structured operational workflow and monetization playbook")[:600]
+    focus = str(spec.get("focus") or title)[:180]
+    version = str(spec.get("version") or "1.0.0")[:40]
+
+    raw_chapters = spec.get("chapters")
+    chapters = [item for item in raw_chapters[:12] if isinstance(item, (dict, str))] if isinstance(raw_chapters, list) else []
+    if not chapters:
         chapters = [
             {
-                "heading": "1. Problem Diagnosis & Buyer Scope",
-                "body": (
-                    f"Target Buyer: {subtitle}\n"
-                    f"Core Pain Point: {problem}\n\n"
-                    f"Why off-the-shelf checklists fail: buyers rarely fail from a lack of theory; they fail when "
-                    f"inputs, handoffs, and quality gates live in scattered notes. {deliverable_focus} consolidates "
-                    f"intake, execution, pricing verification, and weekly review into one repeatable system.\n\n"
-                    "Success Criteria:\n"
-                    "- Cut setup overhead from ad-hoc guessing to a 30-minute repeatable workflow.\n"
-                    "- Establish explicit verification checkpoints before any customer delivery or spend.\n"
-                    "- Track unit economics (effort hours vs. net realized margin) every week."
-                ),
+                "heading": "1. Define the outcome and audience",
+                "body": f"Audience: {subtitle}\n\nProblem hypothesis: {problem}\n\nStart by describing the current workflow, the intended outcome, and the limits of this guide. Treat untested assumptions as questions to investigate rather than established facts.\n\nAction: write one observable completion condition and name the person who will review it.",
             },
             {
-                "heading": "2. Step-by-Step Implementation Playbook",
-                "body": (
-                    "Phase A — Intake & Baseline (Day 1-2):\n"
-                    "1. Inventory existing tools, recurring tasks, and top 3 bottlenecks.\n"
-                    "2. Define clear acceptance criteria for every deliverable before work starts.\n"
-                    "3. Set baseline metrics: hours spent, revision count, and gross vs. net revenue.\n\n"
-                    "Phase B — Standardization (Day 3-7):\n"
-                    "1. Adopt the included checklists and naming conventions across all active projects.\n"
-                    "2. Replace manual copy-paste steps with structured templates.\n"
-                    "3. Require pre-delivery QA review (completeness, formatting, zero broken links)."
-                ),
+                "heading": "2. Prepare a repeatable workflow",
+                "body": f"Use {focus} as a structured starting point.\n\n1. Gather only the inputs needed for the task.\n2. Record decisions and unresolved questions.\n3. Follow the approved steps in order.\n4. Check the output against its acceptance criteria.\n5. Save the editable source and record any change for the next version.",
             },
             {
-                "heading": "3. Weekly Operating Cadence & QA Gates",
-                "body": (
-                    "Monday Planning (20 mins):\n"
-                    "- Triage inbound opportunities by margin, fit score, and turnaround risk.\n"
-                    "- Lock top 3 deliverables for the week and assign target completion dates.\n\n"
-                    "Mid-Week Quality Gate (15 mins):\n"
-                    "- Verify intermediate artifacts against buyer spec before polishing.\n\n"
-                    "Friday Reconciliation (25 mins):\n"
-                    "- Log actual hours worked, marketplace/gateway fees, and pending settlements.\n"
-                    "- Archive completed templates and record 1 process improvement for next week."
-                ),
-            },
-            {
-                "heading": "4. Pricing, Packaging & Margin Guardrails",
-                "body": (
-                    "Commercial Packaging Rules:\n"
-                    "- Bundle clear outcomes (README, quick-start guide, sample data, and license).\n"
-                    "- Separate base template value from custom implementation retainers.\n"
-                    "- Always account for platform fees, payment gateway charges, and refund reserves.\n\n"
-                    "Guardrail Formula:\n"
-                    "Effective Hourly Rate = (Gross Revenue - Platform Fees - Refunds) / Total Delivery Hours.\n"
-                    "Review any offer where Effective Hourly Rate drops below your target floor."
-                ),
-            },
-            {
-                "heading": "5. 30-Day Rollout Plan & Common Pitfalls",
-                "body": (
-                    "Week 1: Configure workspace, customize [SAMPLE] fields, run first dry-run delivery.\n"
-                    "Week 2: Ship first live asset, collect structured buyer feedback, refine FAQs.\n"
-                    "Week 3: Measure conversion and support friction; tighten onboarding docs.\n"
-                    "Week 4: Audit verified payments vs. effort hours and package v1.1 improvements.\n\n"
-                    "Pitfalls to Avoid:\n"
-                    "- Publishing unverified drafts without testing packaged files.\n"
-                    "- Confusing gross order volume with settled, verified net earnings."
-                ),
+                "heading": "3. Practice, review, and improve",
+                "body": "Run a small, low-risk practice task before using the workflow on important work. Note where instructions were unclear, which inputs were missing, and what evidence shows completion.\n\nReview the results with a peer or subject-matter reviewer. Change one thing at a time, then rerun the checks so that the effect of each change is visible.",
             },
         ]
 
-    pages_content: list[str] = []
-    total_pages = 2 + len(chapters[:12])
-    # Page 1: Cover page
-    cover_lines = [
-        ("F2", 22, 60, 720, title[:65]),
-        ("F1", 13, 60, 685, f"Commercial Playbook for: {subtitle}"),
-        ("F1", 11, 60, 645, f"Focus: {problem[:85]}"),
-        ("F1", 10, 60, 610, f"Version {spec.get('version', '1.0.0')} | Complete Implementation & QA Edition"),
+    sections: list[tuple[str, str]] = []
+    for index, chapter in enumerate(chapters, start=1):
+        if isinstance(chapter, dict):
+            heading = str(chapter.get("heading") or f"Chapter {index}")[:140]
+            body = str(chapter.get("body") or "")
+        else:
+            heading = f"Chapter {index}"
+            body = str(chapter)
+        if body.strip():
+            sections.append((heading, body))
+
+    course = spec.get("course") if isinstance(spec.get("course"), dict) else None
+    if course and course.get("enabled"):
+        learning_lines = [
+            f"Course: {str(course.get('title') or title)[:160]}",
+            f"Audience: {str(course.get('audience') or subtitle)[:240]}",
+            f"Target level: {str(course.get('target_level') or 'Instructor review required')[:160]}",
+            "",
+            "Generated lesson plans, examples, exercises, quiz items, answer keys, and explanations are draft content. Review subject-matter accuracy before teaching.",
+        ]
+        for module in course.get("modules", [])[:8]:
+            if not isinstance(module, dict):
+                continue
+            learning_lines.extend([
+                "",
+                f"Module {module.get('module_number', '')}: {str(module.get('title') or 'Lesson')[:120]}",
+                str(module.get("overview") or ""),
+                "Learning objectives:",
+                *["- " + str(item)[:300] for item in module.get("learning_objectives", [])[:4]],
+                "Exercise: " + str(module.get("practice_prompt") or "Apply the approved requirements and record evidence.")[:500],
+                "Answer-key basis: a complete response addresses the approved module requirements; review the editable course answer key before use.",
+            ])
+        sections.append(("Course outline, lesson plans, and exercises", "\n".join(learning_lines)))
+
+        quiz_lines = ["All quiz questions and answer explanations are generated drafts based on the approved requirements."]
+        for module in course.get("modules", [])[:8]:
+            if not isinstance(module, dict):
+                continue
+            requirement = str((module.get("requirements") or ["Review the approved learning objective."])[0])[:300]
+            quiz_lines.extend([
+                "",
+                f"Question for {str(module.get('title') or 'module')[:120]}: Which option best matches the approved learning requirement?",
+                "A. " + requirement,
+                "B. Skip the stated acceptance check and infer missing facts.",
+                "C. Mark the activity complete without reviewing its outcome.",
+                "D. Replace the approved requirement with an unverified external claim.",
+                "Answer: A. Explanation: A restates the approved requirement. Validate this draft key before teaching.",
+            ])
+        sections.append(("Knowledge checks, answer keys, and explanations", "\n".join(quiz_lines)))
+
+    sections.append((
+        "Publishing, quality checks, and reproducible releases",
+        "Before sharing, reopen the editable source and exported file, check headings and reading order, validate every calculation or lesson key, and review links and accessibility. Keep the approved source specification with its revision hash. Rebuild from the same inputs and compare the manifest checksums; intentional edits require a new product version and a concise changelog entry. A passing structural check does not establish factual accuracy, legal compliance, or commercial readiness.\n\nRelease checklist:\n- Confirm the exact approved specification revision in the manifest.\n- Review factual statements, generated examples, attribution, and third-party permissions.\n- Check the PDF in a reader, and retain the Markdown source for edits.\n- Verify the package ZIP, checksums, preview, and QA report before distribution."
+    ))
+
+    research = spec.get("research") if isinstance(spec.get("research"), dict) else {}
+    facts = research.get("verified_facts", []) if isinstance(research, dict) else []
+    assumptions = research.get("assumptions", []) if isinstance(research, dict) else []
+    evidence_lines = [
+        "Source checks can confirm reachability or metadata; they do not prove a claim is true.",
+        "",
+        "Source-checked observations:",
     ]
-    pages_content.append(_render_pdf_page_stream(cover_lines, page_num=1, total_pages=total_pages))
+    if isinstance(facts, list) and facts:
+        for fact in facts[:10]:
+            if not isinstance(fact, dict):
+                continue
+            evidence_lines.extend([
+                f"- Observation: {str(fact.get('claim') or '')[:400]}",
+                f"  Source: {str(fact.get('source_url') or '')[:300]}",
+                f"  Limitation: {str(fact.get('limitations') or '')[:300]}",
+            ])
+    else:
+        evidence_lines.append("- No source-checked observations were attached to the approved specification.")
+    evidence_lines.extend(["", "Assumptions to review:"])
+    evidence_lines.extend(["- " + str(item)[:300] for item in assumptions[:12] if isinstance(item, str)] or ["- No verified market or academic claims are supplied."])
+    evidence_lines.extend([
+        "",
+        "No academic references were generated. Add only citations that a responsible author has reviewed and is permitted to use.",
+        "",
+        "Attribution: generated by the Earn OS Product Factory from an owner-approved specification. Generated explanations and examples are not independent factual research.",
+        f"License review: {brand['license_note']}",
+    ])
+    sections.append(("Sources, assumptions, attribution, and licensing", "\n".join(evidence_lines)))
 
-    # Page 2: Table of Contents
-    toc_lines: list[tuple[str, int, int, int, str]] = [("F2", 16, 60, 730, "Table of Contents")]
-    y = 690
-    for idx, ch in enumerate(chapters[:12], start=1):
-        heading = str(ch.get("heading") if isinstance(ch, dict) else ch)[:80]
-        toc_lines.append(("F1", 11, 60, y, f"{heading} ........................ Page {idx + 2}"))
-        y -= 24
-    pages_content.append(_render_pdf_page_stream(toc_lines, page_num=2, total_pages=total_pages))
+    def body_lines(body: str) -> list[str]:
+        result: list[str] = []
+        for raw in body.splitlines():
+            line = raw.rstrip()
+            if not line:
+                result.append("")
+                continue
+            result.extend(_wrap_lines(line, width=88))
+        return result or ["Review the approved specification and complete the suggested exercise."]
 
-    # Chapter pages
-    for idx, ch in enumerate(chapters[:12], start=3):
-        heading = str(ch.get("heading") if isinstance(ch, dict) else f"Chapter {idx - 2}")[:80]
-        body = str(ch.get("body") if isinstance(ch, dict) else ch)
-        wrapped = _wrap_lines(body, width=82)[:32]
-        ch_lines: list[tuple[str, int, int, int, str]] = [("F2", 15, 60, 730, heading)]
-        cy = 695
-        for line in wrapped:
-            ch_lines.append(("F1", 10, 60, cy, line))
-            cy -= 18
-        pages_content.append(_render_pdf_page_stream(ch_lines, page_num=idx, total_pages=total_pages))
+    pages: list[dict[str, Any]] = [
+        {"kind": "cover", "heading": title, "lines": [brand["tagline"], f"A practical guide for {subtitle}", "", f"Focus: {problem}", "", f"Version {version} · {theme['name']} template", f"Prepared by {brand['creator_name']}", "", "Generated draft. Review facts, accessibility, and licensing before distribution."]}
+    ]
+    toc_rows: list[tuple[str, int]] = []
+    # Page 2 is the table of contents; remember the start page for each section.
+    current_page = 3
+    body_capacity = 36
+    for heading, body in sections:
+        lines = body_lines(body)
+        chunks = [lines[i:i + body_capacity] for i in range(0, len(lines), body_capacity)] or [[]]
+        toc_rows.append((heading, current_page))
+        for chunk_index, chunk in enumerate(chunks):
+            page_heading = heading if chunk_index == 0 else f"{heading} (continued)"
+            pages.append({"kind": "content", "heading": page_heading, "lines": chunk})
+            current_page += 1
 
-    # Assemble PDF objects: 1=Catalog, 2=Pages, 3=FontRegular(F1), 4=FontBold(F2), 5=Info, then (Page, Content)*
+    toc_lines = [
+        wrapped
+        for index, (heading, page_no) in enumerate(toc_rows)
+        for wrapped in _wrap_lines(f"{index + 1:02d}. {heading} — page {page_no}", width=76)
+    ]
+    pages.insert(1, {"kind": "contents", "heading": "Contents", "lines": toc_lines})
+    total_pages = len(pages)
+    primary = brand["primary_color"]
+    accent = brand["accent_color"]
+    primary_text = contrast_text_color(primary)
+    paper = theme["paper"]
+
+    def rgb(hex_color: str) -> tuple[float, float, float]:
+        value = hex_color.lstrip("#")
+        return tuple(int(value[i:i + 2], 16) / 255 for i in (0, 2, 4))  # type: ignore[return-value]
+
+    def render_page(page: dict[str, Any], page_number: int) -> bytes:
+        pr, pg, pb = rgb(primary)
+        ar, ag, ab = rgb(accent)
+        tr, tg, tb = rgb(primary_text)
+        ir, ig, ib = rgb(theme["ink"])
+        br, bg, bb = rgb(paper)
+        commands = ["q", f"{br:.3f} {bg:.3f} {bb:.3f} rg", "0 0 612 792 re f", "Q"]
+        if page["kind"] == "cover":
+            commands.extend(["q", f"{pr:.3f} {pg:.3f} {pb:.3f} rg", "0 548 612 244 re f", "Q"])
+            commands.extend(["q", f"{ar:.3f} {ag:.3f} {ab:.3f} rg", "58 520 112 6 re f", "Q"])
+            y = 690
+            for line in _wrap_lines(str(page["heading"]), width=34)[:4]:
+                commands.extend(["BT", "/F2 24 Tf", f"{tr:.3f} {tg:.3f} {tb:.3f} rg", f"1 0 0 1 58 {y} Tm", f"({_pdf_escape(line)}) Tj", "ET"])
+                y -= 36
+            y = 478
+            for index, raw_line in enumerate(page["lines"]):
+                if not raw_line:
+                    y -= 10
+                    continue
+                size = 13 if index < 2 else 10
+                for wrapped in _wrap_lines(str(raw_line), width=76):
+                    commands.extend(["BT", f"/F1 {size} Tf", f"{ir:.3f} {ig:.3f} {ib:.3f} rg", f"1 0 0 1 60 {y} Tm", f"({_pdf_escape(wrapped)}) Tj", "ET"])
+                    y -= 24 if index < 2 else 18
+        else:
+            commands.extend(["q", f"{pr:.3f} {pg:.3f} {pb:.3f} rg", "0 754 612 38 re f", "Q"])
+            commands.extend(["BT", "/F1 9 Tf", f"{tr:.3f} {tg:.3f} {tb:.3f} rg", "1 0 0 1 54 770 Tm", f"({_pdf_escape(brand['brand_name'][:90])}) Tj", "ET"])
+            heading_lines = _wrap_lines(str(page["heading"]), width=62)[:2]
+            for heading_index, heading_line in enumerate(heading_lines):
+                heading_y = 716 - heading_index * 18
+                commands.extend(["BT", "/F2 16 Tf", f"{ir:.3f} {ig:.3f} {ib:.3f} rg", f"1 0 0 1 54 {heading_y} Tm", f"({_pdf_escape(heading_line)}) Tj", "ET"])
+            underline_y = 700 - (len(heading_lines) - 1) * 18
+            commands.extend(["q", f"{ar:.3f} {ag:.3f} {ab:.3f} rg", f"54 {underline_y} 72 3 re f", "Q"])
+            y = underline_y - 22
+            for line in page["lines"]:
+                if not line:
+                    y -= 9
+                    continue
+                if line.startswith(("- ", "* ")):
+                    x, rendered = 68, "• " + line[2:]
+                else:
+                    x, rendered = 58, line
+                for wrapped in _wrap_lines(rendered, width=82):
+                    commands.extend(["BT", "/F1 9 Tf", f"{ir:.3f} {ig:.3f} {ib:.3f} rg", f"1 0 0 1 {x} {y} Tm", f"({_pdf_escape(wrapped)}) Tj", "ET"])
+                    y -= 15
+        footer = f"{brand['brand_name']} | Version {version} | Page {page_number} of {total_pages}"
+        commands.extend(["BT", "/F1 8 Tf", f"{ir:.3f} {ig:.3f} {ib:.3f} rg", "1 0 0 1 54 28 Tm", f"({_pdf_escape(footer)}) Tj", "ET"])
+        return "\n".join(commands).encode("latin-1", "replace")
+
+    content_streams = [render_page(page, index) for index, page in enumerate(pages, start=1)]
     objects: list[bytes] = []
     page_ids: list[int] = []
+    page_objects: list[tuple[int, bytes, int, bytes]] = []
     next_id = 6
-    page_objs: list[tuple[int, bytes, int, bytes]] = []
-    for stream_text in pages_content:
-        p_id = next_id
-        c_id = next_id + 1
+    for stream in content_streams:
+        page_id = next_id
+        content_id = next_id + 1
         next_id += 2
-        page_ids.append(p_id)
-        stream_bytes = stream_text.encode("latin-1", "replace")
-        c_obj = f"<< /Length {len(stream_bytes)} >>\nstream\n".encode("ascii") + stream_bytes + b"\nendstream"
-        p_obj = f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {c_id} 0 R >>".encode("ascii")
-        page_objs.append((p_id, p_obj, c_id, c_obj))
-
-    kids = " ".join(f"{pid} 0 R" for pid in page_ids)
-    objects.append(b"<< /Type /Catalog /Pages 2 0 R >>")
-    objects.append(f"<< /Type /Pages /Kids [{kids}] /Count {len(page_ids)} >>".encode("ascii"))
-    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
-    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>")
-    objects.append(f"<< /Title ({_pdf_escape(title)}) /Author (Earn OS Product Factory) /Subject ({_pdf_escape(subtitle)}) >>".encode("ascii"))
-    for _pid, p_obj, _cid, c_obj in page_objs:
-        objects.append(p_obj)
-        objects.append(c_obj)
-
+        page_ids.append(page_id)
+        content_obj = f"<< /Length {len(stream)} >>\nstream\n".encode("ascii") + stream + b"\nendstream"
+        page_obj = f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {content_id} 0 R >>".encode("ascii")
+        page_objects.append((page_id, page_obj, content_id, content_obj))
+    kids = " ".join(f"{page_id} 0 R" for page_id in page_ids)
+    objects.extend([
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        f"<< /Type /Pages /Kids [{kids}] /Count {len(page_ids)} >>".encode("ascii"),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>",
+        f"<< /Title ({_pdf_escape(title)}) /Author ({_pdf_escape(brand['creator_name'])}) /Subject ({_pdf_escape(subtitle)}) >>".encode("ascii"),
+    ])
+    for _page_id, page_obj, _content_id, content_obj in page_objects:
+        objects.extend([page_obj, content_obj])
     out = io.BytesIO()
     out.write(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
-    offsets: list[int] = [0]
+    offsets = [0]
     for obj_id, obj_bytes in enumerate(objects, start=1):
         offsets.append(out.tell())
         out.write(f"{obj_id} 0 obj\n".encode("ascii"))
@@ -248,13 +370,10 @@ def build_pdf_ebook(title: str, spec: dict[str, Any]) -> bytes:
         out.write(b"\nendobj\n")
     xref_pos = out.tell()
     out.write(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode("ascii"))
-    for off in offsets[1:]:
-        out.write(f"{off:010d} 00000 n \n".encode("ascii"))
-    out.write(
-        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R /Info 5 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
-    )
+    for offset in offsets[1:]:
+        out.write(f"{offset:010d} 00000 n \n".encode("ascii"))
+    out.write(f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R /Info 5 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii"))
     return out.getvalue()
-
 
 def _wrap_lines(text: str, *, width: int = 82) -> list[str]:
     lines: list[str] = []
@@ -263,14 +382,18 @@ def _wrap_lines(text: str, *, width: int = 82) -> list[str]:
         if not words:
             lines.append("")
             continue
-        cur = words[0]
-        for w in words[1:]:
-            if len(cur) + 1 + len(w) <= width:
-                cur += " " + w
-            else:
-                lines.append(cur)
-                cur = w
-        lines.append(cur)
+        cur = ""
+        for word in words:
+            pieces = [word[index:index + width] for index in range(0, len(word), width)] or [word]
+            for piece in pieces:
+                if cur and len(cur) + 1 + len(piece) <= width:
+                    cur += " " + piece
+                else:
+                    if cur:
+                        lines.append(cur)
+                    cur = piece
+        if cur:
+            lines.append(cur)
     return lines
 
 
@@ -288,15 +411,34 @@ def _render_pdf_page_stream(items: list[tuple[str, int, int, int, str]], *, page
 
 
 def validate_pdf_bytes(pdf_bytes: bytes) -> dict[str, Any]:
-    if not pdf_bytes.startswith(b"%PDF-1.4") or b"%%EOF" not in pdf_bytes[-64:]:
+    if not isinstance(pdf_bytes, bytes) or not pdf_bytes.startswith(b"%PDF-1.4") or b"%%EOF" not in pdf_bytes[-64:]:
         raise ProductFactoryError("Invalid PDF header or EOF trailer.")
-    m = re.search(rb"/Type\s*/Pages[^>]*?/Count\s+(\d+)", pdf_bytes)
-    if not m:
+    pages_match = re.search(rb"/Type\s*/Pages\b[^>]*?/Count\s+(\d+)", pdf_bytes)
+    if not pages_match:
         raise ProductFactoryError("PDF missing /Pages /Count.")
-    page_count = int(m.group(1))
-    if page_count < 1 or b"xref" not in pdf_bytes:
-        raise ProductFactoryError("PDF page count or xref table invalid.")
-    return {"valid": True, "page_count": page_count, "bytes": len(pdf_bytes)}
+    page_count = int(pages_match.group(1))
+    page_objects = re.findall(rb"/Type\s*/Page\b", pdf_bytes)
+    if page_count < 1 or len(page_objects) != page_count:
+        raise ProductFactoryError("PDF page tree count does not match its page objects.")
+    startxref_match = re.search(rb"startxref\s+(\d+)\s+%%EOF\s*$", pdf_bytes)
+    if not startxref_match:
+        raise ProductFactoryError("PDF is missing a valid startxref trailer.")
+    xref_offset = int(startxref_match.group(1))
+    if xref_offset < 0 or xref_offset >= len(pdf_bytes) or not pdf_bytes[xref_offset:].startswith(b"xref\n"):
+        raise ProductFactoryError("PDF xref pointer is invalid.")
+    xref_match = re.match(rb"xref\n0\s+(\d+)\n0000000000 65535 f\s\n", pdf_bytes[xref_offset:])
+    if not xref_match:
+        raise ProductFactoryError("PDF xref table is malformed.")
+    object_count = int(xref_match.group(1))
+    entries_start = xref_offset + xref_match.end()
+    entries = re.findall(rb"(\d{10}) 00000 n\s\n", pdf_bytes[entries_start:])
+    if len(entries) != object_count - 1:
+        raise ProductFactoryError("PDF xref entry count does not match the trailer.")
+    for object_number, raw_offset in enumerate(entries, start=1):
+        object_offset = int(raw_offset)
+        if not pdf_bytes[object_offset:].startswith(f"{object_number} 0 obj\n".encode("ascii")):
+            raise ProductFactoryError("PDF xref table points to an invalid object offset.")
+    return {"valid": True, "page_count": page_count, "object_count": object_count, "bytes": len(pdf_bytes)}
 
 
 def _xml_escape(text: str) -> str:
@@ -310,8 +452,206 @@ def _xml_escape(text: str) -> str:
     )
 
 
+
+def _build_course_tracker_xlsx(
+    title: str,
+    *,
+    theme: Mapping[str, str],
+    brand: Mapping[str, str],
+    course: Mapping[str, Any],
+) -> bytes:
+    """Build an editable lesson tracker with reviewable formulas and input controls."""
+    shared_strings: list[str] = []
+    string_ids: dict[str, int] = {}
+
+    def string_id(value: Any) -> int:
+        text = str(value)
+        if text not in string_ids:
+            string_ids[text] = len(shared_strings)
+            shared_strings.append(text)
+        return string_ids[text]
+
+    def string_cell(column: str, row: int, value: Any, *, style: int = 0) -> str:
+        return f'<c r="{column}{row}" t="s" s="{style}"><v>{string_id(value)}</v></c>'
+
+    def formula_cell(column: str, row: int, formula: str, cached: Any) -> str:
+        return f'<c r="{column}{row}"><f>{_xml_escape(formula)}</f><v>{cached}</v></c>'
+
+    modules = [item for item in course.get("modules", []) if isinstance(item, Mapping)][:8]
+    if not modules:
+        modules = [{
+            "module_number": 1,
+            "title": str(course.get("title") or title),
+            "overview": str(course.get("description") or "Review the course outline."),
+            "learning_objectives": ["Review the approved learning objectives and record evidence."],
+        }]
+    headers = ["Module", "Lesson focus", "Learning objective", "Status", "Study minutes", "Confidence (1–5)", "Evidence / reflection", "Completed (formula)"]
+    course_title_cell = string_cell("A", 1, f"{brand['brand_name']} — {title} Course Tracker", style=1)
+    rows = [f'<row r="1">{course_title_cell}</row>']
+    header_cells = "".join(string_cell(chr(65 + index), 2, heading, style=2) for index, heading in enumerate(headers))
+    rows.append(f'<row r="2">{header_cells}</row>')
+    for row_number, module in enumerate(modules, start=3):
+        objectives = [str(item)[:240] for item in module.get("learning_objectives", []) if isinstance(item, str)]
+        if not objectives:
+            objectives = ["Review the approved learning objective and record evidence."]
+        lesson = str(module.get("title") or f"Module {row_number - 2}")[:160]
+        focus = str(module.get("overview") or "Review the approved lesson brief.")[:260]
+        formula = f'IF(D{row_number}="Complete",1,0)'
+        rows.append(
+            f'<row r="{row_number}">'
+            + string_cell("A", row_number, lesson)
+            + string_cell("B", row_number, focus)
+            + string_cell("C", row_number, objectives[0])
+            + string_cell("D", row_number, "Not started")
+            + f'<c r="E{row_number}"><v>0</v></c>'
+            + f'<c r="F{row_number}"><v>1</v></c>'
+            + string_cell("G", row_number, "[SAMPLE] Add reviewable evidence")
+            + formula_cell("H", row_number, formula, 0)
+            + '</row>'
+        )
+    last_row = 2 + len(modules)
+    summary_title_cell = string_cell("A", 1, f"{title} — Course Progress Summary", style=1)
+    summary_header_cells = string_cell("A", 2, "Measure", style=2) + string_cell("B", 2, "Value", style=2)
+    total_lessons_formula = f"COUNTA(Lesson_Tracker!A3:A{last_row})"
+    completed_lessons_formula = f'COUNTIF(Lesson_Tracker!D3:D{last_row},"Complete")'
+    study_minutes_formula = f"SUM(Lesson_Tracker!E3:E{last_row})"
+    confidence_formula = f"AVERAGE(Lesson_Tracker!F3:F{last_row})"
+    summary_rows = [
+        f'<row r="1">{summary_title_cell}</row>',
+        f'<row r="2">{summary_header_cells}</row>',
+        f'<row r="3">{string_cell("A", 3, "Total lessons")}{formula_cell("B", 3, total_lessons_formula, len(modules))}</row>',
+        f'<row r="4">{string_cell("A", 4, "Completed lessons")}{formula_cell("B", 4, completed_lessons_formula, 0)}</row>',
+        f'<row r="5">{string_cell("A", 5, "Completion percent")}{formula_cell("B", 5, "IF(B3>0,B4/B3*100,0)", 0)}</row>',
+        f'<row r="6">{string_cell("A", 6, "Study minutes logged")}{formula_cell("B", 6, study_minutes_formula, 0)}</row>',
+        f'<row r="7">{string_cell("A", 7, "Average confidence (1–5)")}{formula_cell("B", 7, confidence_formula, 1)}</row>',
+    ]
+    instructions = [
+        f"{title} — Editable Course Tracker",
+        f"Brand: {brand['brand_name']} · Template: {theme['name']}",
+        "Replace sample evidence with a learner-approved reflection or link.",
+        "Select a status from the list; do not treat completion as proof of mastery.",
+        "Enter non-negative study minutes and a confidence rating from 1 to 5.",
+        "Progress Summary formulas recalculate when the workbook is opened in a spreadsheet application.",
+        "Lesson objectives are generated drafts; ask an instructor to verify them before teaching.",
+        "No academic sources or grades are independently verified by this workbook.",
+    ]
+    instruction_rows = [f'<row r="{index}">{string_cell("A", index, text)}</row>' for index, text in enumerate(instructions, start=1)]
+    sheet1 = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<sheetViews><sheetView workbookViewId="0"><pane ySplit="2" topLeftCell="A3" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
+        '<sheetFormatPr defaultRowHeight="20"/><cols>'
+        '<col min="1" max="1" width="28" customWidth="1"/><col min="2" max="3" width="42" customWidth="1"/>'
+        '<col min="4" max="6" width="20" customWidth="1"/><col min="7" max="7" width="38" customWidth="1"/>'
+        '<col min="8" max="8" width="22" customWidth="1"/></cols>'
+        f'<sheetData>{"".join(rows)}</sheetData>'
+        f'<autoFilter ref="A2:H{last_row}"/>'
+        '<dataValidations count="2">'
+        f'<dataValidation type="list" allowBlank="0" sqref="D3:D{last_row}"><formula1>&quot;Not started,In progress,Complete,Needs review&quot;</formula1></dataValidation>'
+        f'<dataValidation type="decimal" operator="between" allowBlank="0" sqref="F3:F{last_row}"><formula1>1</formula1><formula2>5</formula2></dataValidation>'
+        '</dataValidations></worksheet>'
+    )
+    sheet2 = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f'<sheetData>{"".join(summary_rows)}</sheetData></worksheet>'
+    )
+    sheet3 = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f'<sheetData>{"".join(instruction_rows)}</sheetData></worksheet>'
+    )
+    shared_items = "".join(f'<si><t>{_xml_escape(item)}</t></si>' for item in shared_strings)
+    shared_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="{len(shared_strings)}" uniqueCount="{len(shared_strings)}">{shared_items}</sst>'
+    )
+    primary_rgb = brand["primary_color"].lstrip("#")
+    accent_rgb = brand["accent_color"].lstrip("#")
+    primary_text_rgb = contrast_text_color(brand["primary_color"]).lstrip("#")
+    accent_text_rgb = contrast_text_color(brand["accent_color"]).lstrip("#")
+    styles = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<fonts count="3"><font><sz val="11"/><name val="Calibri"/><color rgb="FF' + _xml_escape(theme["ink"].lstrip("#")) + '"/></font>'
+        '<font><b/><sz val="12"/><name val="Calibri"/><color rgb="FF' + _xml_escape(primary_text_rgb) + '"/></font>'
+        '<font><b/><sz val="11"/><name val="Calibri"/><color rgb="FF' + _xml_escape(accent_text_rgb) + '"/></font></fonts>'
+        '<fills count="3"><fill><patternFill patternType="none"/></fill>'
+        '<fill><patternFill patternType="solid"><fgColor rgb="FF' + _xml_escape(primary_rgb) + '"/><bgColor indexed="64"/></patternFill></fill>'
+        '<fill><patternFill patternType="solid"><fgColor rgb="FF' + _xml_escape(accent_rgb) + '"/><bgColor indexed="64"/></patternFill></fill></fills>'
+        '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+        '<cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+        '<xf numFmtId="0" fontId="1" fillId="1" borderId="0" xfId="0" applyFont="1" applyFill="1"/>'
+        '<xf numFmtId="0" fontId="2" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs>'
+        '</styleSheet>'
+    )
+    content_types = "".join([
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">',
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>',
+        '<Default Extension="xml" ContentType="application/xml"/>',
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>',
+        *[
+            f'<Override PartName="/xl/worksheets/sheet{index}.xml" ContentType="application/vnd.openxmlformats-package.spreadsheetml.worksheet+xml"/>'
+            for index in range(1, 4)
+        ],
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>',
+        '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>',
+        '</Types>',
+    ])
+    root_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+        '</Relationships>'
+    )
+    workbook = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<sheets><sheet name="Lesson_Tracker" sheetId="1" r:id="rId1"/><sheet name="Progress_Summary" sheetId="2" r:id="rId2"/>'
+        '<sheet name="Instructions" sheetId="3" r:id="rId3"/></sheets><calcPr calcMode="auto" fullCalcOnLoad="1" forceFullCalc="1"/></workbook>'
+    )
+    workbook_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>'
+        '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/>'
+        '<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+        '<Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>'
+        '</Relationships>'
+    )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+        parts = {
+            "[Content_Types].xml": "".join(content_types),
+            "_rels/.rels": root_rels,
+            "xl/workbook.xml": workbook,
+            "xl/_rels/workbook.xml.rels": workbook_rels,
+            "xl/styles.xml": styles,
+            "xl/sharedStrings.xml": shared_xml,
+            "xl/worksheets/sheet1.xml": sheet1,
+            "xl/worksheets/sheet2.xml": sheet2,
+            "xl/worksheets/sheet3.xml": sheet3,
+        }
+        for name, content in parts.items():
+            info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(info, content.encode("utf-8"))
+    return buffer.getvalue()
+
 def build_spreadsheet_xlsx(title: str, spec: dict[str, Any]) -> bytes:
-    """Build a valid 3-sheet OOXML .xlsx commercial workbook with live formulas, KPI dashboard, and [SAMPLE] rows."""
+    """Build an editable, styled OOXML workbook with formula-backed KPIs and sample inputs."""
+    template_id = str(spec.get("design_template") or "workbook")
+    try:
+        theme = get_design_template(template_id)
+        brand = normalize_brand_identity(spec.get("brand_identity"), product_title=title, template_id=template_id)
+    except ValueError as exc:
+        raise ProductFactoryError(str(exc)) from exc
+    course = spec.get("course")
+    if isinstance(course, Mapping) and course.get("enabled") is True:
+        return _build_course_tracker_xlsx(title, theme=theme, brand=brand, course=course)
     shared_strings: list[str] = []
     ss_idx: dict[str, int] = {}
 
@@ -333,6 +673,16 @@ def build_spreadsheet_xlsx(title: str, spec: dict[str, Any]) -> bytes:
         "Tier (Formula)",
     ]
     custom_rows = spec.get("rows")
+
+    def numeric_input(value: Any, default: int, *, minimum: int = 0, maximum: int = 10_000_000) -> int:
+        if isinstance(value, bool):
+            return default
+        try:
+            number = int(value)
+        except (TypeError, ValueError, OverflowError):
+            return default
+        return max(minimum, min(number, maximum))
+
     if isinstance(custom_rows, list) and custom_rows:
         sample_rows: list[tuple[str, str, int, int, int]] = []
         for r in custom_rows[:12]:
@@ -340,10 +690,12 @@ def build_spreadsheet_xlsx(title: str, spec: dict[str, Any]) -> bytes:
                 sample_rows.append((
                     str(r.get("item") or "[SAMPLE] Item")[:80],
                     str(r.get("category") or "Operations")[:40],
-                    max(1, int(r.get("hours") or 1)),
-                    max(0, int(r.get("rate") or 1000)),
-                    max(0, int(r.get("cost") or 0)),
+                    numeric_input(r.get("hours"), 1, minimum=1),
+                    numeric_input(r.get("rate"), 1000),
+                    numeric_input(r.get("cost"), 0),
                 ))
+        if not sample_rows:
+            sample_rows = [("[SAMPLE] Review input", "Operations", 1, 1000, 0)]
     else:
         sample_rows = [
             ("[SAMPLE] Discovery & Scope Audit", "Research", 4, 1800, 300),
@@ -360,7 +712,7 @@ def build_spreadsheet_xlsx(title: str, spec: dict[str, Any]) -> bytes:
         f'<row r="1"><c r="A1" t="s" s="1"><v>{s_id(title + " — Commercial Margin & Pricing Calculator")}</v></c></row>'
     ]
     hdr_cells = [
-        f'<c r="{chr(ord("A") + col_i)}2" t="s" s="1"><v>{s_id(h)}</v></c>'
+        f'<c r="{chr(ord("A") + col_i)}2" t="s" s="2"><v>{s_id(h)}</v></c>'
         for col_i, h in enumerate(headers)
     ]
     sheet1_rows.append(f'<row r="2">{"".join(hdr_cells)}</row>')
@@ -391,19 +743,24 @@ def build_spreadsheet_xlsx(title: str, spec: dict[str, Any]) -> bytes:
     total_net = total_gross - total_cost
     sheet1_rows.append(
         f'<row r="{tot_row}">'
-        f'<c r="A{tot_row}" t="s" s="1"><v>{s_id("TOTAL / AVERAGE")}</v></c>'
-        f'<c r="C{tot_row}" s="1"><f>SUM(C3:C{last_data_row})</f><v>{total_hrs}</v></c>'
-        f'<c r="D{tot_row}" s="1"><f>AVERAGE(D3:D{last_data_row})</f><v>{avg_rate:.2f}</v></c>'
-        f'<c r="E{tot_row}" s="1"><f>SUM(E3:E{last_data_row})</f><v>{total_gross}</v></c>'
-        f'<c r="F{tot_row}" s="1"><f>SUM(F3:F{last_data_row})</f><v>{total_cost}</v></c>'
-        f'<c r="G{tot_row}" s="1"><f>SUM(G3:G{last_data_row})</f><v>{total_net}</v></c>'
+        f'<c r="A{tot_row}" t="s" s="3"><v>{s_id("TOTAL / AVERAGE")}</v></c>'
+        f'<c r="C{tot_row}" s="3"><f>SUM(C3:C{last_data_row})</f><v>{total_hrs}</v></c>'
+        f'<c r="D{tot_row}" s="3"><f>AVERAGE(D3:D{last_data_row})</f><v>{avg_rate:.2f}</v></c>'
+        f'<c r="E{tot_row}" s="3"><f>SUM(E3:E{last_data_row})</f><v>{total_gross}</v></c>'
+        f'<c r="F{tot_row}" s="3"><f>SUM(F3:F{last_data_row})</f><v>{total_cost}</v></c>'
+        f'<c r="G{tot_row}" s="3"><f>SUM(G3:G{last_data_row})</f><v>{total_net}</v></c>'
         '</row>'
     )
 
     sheet1_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<sheetViews><sheetView workbookViewId="0"><pane ySplit="2" topLeftCell="A3" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
+        '<sheetFormatPr defaultRowHeight="18"/><cols>'
+        '<col min="1" max="1" width="34" customWidth="1"/><col min="2" max="2" width="18" customWidth="1"/>'
+        '<col min="3" max="8" width="18" customWidth="1"/></cols>'
         '<sheetData>' + "".join(sheet1_rows) + '</sheetData>'
+        f'<autoFilter ref="A2:H{last_data_row}"/>'
         '<dataValidations count="1">'
         f'<dataValidation type="decimal" operator="greaterThanOrEqual" allowBlank="0" sqref="C3:D{last_data_row}"><formula1>0</formula1></dataValidation>'
         '</dataValidations>'
@@ -455,14 +812,26 @@ def build_spreadsheet_xlsx(title: str, spec: dict[str, Any]) -> bytes:
         f"{ss_items}</sst>"
     )
 
+    primary_rgb = brand["primary_color"].lstrip("#")
+    accent_rgb = brand["accent_color"].lstrip("#")
+    primary_text_rgb = contrast_text_color(brand["primary_color"]).lstrip("#")
+    accent_text_rgb = contrast_text_color(brand["accent_color"]).lstrip("#")
     styles_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-        '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>'
-        '<fills count="1"><fill><patternFill patternType="none"/></fill></fills>'
+        '<fonts count="4"><font><sz val="11"/><name val="Calibri"/><color rgb="FF' + _xml_escape(theme["ink"].lstrip("#")) + '"/></font>'
+        '<font><b/><sz val="12"/><name val="Calibri"/><color rgb="FF' + _xml_escape(primary_text_rgb) + '"/></font>'
+        '<font><b/><sz val="11"/><name val="Calibri"/><color rgb="FF' + _xml_escape(accent_text_rgb) + '"/></font>'
+        '<font><b/><sz val="11"/><name val="Calibri"/><color rgb="FF' + _xml_escape(theme["ink"].lstrip("#")) + '"/></font></fonts>'
+        '<fills count="3"><fill><patternFill patternType="none"/></fill>'
+        '<fill><patternFill patternType="solid"><fgColor rgb="FF' + _xml_escape(primary_rgb) + '"/><bgColor indexed="64"/></patternFill></fill>'
+        '<fill><patternFill patternType="solid"><fgColor rgb="FF' + _xml_escape(accent_rgb) + '"/><bgColor indexed="64"/></patternFill></fill></fills>'
         '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
         '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-        '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0"/></cellXfs>'
+        '<cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+        '<xf numFmtId="0" fontId="1" fillId="1" borderId="0" xfId="0" applyFont="1" applyFill="1"/>'
+        '<xf numFmtId="0" fontId="2" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>'
+        '<xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>'
         '</styleSheet>'
     )
 
@@ -494,7 +863,7 @@ def build_spreadsheet_xlsx(title: str, spec: dict[str, Any]) -> bytes:
         '<sheet name="Calculator" sheetId="1" r:id="rId1"/>'
         '<sheet name="Summary_KPIs" sheetId="2" r:id="rId2"/>'
         '<sheet name="Instructions" sheetId="3" r:id="rId3"/>'
-        '</sheets></workbook>'
+        '</sheets><calcPr calcMode="auto" fullCalcOnLoad="1" forceFullCalc="1"/></workbook>'
     )
 
     workbook_rels = (
@@ -523,31 +892,103 @@ def build_spreadsheet_xlsx(title: str, spec: dict[str, Any]) -> bytes:
 
 
 def validate_xlsx_bytes(xlsx_bytes: bytes) -> dict[str, Any]:
-    with zipfile.ZipFile(io.BytesIO(xlsx_bytes), "r") as zf:
-        bad = zf.testzip()
-        if bad is not None:
-            raise ProductFactoryError(f"Corrupt entry inside XLSX: {bad}")
-        names = set(zf.namelist())
-        required = {"[Content_Types].xml", "xl/workbook.xml", "xl/worksheets/sheet1.xml", "xl/sharedStrings.xml"}
-        if not required.issubset(names):
-            raise ProductFactoryError("XLSX missing required OOXML parts.")
-        s1 = ET.fromstring(zf.read("xl/worksheets/sheet1.xml"))
-        formulas = [el.text or "" for el in s1.iter() if el.tag.endswith("}f") or el.tag == "f"]
-        if len(formulas) < 4 or not any(f.startswith("SUM(") for f in formulas):
-            raise ProductFactoryError("XLSX missing expected SUM/row formulas.")
-        sheet_files = [n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")]
-        return {"valid": True, "formula_count": len(formulas), "sheets": len(sheet_files)}
+    try:
+        with zipfile.ZipFile(io.BytesIO(xlsx_bytes), "r") as zf:
+            bad = zf.testzip()
+            if bad is not None:
+                raise ProductFactoryError(f"Corrupt entry inside XLSX: {bad}")
+            names_list = zf.namelist()
+            if len(names_list) != len(set(names_list)):
+                raise ProductFactoryError("XLSX contains duplicate OOXML paths.")
+            names = set(names_list)
+            required = {
+                "[Content_Types].xml", "_rels/.rels", "xl/workbook.xml", "xl/_rels/workbook.xml.rels",
+                "xl/styles.xml", "xl/sharedStrings.xml", "xl/worksheets/sheet1.xml",
+                "xl/worksheets/sheet2.xml", "xl/worksheets/sheet3.xml",
+            }
+            if not required.issubset(names):
+                raise ProductFactoryError("XLSX missing required OOXML parts.")
+            xml_names = [name for name in names if name.endswith((".xml", ".rels")) or name == "[Content_Types].xml"]
+            for name in xml_names:
+                ET.fromstring(zf.read(name))
+            workbook = ET.fromstring(zf.read("xl/workbook.xml"))
+            sheet_nodes = [node for node in workbook.iter() if node.tag.endswith("}sheet") or node.tag == "sheet"]
+            if len(sheet_nodes) != 3:
+                raise ProductFactoryError("XLSX must contain the expected three worksheets.")
+            sheet_names = [node.attrib.get("name", "") for node in sheet_nodes]
+            if len(set(sheet_names)) != 3 or any(not value for value in sheet_names):
+                raise ProductFactoryError("XLSX worksheet names must be present and unique.")
+            rel_root = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+            relationships = [node for node in rel_root.iter() if node.tag.endswith("}Relationship") or node.tag == "Relationship"]
+            relationship_ids = [node.attrib.get("Id", "") for node in relationships]
+            targets = [node.attrib.get("Target", "") for node in relationships]
+            if (
+                not targets
+                or len(set(relationship_ids)) != len(relationship_ids)
+                or any(
+                    not target
+                    or target.startswith("/")
+                    or ":" in target
+                    or any(ord(character) == 92 for character in target)
+                    or any(part in {"", ".", ".."} for part in target.split("/"))
+                    or "xl/" + target not in names
+                    for target in targets
+                )
+            ):
+                raise ProductFactoryError("XLSX workbook relationships contain an unsafe or missing target.")
+            workbook_rel_ids = {
+                node.attrib.get("{%s}id" % "http://schemas.openxmlformats.org/officeDocument/2006/relationships", "")
+                for node in sheet_nodes
+            }
+            if not workbook_rel_ids.issubset(set(relationship_ids)) or "" in workbook_rel_ids:
+                raise ProductFactoryError("XLSX worksheet relationships are incomplete.")
+            sheet_files = sorted(name for name in names if name.startswith("xl/worksheets/sheet") and name.endswith(".xml"))
+            formulas: list[str] = []
+            for name in sheet_files:
+                root = ET.fromstring(zf.read(name))
+                formulas.extend(el.text or "" for el in root.iter() if el.tag.endswith("}f") or el.tag == "f")
+            if len(formulas) < 4 or not any(value.startswith("SUM(") for value in formulas):
+                raise ProductFactoryError("XLSX missing expected SUM/row formulas.")
+            first_sheet = ET.fromstring(zf.read("xl/worksheets/sheet1.xml"))
+            has_frozen_header = any(node.tag.endswith("}pane") and node.attrib.get("state") == "frozen" for node in first_sheet.iter())
+            has_filter = any(node.tag.endswith("}autoFilter") for node in first_sheet.iter())
+            if not has_frozen_header or not has_filter:
+                raise ProductFactoryError("XLSX is missing the frozen-header or table-filter controls.")
+            return {"valid": True, "formula_count": len(formulas), "sheets": len(sheet_files), "frozen_header": True, "filter": True}
+    except zipfile.BadZipFile as exc:
+        raise ProductFactoryError("XLSX is not a valid OOXML ZIP archive.") from exc
+    except ET.ParseError as exc:
+        raise ProductFactoryError("XLSX contains malformed OOXML.") from exc
 
 
-def _build_preview_svg(title: str, subtitle: str, product_type: str) -> bytes:
+def _build_preview_svg(
+    title: str,
+    subtitle: str,
+    product_type: str,
+    *,
+    template_id: str = "modern",
+    brand_identity: dict[str, str] | None = None,
+) -> bytes:
+    try:
+        theme = get_design_template(template_id)
+        brand = normalize_brand_identity(brand_identity, product_title=title, template_id=template_id)
+    except ValueError as exc:
+        raise ProductFactoryError(str(exc)) from exc
+    primary_text = contrast_text_color(brand["primary_color"])
+    accent_text = contrast_text_color(brand["accent_color"])
+    surface_text = contrast_text_color(theme["surface"])
     svg = (
-        '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="450" viewBox="0 0 800 450">'
-        '<rect width="800" height="450" rx="20" fill="#0d1726"/>'
-        '<rect x="32" y="32" width="736" height="386" rx="14" fill="#132238" stroke="#22d3ee" stroke-width="2"/>'
-        f'<text x="64" y="110" fill="#22d3ee" font-family="sans-serif" font-size="16" font-weight="bold">{_xml_escape(product_type.upper())}</text>'
-        f'<text x="64" y="168" fill="#f8fafc" font-family="sans-serif" font-size="30" font-weight="bold">{_xml_escape(title[:48])}</text>'
-        f'<text x="64" y="218" fill="#94a3b8" font-family="sans-serif" font-size="18">{_xml_escape(subtitle[:65])}</text>'
-        '<text x="64" y="360" fill="#34d399" font-family="sans-serif" font-size="14">Generated &amp; QA-checked by Earn OS Product Factory</text>'
+        '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="450" viewBox="0 0 800 450" role="img">'
+        f'<rect width="800" height="450" rx="20" fill="{theme["paper"]}"/>'
+        f'<rect x="32" y="32" width="736" height="386" rx="14" fill="{theme["surface"]}" stroke="{surface_text}" stroke-opacity="0.28" stroke-width="2"/>'
+        f'<rect x="64" y="57" width="450" height="42" rx="6" fill="{brand["primary_color"]}" stroke="{surface_text}" stroke-opacity="0.25"/>'
+        f'<text x="76" y="84" fill="{primary_text}" font-family="sans-serif" font-size="15" font-weight="bold">{_xml_escape(brand["brand_name"][:55])}</text>'
+        f'<rect x="64" y="114" width="350" height="30" rx="15" fill="{brand["accent_color"]}" stroke="{surface_text}" stroke-opacity="0.25"/>'
+        f'<text x="76" y="134" fill="{accent_text}" font-family="sans-serif" font-size="12" font-weight="bold">{_xml_escape(theme["name"].upper())} · {_xml_escape(product_type.upper())}</text>'
+        f'<text x="64" y="207" fill="{theme["ink"]}" font-family="sans-serif" font-size="30" font-weight="bold">{_xml_escape(title[:48])}</text>'
+        f'<text x="64" y="260" fill="{theme["ink"]}" opacity="0.75" font-family="sans-serif" font-size="18">{_xml_escape(subtitle[:65])}</text>'
+        f'<rect x="64" y="316" width="106" height="5" rx="3" fill="{brand["accent_color"]}"/>'
+        f'<text x="64" y="370" fill="{theme["ink"]}" font-family="sans-serif" font-size="13">Preview asset · review content, attribution, and license before export</text>'
         '</svg>'
     )
     return svg.encode("utf-8")
@@ -576,49 +1017,141 @@ def _validate_spec(product_type: str, spec: dict[str, Any]) -> None:
     if "target_customer" in spec and spec["target_customer"] is not None:
         if not isinstance(spec["target_customer"], str):
             raise ProductFactoryError("spec.target_customer must be a string.")
+    template_id = spec.get("design_template", "modern")
+    if not isinstance(template_id, str):
+        raise ProductFactoryError("spec.design_template must be a supported template id.")
+    try:
+        get_design_template(template_id)
+        normalize_brand_identity(spec.get("brand_identity"), product_title=str(spec.get("focus") or "Creator Studio"), template_id=template_id)
+    except ValueError as exc:
+        raise ProductFactoryError(str(exc)) from exc
+    course = spec.get("course")
+    if course is not None:
+        if not isinstance(course, dict) or type(course.get("enabled")) is not bool:
+            raise ProductFactoryError("spec.course must be a validated learning-content object.")
+        modules = course.get("modules")
+        if not isinstance(modules, list) or len(modules) > 8:
+            raise ProductFactoryError("spec.course.modules must be a bounded list.")
+        for module in modules:
+            if not isinstance(module, dict) or not isinstance(module.get("title"), str) or not isinstance(module.get("requirements"), list):
+                raise ProductFactoryError("Each course module needs a title and requirements.")
 
 
-def _factory_payload_from_specification(model: ProductSpecification, product_type: str) -> dict[str, Any]:
-    """Derive a deliberately small, deterministic factory input from an approved snapshot."""
+def _factory_payload_from_specification(
+    model: ProductSpecification,
+    product_type: str,
+    *,
+    generation: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Derive a compact, reproducible factory input from an approved revision."""
     content = model.content_dict()
-    payload: dict[str, Any] = {
-        "target_customer": ", ".join(content["target_customers"])[:500],
-        "problem": content["customer_problem"][:500],
-        "focus": content["product_name"][:120],
+    provenance = model.provenance_dict()
+    raw_mode = (generation or {}).get("mode") if isinstance(generation, Mapping) else None
+    allowed_modes = {"model_structured", "structured_template", "owner_edit", "evidence_research"}
+    authoring_method = raw_mode if isinstance(raw_mode, str) and raw_mode in allowed_modes else "structured_template"
+    if authoring_method == "model_structured":
+        content_origin = "AI-assisted planning draft based on the owner brief; generated prose is not independently fact-checked."
+    elif authoring_method == "owner_edit":
+        content_origin = "Owner-edited planning specification with generated/template content; review all factual claims before use."
+    else:
+        content_origin = "Deterministic template expansion of the owner-approved specification; not an external fact source."
+    feature_list = [
+        {
+            "name": item["name"][:80],
+            "description": item["description"][:120],
+            "requirements": [str(req)[:80] for req in item["requirements"][:1]],
+            "included": item["included"],
+        }
+        for item in content["features"] if item["included"]
+    ][:3]
+    raw_research = content["market_research"]
+    research = {
+        "assumptions": [str(item)[:80] for item in raw_research["assumptions"][:2]],
+        "verified_facts": [
+            {
+                "claim": str(item["claim"])[:120],
+                "source_url": str(item["source_url"])[:200],
+                "checked_at": item["checked_at"],
+                "verification_method": str(item["verification_method"])[:80],
+                "limitations": str(item["limitations"])[:100],
+            }
+            for item in raw_research["verified_facts"][:1]
+        ],
     }
+    target_customer = ", ".join(content["target_customers"][:3])[:240]
+    payload: dict[str, Any] = {
+        "target_customer": target_customer,
+        "problem": content["customer_problem"][:400],
+        "focus": content["product_name"][:120],
+        "description": content["description"][:500],
+        "product_category": content["product_category"][:120],
+        "design_template": content["design_template"],
+        "brand_identity": content["brand_identity"],
+        "features": feature_list,
+        "research": research,
+        "content_origin": content_origin,
+        "generation_method": authoring_method,
+        "field_provenance": {
+            field: str(provenance.get(field, {}).get("source", "ai_assumption"))[:40]
+            for field in ("description", "features", "market_research")
+        },
+    }
+    if is_educational_product(
+        content["product_name"], content["description"], target_customer,
+        content["customer_problem"], content["product_category"],
+    ):
+        course = educational_course_payload(
+            title=content["product_name"][:120],
+            description=content["description"][:200],
+            target_customer=target_customer[:120],
+            problem=content["customer_problem"][:200],
+            category=content["product_category"][:80],
+            features=feature_list,
+            research=research,
+            authoring_method=authoring_method,
+        )
+        if course is not None:
+            # Full lesson plans, exercises, keys, and source notes are expanded at
+            # build time from these approved module headings and requirements.
+            payload["course"] = {
+                "enabled": True,
+                "title": course["title"][:120],
+                "authoring_method": course["authoring_method"][:40],
+                "modules": [
+                    {
+                        "module_number": int(module["module_number"]),
+                        "title": str(module["title"])[:80],
+                        "requirements": [str(item)[:80] for item in module["requirements"][:1]],
+                    }
+                    for module in course["modules"][:3]
+                ],
+            }
     if product_type == "pdf_ebook":
         payload["chapters"] = [
             {
-                "heading": feature["name"][:80],
-                "body": (feature["description"] + "\n\n" + "\n".join(feature["requirements"]))[:2000],
+                "heading": feature["name"],
+                "body": (feature["description"] + "\n\n" + "\n".join(feature["requirements"]))[:360],
             }
-            for feature in content["features"] if feature["included"]
-        ][:12]
+            for feature in feature_list
+        ][:3]
     elif product_type == "website_asset":
         payload.update({
             "title": content["product_name"][:120],
-            "description": content["description"][:500],
-            "product_category": content["product_category"][:120],
-            "target_customers": list(content["target_customers"][:4]),
-            "features": [
-                {"name": item["name"][:100], "description": item["description"][:240], "included": item["included"]}
-                for item in content["features"] if item["included"]
-            ][:8],
-            "acceptance_criteria": list(content["acceptance_criteria"][:50]),
+            "target_customers": [str(item)[:80] for item in content["target_customers"][:2]],
+            "acceptance_criteria": [str(item)[:80] for item in content["acceptance_criteria"][:4]],
             "user_roles": [
-                {"name": item["name"][:100], "description": item["description"][:180]}
-                for item in content["user_roles"][:8]
+                {"name": item["name"][:50], "description": item["description"][:80]}
+                for item in content["user_roles"][:2]
             ],
-            "user_journeys": [
-                {"name": item["name"][:100]}
-                for item in content["user_journeys"][:8]
-            ],
+            "user_journeys": [{"name": item["name"][:60]} for item in content["user_journeys"][:2]],
             "technology_recommendations": {
-                key: value[:120]
+                key: value[:50]
                 for key, value in content["technology_recommendations"].items()
                 if key in {"frontend", "backend", "database", "hosting"}
             },
         })
+    if len(json.dumps(payload, ensure_ascii=True, separators=(",", ":"))) > _MAX_FACTORY_SPEC_BYTES:
+        raise ProductFactoryError("Approved specification exceeds the factory input size limit after compaction.")
     return payload
 
 
@@ -793,7 +1326,11 @@ class ProductFactory:
             )
             if idea_id is not None and idea_id != root["idea_id"]:
                 raise ProductFactoryError("idea_id does not match the approved specification.")
-            approved_payload = _factory_payload_from_specification(model, product_type)
+            try:
+                generation_metadata = json.loads(revision["generation_json"])
+            except (TypeError, json.JSONDecodeError) as exc:
+                raise StateStorageError("Approved specification generation metadata is invalid.") from exc
+            approved_payload = _factory_payload_from_specification(model, product_type, generation=generation_metadata)
             _validate_spec(product_type, approved_payload)
             if spec is not None:
                 supplied_spec_json = json.dumps(spec, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
@@ -809,7 +1346,7 @@ class ProductFactory:
                 ):
                     raise ProductFactoryError("Factory input must exactly match the approved specification revision.")
             spec_json = json.dumps(approved_payload, ensure_ascii=True, separators=(",", ":"))
-            if len(spec_json) > 8000:
+            if len(spec_json) > _MAX_FACTORY_SPEC_BYTES:
                 raise ProductFactoryError("Approved specification exceeds the factory input size limit.")
             bound_idea_id = root["idea_id"]
 
@@ -895,7 +1432,7 @@ class ProductFactory:
             ).fetchone()
             if binding is None:
                 raise ProductFactoryError("A current owner-approved specification revision is required before generation.")
-            root, _revision, approved_model = self._approved_specification_snapshot(
+            root, approved_revision, approved_model = self._approved_specification_snapshot(
                 conn,
                 owner,
                 product_id=row["product_id"],
@@ -906,7 +1443,11 @@ class ProductFactory:
             )
             if root["product_id"] != row["product_id"] or root["product_type"] != row["product_type"]:
                 raise ProductFactoryError("Factory job no longer matches its approved specification.")
-            canonical_spec = _factory_payload_from_specification(approved_model, row["product_type"])
+            try:
+                generation_metadata = json.loads(approved_revision["generation_json"])
+            except (TypeError, json.JSONDecodeError) as exc:
+                raise StateStorageError("Approved specification generation metadata is invalid.") from exc
+            canonical_spec = _factory_payload_from_specification(approved_model, row["product_type"], generation=generation_metadata)
             try:
                 stored_spec = json.loads(row["spec_json"])
             except (TypeError, json.JSONDecodeError) as exc:
@@ -935,10 +1476,14 @@ class ProductFactory:
             acceptance_criteria = list(approved_model.acceptance_criteria)
 
         try:
+            version_history = self._versions.list(token, product_dict["id"])
             package_bytes, main_name, main_mime, extra_qa = self._build_and_qa_package(
                 product=product_dict,
                 product_type=job_type,
                 spec=spec,
+                specification_revision_id=approved_revision_id,
+                specification_revision_hash=approved_revision_hash,
+                version_history=version_history,
             )
             package_files = extract_package_files(package_bytes)
             qa_report = run_product_qa(
@@ -1047,7 +1592,7 @@ class ProductFactory:
             ).fetchone()
             if binding is None:
                 raise ProductFactoryError("A current owner-approved specification revision is required before retrying.")
-            _root, _revision, model = self._approved_specification_snapshot(
+            _root, approved_revision, model = self._approved_specification_snapshot(
                 conn,
                 owner,
                 product_id=row["product_id"],
@@ -1056,7 +1601,11 @@ class ProductFactory:
                 revision_id=binding["revision_id"],
                 expected_hash=binding["revision_hash"],
             )
-            canonical_spec = _factory_payload_from_specification(model, row["product_type"])
+            try:
+                generation_metadata = json.loads(approved_revision["generation_json"])
+            except (TypeError, json.JSONDecodeError) as exc:
+                raise StateStorageError("Approved specification generation metadata is invalid.") from exc
+            canonical_spec = _factory_payload_from_specification(model, row["product_type"], generation=generation_metadata)
             if spec is not None:
                 if not isinstance(spec, dict):
                     raise ProductFactoryError("spec must be a JSON object.")
@@ -1134,14 +1683,32 @@ class ProductFactory:
             )
 
     def preview_job(self, token: str, job_id: str) -> dict[str, Any]:
-        """Return an owner-scoped, data-only preview model from the verified website package."""
+        """Return an owner-scoped preview from the verified package without executing artifacts."""
         job, _owner, binding, model, _qa_json = self._bound_job_context(token, job_id)
         if not job.get("package_path"):
             raise ProductFactoryError("The generated project package is not available yet.")
         qa = job.get("qa_report", {})
         criteria_rows = qa.get("acceptance_criteria", []) if isinstance(qa, dict) else []
         if job["product_type"] != "website_asset":
-            self.verify_package(token, job_id)
+            package_bytes, _package_name = self.read_package_bytes(token, job_id, verify=True)
+            package_files = extract_package_files(package_bytes)
+            preview_bytes = package_files.get("preview.html", b"")
+            try:
+                static_preview_html = preview_bytes.decode("utf-8", errors="strict")
+            except UnicodeDecodeError as exc:
+                raise ProductFactoryError("The static product preview is not valid UTF-8.") from exc
+            if (
+                not static_preview_html
+                or len(static_preview_html.encode("utf-8")) > 24_000
+                or re.search(r"<(?:script|iframe|object|embed|form)\b", static_preview_html, re.IGNORECASE)
+                or "script-src 'none'" not in static_preview_html
+                or "connect-src 'none'" not in static_preview_html
+            ):
+                raise ProductFactoryError("The packaged static preview failed the isolated-preview safety checks.")
+            try:
+                design = get_design_template(model.design_template)
+            except ValueError:
+                design = get_design_template("minimal")
             return {
                 "job_id": job_id,
                 "stage": job["stage"],
@@ -1153,8 +1720,9 @@ class ProductFactory:
                     "title": model.product_name[:120],
                     "description": model.description[:500],
                     "target_audience": list(model.target_customers[:4]),
-                    "template_id": "",
-                    "template_name": job["product_type"].replace("_", " ").title(),
+                    "template_id": model.design_template,
+                    "template_name": design["name"],
+                    "brand_identity": model.brand_identity.to_dict(),
                     "auth_enabled": False,
                     "default_role": "",
                     "routes": [],
@@ -1170,8 +1738,9 @@ class ProductFactory:
                     if isinstance(row, dict)
                 ],
                 "qa_report": qa,
-                "preview_mode": "format_review_no_web_preview",
-                "note": "This file-based deliverable has no interactive web preview. Review the verified ZIP and record any required human-review evidence below.",
+                "static_preview_html": static_preview_html,
+                "preview_mode": "sandboxed_script_free_file_preview",
+                "note": "This preview uses the verified package's static HTML snapshot inside a script-disabled, isolated iframe. It does not run generated project code. Review the package and manual acceptance criteria before approval.",
             }
         package_bytes, _filename = self.read_package_bytes(token, job_id, verify=True)
         package_files = extract_package_files(package_bytes)
@@ -1501,7 +2070,11 @@ class ProductFactory:
                     if ".." in arcname or arcname.startswith("/") or "\\" in arcname:
                         raise ProductFactoryError(f"Unsafe archive entry path: {arcname}")
                 names = set(names_list)
-                required = {"README.md", "USAGE.md", "DESCRIPTION.md", "VERSION", "LICENSE", "CHANGELOG.md", "MANIFEST.json", "preview.svg"}
+                required = {
+                "README.md", "USAGE.md", "DESCRIPTION.md", "VERSION", "VERSION_HISTORY.json",
+                "LICENSE", "ATTRIBUTION.md", "CHANGELOG.md", "MANIFEST.json", "preview.svg", "preview.html",
+                "QA_REPORT.md", "QA_REPORT.json", "documentation/PRODUCT_DOCUMENTATION.md",
+            }
                 missing = sorted(required - names)
                 if missing:
                     raise ProductFactoryError(f"Archive missing required files: {missing}")
@@ -1622,12 +2195,54 @@ class ProductFactory:
         product: dict[str, Any],
         product_type: str,
         spec: dict[str, Any],
+        specification_revision_id: str = "",
+        specification_revision_hash: str = "",
+        version_history: Sequence[Mapping[str, Any]] | None = None,
     ) -> tuple[bytes, str, str, dict[str, Any]]:
-        title = product["title"]
-        version = product["version"]
-        desc = product["description"]
-        target = str(spec.get("target_customer") or "Independent professionals & teams")
+        title = str(product["title"])
+        version = str(product["version"])
+        desc = str(product.get("description") or spec.get("description") or "")[:2000]
+        target = str(spec.get("target_customer") or "Independent professionals & teams")[:500]
         slug = _safe_slug(title)
+        education_enabled = is_educational_product(
+            title, desc, target, spec.get("problem"), spec.get("product_category")
+        )
+        template_id = str(spec.get("design_template") or default_design_template(product_type, educational=education_enabled))
+        try:
+            theme = get_design_template(template_id)
+            brand = normalize_brand_identity(spec.get("brand_identity"), product_title=title, template_id=template_id)
+        except ValueError as exc:
+            raise ProductFactoryError(str(exc)) from exc
+        feature_list = [
+            item for item in spec.get("features", [])
+            if isinstance(item, dict) and item.get("included", True) is not False
+        ][:8] if isinstance(spec.get("features"), list) else []
+        research = spec.get("research") if isinstance(spec.get("research"), dict) else {}
+        generation_method = str(spec.get("generation_method") or "structured_template")[:40]
+        content_origin = str(spec.get("content_origin") or "Deterministic template expansion of an owner-approved specification; not an external fact source.")[:240]
+        course = educational_course_payload(
+            title=title,
+            description=desc,
+            target_customer=target,
+            problem=str(spec.get("problem") or "")[:600],
+            category=str(spec.get("product_category") or "")[:120],
+            features=feature_list,
+            research=research,
+            authoring_method=generation_method,
+        )
+        build_spec = {
+            **spec,
+            "version": version,
+            "description": desc,
+            "design_template": template_id,
+            "brand_identity": brand,
+            "features": feature_list,
+            "research": research,
+            "content_origin": content_origin,
+            "generation_method": generation_method,
+        }
+        if course is not None:
+            build_spec["course"] = course
 
         files: dict[str, bytes] = {}
         format_report: dict[str, Any] = {}
@@ -1635,9 +2250,10 @@ class ProductFactory:
         if product_type == "pdf_ebook":
             main_name = f"deliverables/{slug}.pdf"
             main_mime = "application/pdf"
-            pdf_bytes = build_pdf_ebook(title, {**spec, "version": version, "problem": spec.get("problem") or desc})
+            pdf_bytes = build_pdf_ebook(title, {**build_spec, "problem": spec.get("problem") or desc})
             format_report["pdf"] = validate_pdf_bytes(pdf_bytes)
             files[main_name] = pdf_bytes
+            files[f"deliverables/{slug}_source.md"] = build_ebook_source_markdown(title, build_spec, brand_name=brand["brand_name"])
             files[f"deliverables/{slug}_action_checklist.md"] = (
                 f"# {title} — Quick-Start Action Checklist\n\n"
                 f"**Audience:** {target}\n\n"
@@ -1652,7 +2268,7 @@ class ProductFactory:
         elif product_type == "spreadsheet_xlsx":
             main_name = f"deliverables/{slug}.xlsx"
             main_mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            xlsx_bytes = build_spreadsheet_xlsx(title, spec)
+            xlsx_bytes = build_spreadsheet_xlsx(title, build_spec)
             format_report["xlsx"] = validate_xlsx_bytes(xlsx_bytes)
             files[main_name] = xlsx_bytes
         elif product_type == "notion_template":
@@ -1660,13 +2276,18 @@ class ProductFactory:
             main_mime = "text/markdown"
             md = (
                 f"# {title} — Complete Notion Workspace Blueprint\n\n"
-                f"**Target Buyer:** {target}\n\n"
+                f"**Target Buyer:** {target}\n"
+                f"**Brand:** {brand['brand_name']} · **Design template:** {theme['name']} (`{template_id}`)\n\n"
                 f"## Overview\n{desc}\n\n"
                 "## Workspace Architecture\n"
-                "1. **Command Center (Home):** Linked views for Active Sprint, Blocked Items, and Weekly Revenue.\n"
-                "2. **Tasks & Delivery Pipeline (`tasks_database.csv`):** Track every deliverable from Intake to Verified Delivery.\n"
-                "3. **KPI & Margin Ledger (`metrics_database.csv`):** Weekly review of conversion, turnaround hours, and net margin.\n"
-                "4. **Standard Operating Procedures (`sop_checklist.md`):** Printable pre-ship quality gates.\n\n"
+                "1. **Command Center (Home):** Linked views for Active Sprint, Blocked Items, and Weekly Review.\n"
+                "2. **Tasks & Delivery Pipeline (`tasks_database.csv`):** Track the approved workflow from Intake to Verified Delivery.\n"
+                "3. **KPI & Margin Ledger (`metrics_database.csv`):** Editable inputs; verify fees and financial outcomes before relying on them.\n"
+                "4. **Standard Operating Procedures (`sop_checklist.md`):** Human review and pre-ship quality gates.\n"
+                + ("5. **Course workspace:** Import `deliverables/course/modules.csv`, `lesson_plans.csv`, and `quiz_bank.csv`; review `answer_key.md` before teaching.\n" if course else "")
+                + "\n## Included feature scope\n"
+                + "\n".join(f"- {str(item.get('name') or '')}: {str(item.get('description') or '')}" for item in feature_list)
+                + "\n\n"
                 "## Notion Import Steps\n"
                 "1. Create a new Notion page and paste this Markdown blueprint.\n"
                 "2. Use **Import -> CSV** on `deliverables/tasks_database.csv` to create your main Tasks Database.\n"
@@ -1701,28 +2322,53 @@ class ProductFactory:
                 "- [ ] Deliverable verified on clean reopen\n"
                 "- [ ] Invoice / fee breakdown recorded accurately\n"
             )
+            tasks_csv = tasks_buf.getvalue().encode("utf-8")
+            metrics_csv = metrics_buf.getvalue().encode("utf-8")
+            task_records = list(csv.reader(io.StringIO(tasks_csv.decode("utf-8"))))
+            metric_records = list(csv.reader(io.StringIO(metrics_csv.decode("utf-8"))))
+            csv_valid = (
+                bool(task_records) and task_records[0][:3] == ["Task", "Category", "Stage"]
+                and bool(metric_records) and metric_records[0][:3] == ["Metric", "Target", "Current"]
+                and all(len(row) == len(task_records[0]) for row in task_records[1:])
+                and all(len(row) == len(metric_records[0]) for row in metric_records[1:])
+            )
+            if not csv_valid:
+                raise ProductFactoryError("Notion database CSV validation failed.")
             files[main_name] = md.encode("utf-8")
-            files["deliverables/tasks_database.csv"] = tasks_buf.getvalue().encode("utf-8")
-            files["deliverables/metrics_database.csv"] = metrics_buf.getvalue().encode("utf-8")
+            files["deliverables/tasks_database.csv"] = tasks_csv
+            files["deliverables/metrics_database.csv"] = metrics_csv
             files["deliverables/sop_checklist.md"] = sop_md.encode("utf-8")
-            format_report["notion_template"] = {"markdown_bytes": len(files[main_name]), "csv_files": 2, "csv_rows": 9}
+            format_report["notion_template"] = {
+                "markdown_bytes": len(files[main_name]),
+                "csv_files": 2,
+                "csv_data_rows": len(task_records) - 1 + len(metric_records) - 1,
+                "csv_valid": True,
+            }
         elif product_type == "python_tool":
             main_name = f"deliverables/{slug}/__init__.py"
             main_mime = "text/x-python"
+            python_title_literal = json.dumps(title[:160], ensure_ascii=True)
+            python_version_literal = json.dumps(version[:40], ensure_ascii=True)
+            python_cli_description = json.dumps(f"{title[:120]} CLI analyzer", ensure_ascii=True)
+            python_project_description = json.dumps(title[:120], ensure_ascii=True)
             init_py = (
-                f'"""{title} — stdlib-only analytics & report CLI toolkit."""\n\n'
+                f"{json.dumps(title[:160] + ' — stdlib-only analytics and report CLI toolkit', ensure_ascii=True)}\n\n"
                 "from __future__ import annotations\n\n"
                 "import csv\n"
                 "import json\n"
+                "import math\n"
                 "from pathlib import Path\n"
                 "from typing import Any\n\n"
-                f'__version__ = "{version}"\n\n\n'
+                f"__version__ = {python_version_literal}\n"
+                f"__product_title__ = {python_title_literal}\n\n\n"
                 "def load_records(path: Path) -> list[dict[str, Any]]:\n"
                 '    """Load numeric records from a .json or .csv file."""\n'
                 "    suffix = path.suffix.lower()\n"
                 '    if suffix == ".json":\n'
                 '        data = json.loads(path.read_text(encoding="utf-8"))\n'
-                "        return [dict(r) for r in data] if isinstance(data, list) else []\n"
+                "        if not isinstance(data, list):\n"
+                "            return []\n"
+                "        return [dict(record) for record in data if isinstance(record, dict)][:10000]\n"
                 '    if suffix == ".csv":\n'
                 '        with path.open("r", encoding="utf-8", newline="") as fh:\n'
                 "            return [dict(row) for row in csv.DictReader(fh)]\n"
@@ -1731,11 +2377,14 @@ class ProductFactory:
                 '    """Compute count, total, average, min, max, and above-threshold count."""\n'
                 "    vals: list[float] = []\n"
                 "    for rec in records:\n"
-                "        if value_key in rec:\n"
-                "            try:\n"
-                "                vals.append(float(rec[value_key]))\n"
-                "            except (TypeError, ValueError):\n"
-                "                continue\n"
+                "        if not isinstance(rec, dict) or value_key not in rec:\n"
+                "            continue\n"
+                "        try:\n"
+                "            candidate = float(rec[value_key])\n"
+                "        except (TypeError, ValueError, OverflowError):\n"
+                "            continue\n"
+                "        if math.isfinite(candidate):\n"
+                "            vals.append(candidate)\n"
                 "    if not vals:\n"
                 '        return {"count": 0, "total": 0.0, "average": 0.0, "min": 0.0, "max": 0.0, "above_threshold": 0}\n'
                 "    return {\n"
@@ -1753,14 +2402,14 @@ class ProductFactory:
                 '    return "\\n".join(lines) + "\\n"\n'
             )
             cli_py = (
-                f'"""Command-line entrypoint for {title}."""\n\n'
+                f"{json.dumps('Command-line entrypoint for ' + title[:160], ensure_ascii=True)}\n\n"
                 "from __future__ import annotations\n\n"
                 "import argparse\n"
                 "import json\n"
                 "from pathlib import Path\n"
                 "from . import analyze_records, format_markdown_report, load_records\n\n\n"
                 "def main(argv: list[str] | None = None) -> int:\n"
-                f'    parser = argparse.ArgumentParser(description="{title} CLI analyzer")\n'
+                f"    parser = argparse.ArgumentParser(description={python_cli_description})\n"
                 '    parser.add_argument("--input", required=True, help="Path to CSV or JSON input file")\n'
                 '    parser.add_argument("--value-key", default="amount", help="Numeric field name")\n'
                 '    parser.add_argument("--threshold", type=float, default=0.0, help="Highlight threshold")\n'
@@ -1794,27 +2443,48 @@ class ProductFactory:
                 '            self.assertEqual(res["total"], 350.0)\n'
                 '            self.assertEqual(res["above_threshold"], 1)\n'
                 '            md = format_markdown_report("Test", res)\n'
-                '            self.assertIn("| total | 350.0 |", md)\n\n\n'
+                '            self.assertIn("| total | 350.0 |", md)\n\n'
+                "    def test_non_finite_values_are_ignored(self):\n"
+                '        result = analyze_records([{"amount": "NaN"}, {"amount": "Infinity"}, {"amount": "12.5"}])\n'
+                '        self.assertEqual(result["count"], 1)\n'
+                '        self.assertEqual(result["total"], 12.5)\n\n\n'
                 'if __name__ == "__main__":\n'
                 "    unittest.main()\n"
             )
             sample_csv = "item,amount\n[SAMPLE] Discovery,1500\n[SAMPLE] Build,4500\n[SAMPLE] QA,1200\n"
             pyproject = (
-                f'[project]\nname = "{slug}"\nversion = "{version}"\n'
+                f'[project]\nname = "{slug}"\nversion = {python_version_literal}\n'
                 'requires-python = ">=3.11"\n'
-                f'description = "{title[:120]}"\n\n'
+                f'description = {python_project_description}\n\n'
                 "[project.scripts]\n"
                 f'{slug} = "{slug}.cli:main"\n'
             )
+            project_metadata = tomllib.loads(pyproject)
+            project_table = project_metadata.get("project")
+            if (
+                not isinstance(project_table, dict)
+                or project_table.get("name") != slug
+                or project_table.get("version") != version
+                or project_table.get("requires-python") != ">=3.11"
+                or project_table.get("dependencies")
+            ):
+                raise ProductFactoryError("Generated Python package metadata is invalid or declares unchecked dependencies.")
             # Static AST verification (never executes generated code)
             for fname, src in ((main_name, init_py), (f"deliverables/{slug}/cli.py", cli_py), ("deliverables/tests/test_tool.py", test_py)):
                 ast.parse(src)
                 files[fname] = src.encode("utf-8")
             files["deliverables/sample_input.csv"] = sample_csv.encode("utf-8")
             files["deliverables/pyproject.toml"] = pyproject.encode("utf-8")
-            format_report["python_tool"] = {"ast_verified_files": 3, "has_cli": True, "has_tests": True}
+            format_report["python_tool"] = {
+                "ast_verified_files": 3,
+                "has_cli": True,
+                "has_tests": True,
+                "dependencies_declared": False,
+                "dependency_files_included": True,
+                "test_execution": "fixed_runner_only_in_bounded_os_namespace_sandbox",
+            }
         else:  # website_asset
-            application_spec = dict(spec)
+            application_spec = dict(build_spec)
             application_spec.setdefault("title", title)
             application_spec.setdefault("product_name", str(spec.get("focus") or title))
             application_spec.setdefault("description", desc)
@@ -1829,11 +2499,18 @@ class ProductFactory:
             project_root = "website_app"
             main_name = f"{project_root}/app.py"
             main_mime = "text/x-python"
+            css_variables = css_color_variables(template_id, brand)
             for relative_path, content in generated_app.files.items():
+                if relative_path == "app/static/styles.css":
+                    declarations = ";".join(f"{name}:{value}" for name, value in sorted(css_variables.items()))
+                    themed_css = content.decode("utf-8", errors="strict").rstrip() + f"\n\n/* Owner-approved product design tokens: {template_id}. */\n:root{{{declarations}}}\n"
+                    content = themed_css.encode("utf-8")
                 files[f"{project_root}/{relative_path}"] = content
             format_report["website_asset"] = {
                 "generated_application": True,
                 "template_id": generated_app.template_id,
+                "design_template": template_id,
+                "brand_tokens_applied": True,
                 "technology_profile": generated_app.technology_profile,
                 "project_files": len(generated_app.files),
                 "project_bytes": generated_app.total_bytes,
@@ -1845,9 +2522,92 @@ class ProductFactory:
                 "test_command": "python -m unittest discover -s tests -v",
             }
 
-        # Standard package metadata & documentation files
-        files["preview.svg"] = _build_preview_svg(title, target, product_type)
+        # Common editable assets, visual system, product documentation, previews,
+        # and release history are additive to the existing format builders.
+        files["preview.svg"] = _build_preview_svg(
+            title, target, product_type, template_id=template_id, brand_identity=brand
+        )
         files["DESCRIPTION.md"] = f"# {title}\n\n{desc}\n".encode("utf-8")
+        files.update(build_brand_assets(brand=brand, template_id=template_id, product_type=product_type))
+        files.update(build_business_kit_assets(
+            title=title,
+            description=desc,
+            target_customer=target,
+            problem=str(spec.get("problem") or "")[:600],
+            features=feature_list,
+            brand_name=brand["brand_name"],
+            price_paise=product.get("price_paise") if type(product.get("price_paise")) is int else None,
+        ))
+        files.update(build_marketing_assets(
+            title=title,
+            description=desc,
+            target_customer=target,
+            features=feature_list,
+            brand_name=brand["brand_name"],
+        ))
+        if course is not None:
+            files.update(build_course_assets(course, brand_name=brand["brand_name"]))
+
+        history: list[dict[str, Any]] = []
+        for entry in (version_history or [])[-49:]:
+            if not isinstance(entry, Mapping):
+                continue
+            entry_version = entry.get("version")
+            if not isinstance(entry_version, str) or not entry_version.strip():
+                continue
+            recorded_at = entry.get("created_at")
+            history.append({
+                "version": entry_version.strip()[:40],
+                "recorded_at_unix_utc": recorded_at if type(recorded_at) is int and recorded_at >= 0 else None,
+                "source": "owner_product_version_history",
+                "package_state": "historical_record_not_in_this_archive",
+            })
+        current_recorded_at = product.get("created_at")
+        current_entry = {
+            "version": version,
+            "recorded_at_unix_utc": current_recorded_at if type(current_recorded_at) is int and current_recorded_at >= 0 else None,
+            "source": "current_product_record",
+            "package_state": "generated_draft_pending_owner_qa_approval",
+            "specification_revision_id": specification_revision_id[:32],
+            "specification_revision_sha256": specification_revision_hash[:64],
+        }
+        matching_current = [index for index, item in enumerate(history) if item["version"] == version]
+        if matching_current:
+            history[matching_current[-1]] = current_entry
+        else:
+            history.append(current_entry)
+        version_history_json = {
+            "schema_version": 1,
+            "note": "Owner product-version records and this generated draft build; these entries do not assert external publication or release approval.",
+            "current_version": version,
+            "versions": history[-50:],
+        }
+        files["VERSION_HISTORY.json"] = (json.dumps(version_history_json, ensure_ascii=True, sort_keys=True, indent=2) + "\n").encode("utf-8")
+        files["VERSION"] = f"{version}\n".encode("utf-8")
+        changelog_lines = [
+            f"# {title} — Change Log",
+            "",
+            f"## v{version}",
+            "- Generated a reproducible product-package draft from the approved specification revision.",
+            "- Final publication remains pending the owner review and approval recorded in Product QA Studio.",
+        ]
+        if specification_revision_id:
+            changelog_lines.append(f"- Specification revision: `{specification_revision_id}` (SHA-256 `{specification_revision_hash}`).")
+        changelog_lines.extend(["", "Previous owner-recorded version metadata is in `VERSION_HISTORY.json`; historical archives are not included unless listed separately.", ""])
+        files["CHANGELOG.md"] = ("\n".join(changelog_lines)).encode("utf-8")
+
+        documentation_assets = build_product_documentation(
+            title=title,
+            description=desc,
+            product_type=product_type,
+            brand=brand,
+            template_id=template_id,
+            main_name=main_name,
+            course_enabled=course is not None,
+            content_origin=content_origin,
+        )
+        files.update(documentation_assets)
+
         if product_type == "website_asset":
             usage = (
                 f"# Usage Instructions — {title}\n\n"
@@ -1855,22 +2615,82 @@ class ProductFactory:
                 "2. Use Python 3.11 or newer; no third-party runtime packages are required.\n"
                 "3. Run the project tests: `python -m unittest discover -s tests -v`.\n"
                 "4. Start the local development server: `python app.py serve`, then open `http://127.0.0.1:8000/`.\n"
-                "5. For private templates, create the first administrator with `python app.py create-admin admin@example.test`; enter a strong password at the hidden prompt.\n\n"
-                "The bundled server is development-only. Read `website_app/README.md` before any deployment. Payment processing and card-data collection are not included.\n"
+                "5. For private templates, create an administrator with `python app.py create-admin admin@example.test`; enter a strong password at the hidden prompt.\n\n"
+                "This development server is not a production deployment. Payment processing and card-data collection are not included. Review `documentation/PRODUCT_DOCUMENTATION.md` and `ATTRIBUTION.md` before distribution.\n"
             )
             outer_readme = (
                 f"# {title} (v{version})\n\nTarget customer: {target}\n\n"
                 f"Runnable application project: `{project_root}/`\n\n"
                 f"Start here: `{project_root}/README.md`. Main application entry point: `{main_name}`.\n"
             )
+        elif product_type == "python_tool":
+            tool_module = slug
+            usage = (
+                f"# Usage Instructions — {title}\n\n"
+                "1. Extract the archive and enter `deliverables/`.\n"
+                "2. Use Python 3.11 or newer. This tool declares no third-party runtime dependencies; see `requirements.txt`.\n"
+                "3. Run the tests in an isolated local environment: `python -m unittest discover -s tests -v`.\n"
+                f"4. Try the sample input: `PYTHONPATH=. python -m {tool_module}.cli --input sample_input.csv --format md`.\n"
+                "5. Review the generated output and replace sample data before using real records.\n\n"
+                "The Product QA report separately records AST checks and whether the fixed tests ran in the bounded OS namespace sandbox.\n"
+            )
+            files["deliverables/requirements.txt"] = b"# No third-party runtime dependencies; Python standard library only.\n"
+            files["deliverables/requirements-dev.txt"] = b"# No third-party test dependencies; tests use Python unittest.\n"
+            outer_readme = (
+                f"# {title} (v{version})\n\nTarget customer: {target}\n\n"
+                f"Python source and tests: `deliverables/{tool_module}/` and `deliverables/tests/`.\n"
+            )
+        elif product_type == "pdf_ebook":
+            usage = (
+                f"# Usage Instructions — {title}\n\n"
+                f"1. Read `{main_name}` in a PDF reader.\n"
+                f"2. Edit `deliverables/{slug}_source.md` for content changes; the PDF is a fixed export.\n"
+                "3. Review the course answer key/source notes when present, plus `ATTRIBUTION.md` and `LICENSE`.\n"
+                "4. Rebuild with a new product version and verify the manifest and QA report.\n"
+            )
+            outer_readme = f"# {title} (v{version})\n\n{target}\n\nMain publication: `{main_name}` · editable Markdown source: `deliverables/{slug}_source.md`.\n"
+        elif product_type == "spreadsheet_xlsx":
+            usage = (
+                f"# Usage Instructions — {title}\n\n"
+                f"1. Open `{main_name}` in a compatible spreadsheet application.\n"
+                "2. Edit only the intended input cells; leave formula cells intact.\n"
+                "3. Treat the included values as samples, not actual financial or learning outcomes.\n"
+                "4. Review input validation, formulas, `QA_REPORT.md`, and the owner-selected license.\n"
+            )
+            outer_readme = f"# {title} (v{version})\n\n{target}\n\nEditable workbook: `{main_name}`. Check the Instructions worksheet before use.\n"
         else:
-            usage = f"# Usage Instructions — {title}\n\n1. Extract this archive.\n2. Open `{main_name}`.\n3. Follow inline instructions.\n"
-            outer_readme = f"# {title} (v{version})\n\nTarget customer: {target}\n\nMain deliverable: `{main_name}`\n"
+            usage = (
+                f"# Usage Instructions — {title}\n\n"
+                "1. Read the Notion workspace blueprint.\n"
+                "2. Import the included CSV files into new databases and review property types.\n"
+                "3. Replace sample rows with owner-approved data.\n"
+                "4. Review source notes, attribution, and licensing before team use.\n"
+            )
+            outer_readme = f"# {title} (v{version})\n\n{target}\n\nNotion blueprint: `{main_name}`. Import-ready databases are under `deliverables/`.\n"
         files["USAGE.md"] = usage.encode("utf-8")
-        files["README.md"] = outer_readme.encode("utf-8")
-        files["VERSION"] = f"{version}\n".encode("utf-8")
-        files["LICENSE"] = b"Commercial Single-Owner Digital Product License (All Rights Reserved by Creator)\n"
-        files["CHANGELOG.md"] = f"## v{version}\n- Initial generated & QA-verified release package.\n".encode("utf-8")
+        files["README.md"] = (outer_readme + "\nPreview: `preview.html` and `preview.svg`.\nQA preflight: `QA_REPORT.md`.\nProduct documentation: `documentation/PRODUCT_DOCUMENTATION.md`.\nAttribution and license: `ATTRIBUTION.md` and `LICENSE`.\nVersion history: `VERSION_HISTORY.json`.\n").encode("utf-8")
+
+        files["preview.html"] = build_preview_html(
+            title=title,
+            description=desc,
+            brand=brand,
+            template_id=template_id,
+            product_type=product_type,
+            course_enabled=course is not None,
+            output_names=[main_name] + sorted(files.keys()),
+        )
+        preflight_qa = build_qa_artifacts(
+            product_type=product_type,
+            format_checks=format_report,
+            source_editable=bool(main_name),
+            license_present=bool(files.get("LICENSE") and files.get("ATTRIBUTION.md")),
+            preview_present=bool(files.get("preview.svg") and files.get("preview.html")),
+            python_isolation_note=(
+                "The final QA run parses sources without execution, then runs the fixed unit-test profile only in a bounded Linux user, mount, PID, and network namespace; an unavailable sandbox is reported as unverified."
+                if product_type == "python_tool" else ""
+            ),
+        )
+        files.update(preflight_qa)
 
         # Secret scan, accidental placeholder leak scan (including spec/binary inputs) & deterministic build manifest
         secret_hits: list[str] = []
@@ -1900,20 +2720,35 @@ class ProductFactory:
             json.dumps({"title": title, "version": version, "product_type": product_type, "spec": spec}, sort_keys=True, ensure_ascii=True).encode("utf-8")
         ).hexdigest()
         file_checksums = {name: hashlib.sha256(content).hexdigest() for name, content in sorted(files.items())}
-        files["MANIFEST.json"] = json.dumps(
+        files["MANIFEST.json"] = (json.dumps(
             {
+                "manifest_schema_version": 2,
                 "product_title": title,
                 "version": version,
                 "product_type": product_type,
+                "design_template": template_id,
+                "brand_name": brand["brand_name"],
                 "spec_hash": spec_hash,
+                "specification_revision": {
+                    "id": specification_revision_id[:32],
+                    "sha256": specification_revision_hash[:64],
+                },
+                "build": {
+                    "deterministic": True,
+                    "zip_timestamp_utc": "2026-01-01T00:00:00Z",
+                    "generator": "Earn OS Product Factory",
+                    "content_origin": content_origin,
+                },
                 "files": file_checksums,
             },
             indent=2,
             sort_keys=True,
             ensure_ascii=True,
-        ).encode("utf-8")
+        ) + "\n").encode("utf-8")
 
-        # Write deterministic ZIP (fixed timestamp for reproducible builds) and verify reopen + testzip
+        # Write deterministic ZIP (fixed timestamp for reproducible builds) and verify reopen + testzip.
+        if len(files) + 1 > 128:
+            raise ProductFactoryError("Generated package exceeds the 128-file QA limit.")
         buf = io.BytesIO()
         seen_arcnames: set[str] = set()
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -1935,7 +2770,11 @@ class ProductFactory:
             if bad is not None:
                 raise ProductFactoryError(f"ZIP integrity failed on {bad}")
             archived_names = set(check_zf.namelist())
-            required_meta = {"README.md", "USAGE.md", "DESCRIPTION.md", "VERSION", "LICENSE", "CHANGELOG.md", "MANIFEST.json", "preview.svg", main_name}
+            required_meta = {
+                "README.md", "USAGE.md", "DESCRIPTION.md", "VERSION", "VERSION_HISTORY.json",
+                "LICENSE", "ATTRIBUTION.md", "CHANGELOG.md", "MANIFEST.json", "preview.svg", "preview.html",
+                "QA_REPORT.md", "QA_REPORT.json", "documentation/PRODUCT_DOCUMENTATION.md", main_name,
+            }
             missing_meta = sorted(required_meta - archived_names)
             if missing_meta:
                 raise ProductFactoryError(f"Missing required package files: {missing_meta}")
