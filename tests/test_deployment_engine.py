@@ -27,13 +27,22 @@ from ai_earn.workspace_api import WorkspaceAPI
 from tests.product_spec_test_utils import approved_factory_job
 
 
+def _create_private_test_directory(path: Path) -> None:
+    if os.name == "nt":
+        from ai_earn.windows_security import create_private_directory
+
+        create_private_directory(path)
+    else:
+        path.mkdir(mode=0o700)
+
+
 class DeploymentEngineTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         self.private = self.root / "private"
-        self.private.mkdir(mode=0o700)
+        _create_private_test_directory(self.private)
         self._old_artifacts = os.environ.get("AI_EARN_ARTIFACTS_DIR")
         os.environ["AI_EARN_ARTIFACTS_DIR"] = str(self.private / "artifacts")
         self.addCleanup(self._restore_env)
@@ -460,9 +469,9 @@ class DeploymentEngineTests(unittest.TestCase):
 
 class LegacyMarketplaceApprovalMigrationTests(unittest.TestCase):
     def test_v35_legacy_marketplace_approval_marker_survives_v36_migration(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
             private = Path(temporary) / "private"
-            private.mkdir(mode=0o700)
+            _create_private_test_directory(private)
             auth = AuthService(
                 AuthStorage(private / "auth.sqlite3"),
                 lambda: 1_800_000_000,
