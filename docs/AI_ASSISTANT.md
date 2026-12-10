@@ -1,38 +1,56 @@
-# AI Assistant — current behavior (2026-12-07)
+# AI Assistant and tool execution — current behavior (2026-12-10)
 
-## Supported local draft generation
+## Draft generation
 
-The authenticated AI workspace supports the built-in deterministic stub and optional Ollama inference on the same machine. The stub makes no network calls. Ollama is restricted to numeric loopback HTTP; redirects and environment proxies are disabled, requests and responses are bounded, and local token usage may be recorded per account. Hosted/OpenAI-compatible providers and live mode remain disabled.
+The authenticated assistant supports the built-in deterministic stub and optional Ollama inference on the same machine. The stub makes no network calls. Ollama is restricted to numeric loopback HTTP; redirects and environment proxies are disabled, requests and responses are bounded, and local token usage may be recorded per account. The HTTP provider-settings API accepts only `stub` and `ollama`; hosted/live provider use remains disabled there.
 
-Generated model output is **`draft_unverified`**. If the selected provider is unavailable, chat returns `verification: not_generated` and does not substitute a stub draft. Supplied reference content is treated as untrusted data, not authority. Chat output and `AIAssistant.history()` are process-memory only and are not restored after a restart; approval records are persisted separately.
+Generated model output is **`draft_unverified`**. If a selected provider is unavailable, chat returns `verification: not_generated` and does not substitute a stub draft. Supplied reference content is untrusted data, not authority. Chat/tool-preview history is process-memory only and is not restored after a restart; approvals and explicit tool executions are persisted separately.
 
-## Tool catalog is preview-only
+Chat does not invoke tools. A human or another authenticated caller must explicitly submit a tool dispatch to the API. Model output is not an authorization decision.
 
-`ToolRegistry.list()` exposes capability descriptions and scopes for previews. Every listed tool reports `execution_available: false`. These are not implemented execution handlers: the local app does not read business records through those tool entries, create persistent tool drafts, send messages, publish listings, place orders, make purchases, initiate payments, issue refunds, delete records, or update external systems through `ToolRegistry`.
+## Two distinct tool boundaries
 
-- `ToolRegistry.preview()` and `AIAssistant.propose_tool()` validate arguments and create a displayable preview.
-- Read/draft-scope proposals are transient previews; they do not execute or persist a business record.
-- Consequential proposals can create an owner-scoped, durable approval request in the SQLite state store. `ApprovalQueue.decide(..., confirmed=True)` records the operator's consent decision, not execution.
-- `ToolRegistry.execute()` validates the authenticated session and (for consequential tools) the approval binding, then fails closed with `ToolError`. It never reports synthetic success. There is no AI execution endpoint in the HTTP API; the legacy CLI choice 41 explicitly reports that execution is disabled.
-- Emergency stop blocks approval requests/decisions. It is not a substitute for an executor, which is disabled.
+### Generic business tools: preview and consent only
 
-For local business actions, use the specific workspace APIs and domain workflows. Those actions update local records; they do not imply external delivery. External send/publish/payment integrations are separate release work and must not be inferred from an AI approval.
+The generic catalog still contains business descriptions for reading or drafting from opportunities, customers, finance, communications, publishing, payments, purchases, and similar capabilities. These entries do not have executable handlers and are not exposed as dispatchable tools. They do not read business records, persist business drafts, send messages, publish listings, place orders, make purchases, initiate payments, issue refunds, delete records, or update external systems.
 
-## Persistent approval queue
+- `ToolRegistry.preview()` and `AIAssistant.propose_tool()` validate input and return a preview.
+- Consequential generic proposals can create an owner-scoped durable approval record. `ApprovalQueue.decide(..., confirmed=True)` records consent only; it does not call a business handler.
+- The compatibility `ToolRegistry.execute()` path fails closed for these tools, even after an approval. It does not report synthetic success.
+- Business-action and production/payment execution are explicitly disabled in `GET /api/v1/ai/status`.
 
-`ApprovalQueue` stores owner-scoped approval requests, decisions, revocations, expiry, emergency-stop state, audit events, and idempotency operations. Pending approval expiry is derived from timestamps. Arguments are bounded and strictly validated; unknown fields and instruction-like keys are rejected. The queue and preview are workflow/audit features only while tool execution remains disabled.
+### Isolated development tools: explicit authenticated dispatch
 
-## User-facing checks
+If a `DevelopmentEngine` is explicitly configured, its fixed allow-list is exposed in the authenticated catalog and can be dispatched through `POST /api/v1/ai/development/tools`. This is a separate project-workspace capability, not a business-data integration or general-purpose tool plugin. It includes scoped file/project inspection and edits, and fixed build-job controls. Strict schemas reject unknown fields; tenant and actor IDs come from the authenticated session, never tool arguments.
 
-- The AI page labels the tool catalog **preview-only** and explains that approval records consent only.
-- The local CLI prints `preview-only (no action runs)` for each catalog entry; choice 41 is disabled.
-- `GET /api/v1/ai/status` returns `tool_execution_enabled: false` and `execution_available: false` for every listed tool.
-- `POST /api/v1/ai/proposals` creates a preview or a pending approval record. Approval routes do not execute the tool.
+- Direct file creation/edits are confined to the configured private project workspace and are versioned/audited by the development engine. File deletion is a proposal, not an immediate delete.
+- Build submission queues work; a separately configured `DevelopmentWorker` must run it. The worker executes fixed compile/lint/test profiles inside the isolated, resource-limited, no-network sandbox. The API process does not run generated code.
+- Repair and deletion proposals bind the stored change set and workspace revision. A separate explicit human decision is required to apply a change; approval is idempotent and replay-safe. These approvals do not authorize publishing, deployment, sending, spending, or payment actions.
+- A timeout means the final side effects may be uncertain. The execution is not automatically replayed; inspect the project/build state before starting a new attempt. Cancellation is best-effort for work already in progress.
+- No development tools are advertised as available until both the v35 state schema and a configured engine are present. The separate worker, rootless Docker host, and immutable sandbox image require their own secure deployment configuration.
+
+## Durable execution ledger and approvals
+
+Schema v35 adds `ai_tool_executions` to the main state store. The ledger records owner, tool, canonical arguments, operation key and request hash, approval binding, status, timeout, cancellation request, result or bounded error, timestamps, and audit events. Exact same-key retries return the existing execution; reuse of a key for a different request conflicts. Concurrent duplicate dispatches observe the same in-flight record rather than starting a second adapter call. A timed-out/uncertain dispatch is not replayed automatically.
+
+Execution history and detail are owner-scoped. List responses omit the full arguments; detail is available to that owner. Cancellation requests and terminal states are audited. Storage integrity checks validate selected request/result/audit consistency, but this is not a cryptographically tamper-proof ledger: an administrator with direct database/file access can bypass application checks. The dedicated development-engine metadata database and workspace are separate from the main state DB and are **not** covered by its normal export/backup/account-deletion flow; protect and manage those paths separately.
+
+The legacy `ApprovalQueue` stores owner-scoped consent requests, decisions, revocations, expiry, emergency-stop state, audit events, and idempotency operations. Its arguments are bounded and validated. These generic business approvals remain consent-only. Development deletion/repair proposals use their own exact-change-set workflow and must not be represented as a generic business approval.
+
+## HTTP surface and checks
+
+- `GET /api/v1/ai/status` separates `tool_execution_enabled: false` for chat/generic tools from the configured `development_tool_execution_enabled` / `authenticated_tool_execution_enabled` flags. It reports `business_approval_execution_enabled: false`, `production_payment_execution_enabled: false`, and `generic_approval_semantics: consent_only`.
+- `GET /api/v1/ai/development/tools` lists the configured development schemas; `POST` to that path explicitly dispatches an operation and requires an idempotency key.
+- `GET /api/v1/ai/executions[?limit=1..100]`, `GET /api/v1/ai/executions/{id}`, and `POST /api/v1/ai/executions/{id}/cancel` provide owner-scoped history, detail, and cancellation.
+- Development proposals can be listed/read at `/api/v1/ai/development/proposals` and `/api/v1/ai/development/proposals/{id}`; a confirmed decision is submitted to `/api/v1/ai/development/proposals/{id}/decision` with an idempotency key.
+- Generic approval routes never execute the approved business tool. There is no generic `/api/v1/ai/execute` route.
+- All AI routes require the authenticated session; POST requests use same-origin CSRF protection. Idempotency conflicts are returned as HTTP 409.
 
 Useful verification:
 
 ```sh
-python -m unittest -v tests.test_ai_assistant tests.test_ai_api
+python -m unittest -v tests.test_ai_tool_execution tests.test_ai_assistant tests.test_ai_api tests.test_development_engine
+node --check dashboard/app.js
 ```
 
-Until executable, owner-scoped handlers are implemented and tested against persistent state, keep every tool unavailable for execution. Do not interpret an approved request as an external action, a completed workflow, or evidence of earnings.
+Passing unit tests do not replace a configured rootless-Docker worker integration, deployment review, or human acceptance. Do not claim external delivery, income, production readiness, or complete data erasure based on an approval or execution record.

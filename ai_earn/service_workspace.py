@@ -674,44 +674,77 @@ class Proposals:
             return ident
 
     def generate_ai_draft(self, token: str, service_id: str, *, operation_key: str, customer_id: str | None=None, prompt: str | None=None) -> str:
-        # Use AI assistant stub if available, else deterministic template
+        """Generate text without holding auth/state write locks, then persist atomically."""
         sid = _input(_record_id, service_id)
         cid = _input(_record_id, customer_id) if customer_id else None
         key = _input(_key, operation_key)
-        # Fetch service details
+
+        # Snapshot only the owned service inputs first. Provider/chat work must
+        # not run inside the write transaction: the assistant performs its own
+        # authenticated state reads and would otherwise wait on this lock.
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            _version(conn)
+            _owned_service(conn, owner, sid)
+            svc = conn.execute(
+                "SELECT title, deliverable, price_paise, revisions FROM services "
+                "WHERE id=? AND owner_id=?",
+                (sid, owner),
+            ).fetchone()
+            pkg = conn.execute(
+                "SELECT delivery_days FROM service_packages WHERE owner_id=? AND service_id=? LIMIT 1",
+                (owner, sid),
+            ).fetchone()
+            service_facts = (
+                svc["title"], svc["deliverable"], int(svc["price_paise"]),
+                int(svc["revisions"]), int(pkg["delivery_days"] if pkg else 7),
+            )
+
+        service_title, deliverable, price, revisions, delivery_days = service_facts
+        ai_output = None
+        try:
+            from .ai_assistant import AIAssistant
+            ai = AIAssistant(self._auth, self._state)
+            prompt_text = prompt or f"Generate proposal for service {service_title}: {deliverable}"
+            result = ai.chat(token, prompt_text, external_content=None)
+            ai_output = result.get("output", "")[:500] if isinstance(result, dict) else str(result)[:500]
+        except Exception:
+            ai_output = None
+        if not ai_output:
+            ai_output = f"Proposal for {service_title}: {deliverable[:100]}. Includes {revisions} revisions."
+
+        title = f"Proposal: {service_title[:80]}"
+        desc = ai_output
+        digest = _request(
+            "proposal_create", [sid, cid or "", title, desc, price, delivery_days, True]
+        )
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             _version(conn)
             ver = _schema_version(conn)
             _owned_service(conn, owner, sid)
-            svc = conn.execute("SELECT title, deliverable, price_paise, revisions FROM services WHERE id=? AND owner_id=?", (sid, owner)).fetchone()
-            # Try AI assistant if available
-            ai_output = None
-            try:
-                from .ai_assistant import AIAssistant
-                ai = AIAssistant(self._auth, self._state)
-                # Use chat to generate draft
-                prompt_text = prompt or f"Generate proposal for service {svc['title']}: {svc['deliverable']}"
-                res = ai.chat(token, prompt_text, external_content=None)
-                ai_output = res.get("output", "")[:500] if isinstance(res, dict) else str(res)[:500]
-            except Exception:
-                ai_output = None
-            if not ai_output:
-                # deterministic fallback
-                ai_output = f"Proposal for {svc['title']}: {svc['deliverable'][:100]}. Includes {svc['revisions']} revisions."
-            title = f"Proposal: {svc['title'][:80]}"
-            desc = ai_output
-            price = svc["price_paise"]
-            # delivery from service packages or default 7
-            pkg = conn.execute("SELECT delivery_days FROM service_packages WHERE owner_id=? AND service_id=? LIMIT 1", (owner, sid)).fetchone()
-            dd = pkg["delivery_days"] if pkg else 7
-            # Create proposal with ai_generated=1
-            digest = _request("proposal_create", [sid, cid or "", title, desc, price, dd, True])
+            current = conn.execute(
+                "SELECT title, deliverable, price_paise, revisions FROM services "
+                "WHERE id=? AND owner_id=?",
+                (sid, owner),
+            ).fetchone()
+            current_pkg = conn.execute(
+                "SELECT delivery_days FROM service_packages WHERE owner_id=? AND service_id=? LIMIT 1",
+                (owner, sid),
+            ).fetchone()
+            current_facts = (
+                current["title"], current["deliverable"], int(current["price_paise"]),
+                int(current["revisions"]), int(current_pkg["delivery_days"] if current_pkg else 7),
+            )
+            if current_facts != service_facts:
+                raise ServiceWorkspaceError("Service changed while the proposal draft was generated; retry.")
             existing = _retry(conn, owner, key, digest, _RESOURCE_PROPOSAL)
             if existing is not None:
                 return existing
             ident = secrets.token_hex(16)
-            conn.execute("INSERT INTO proposals(id, owner_id, service_id, customer_id, title, description, price_paise, delivery_days, status, ai_generated, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?, 'draft', 1, ?, ?)",
-                         (ident, owner, sid, cid, title, desc, price, dd, now, now))
+            conn.execute(
+                "INSERT INTO proposals(id, owner_id, service_id, customer_id, title, description, price_paise, delivery_days, status, ai_generated, created_at, updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?, 'draft', 1, ?, ?)",
+                (ident, owner, sid, cid, title, desc, price, delivery_days, now, now),
+            )
             if ver >= 32:
                 conn.execute(
                     "INSERT INTO proposal_workflows(proposal_id, owner_id, opportunity_id, analysis_id, requires_approval, approval_status, approved_at, approval_note, submission_status, submission_channel, submission_ref, submission_url, submitted_at, follow_up_at, submission_notes, created_at, updated_at) "

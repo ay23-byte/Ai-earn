@@ -1,4 +1,4 @@
-"""PR #121 tests (Phases 5-9): Full Cloud API E2E business/finance/AI/worker/agent/isolation journeys & v34 schema/DR parity."""
+"""PR #121 tests (Phases 5-9): Full Cloud API E2E business/finance/AI/worker/agent/isolation journeys & v35 schema/DR parity."""
 
 from __future__ import annotations
 
@@ -518,14 +518,14 @@ class Phases5To8CloudE2EJourneysTests(unittest.TestCase):
 
 
 class Phase9SchemaParityAndBackupDRTests(unittest.TestCase):
-    def test_v34_sqlite_postgres_schema_and_rls_parity(self) -> None:
+    def test_v35_sqlite_postgres_schema_and_rls_parity(self) -> None:
         schema = build_postgres_schema()
         self.assertEqual(schema.state_version, LATEST_SCHEMA_VERSION)
         self.assertEqual(schema.auth_version, 1)
-        self.assertEqual(len(schema.all_state_tables), 82)
-        self.assertEqual(len(schema.tenant_tables), 80)
+        self.assertEqual(len(schema.all_state_tables), 83)
+        self.assertEqual(len(schema.tenant_tables), 81)
         self.assertEqual(len(schema.auth_tables), 4)
-        self.assertEqual(len(schema.all_state_tables) + len(schema.auth_tables), 86)
+        self.assertEqual(len(schema.all_state_tables) + len(schema.auth_tables), 87)
 
         rls_sql = "\n".join(schema.rls_statements)
         for tbl in schema.tenant_tables:

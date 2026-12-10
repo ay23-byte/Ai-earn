@@ -1,6 +1,6 @@
 # Isolated AI Development Engine
 
-The development engine gives an authenticated account a private project workspace and a bounded build queue. It is separate from the business-data tools: those tools remain preview-only. Development tools accept only fixed file/build operations; deletes and proposed repairs need a separate, explicitly confirmed human decision.
+The development engine gives an authenticated account a private project workspace and a bounded build queue. It is the only mounted executable AI-tool adapter in this build; generic business-data tools remain preview/consent-only, and chat cannot dispatch tools. Development operations are explicitly submitted through an authenticated API, validated against fixed schemas, owner-scoped, idempotent, time-bounded, and recorded in the v35 `ai_tool_executions` ledger. Deletes and proposed repairs need a separate, explicitly confirmed human decision bound to the stored change set and workspace revision.
 
 ## Security boundaries
 
@@ -44,12 +44,16 @@ Scan and publish the resulting image to the private registry, then pull it using
 
 All routes require the existing authenticated AI-workspace session and its normal CSRF protections for writes:
 
-- `GET /api/v1/ai/development/tools` — report whether the engine is configured and list the safe tool schemas.
-- `POST /api/v1/ai/development/tools` — dispatch one allow-listed development operation. Tenant/actor identity is bound server-side; extra fields are rejected.
-- `GET /api/v1/ai/development/proposals/{id}` — inspect a tenant-owned deletion or repair proposal.
-- `POST /api/v1/ai/development/proposals/{id}/decision` — approve or reject with `{"decision":"approved|rejected","confirmed":true}`. The actor is the authenticated human session, not request data.
+- `GET /api/v1/ai/development/tools` — report whether the engine is configured and list the fixed tool schemas.
+- `POST /api/v1/ai/development/tools` — explicitly dispatch one allow-listed operation. Tenant/actor identity is bound server-side; extra fields are rejected. Supply an `Idempotency-Key` header or `operation_key` in the body (8–128 characters); if both are present they must match.
+- `GET /api/v1/ai/executions?limit=1..100` — list owner-scoped executions without full arguments; `GET /api/v1/ai/executions/{id}` returns that owner's detail.
+- `POST /api/v1/ai/executions/{id}/cancel` — request best-effort cancellation of an active dispatch/build, with its own idempotency key.
+- `GET /api/v1/ai/development/proposals` and `GET /api/v1/ai/development/proposals/{id}` — list or inspect tenant-owned deletion/repair proposals.
+- `POST /api/v1/ai/development/proposals/{id}/decision` — approve, reject, or revoke with `{"decision":"approved|rejected|revoked","confirmed":true}` and an idempotency key. The actor is the authenticated human session, not request data.
 
-Proposal approvals do not publish or deploy code. An approved repair applies a versioned workspace change and queues a fresh isolated build. Normal business-tool approvals remain consent records only.
+The v35 state-store ledger records the canonical request hash, result/error, status, timeout, cancellation state, and audit. Same-key/same-request retries replay the existing record; same-key/different-request calls conflict. An in-flight duplicate does not start another adapter call. A timeout is an uncertain outcome and is not automatically retried; inspect the workspace/build before another attempt. The worker and its sandbox-image/daemon configuration are separate and must be independently deployed; a queued build does not run unless a worker is active.
+
+Proposal approvals do not publish or deploy code. An approved repair applies only the stored, revision-bound workspace changes and queues a fresh isolated build. Normal business-tool approvals remain consent records only. The separate development metadata database and workspace are not covered by the main state DB's normal export, backup, or account-deletion flow; protect and handle those paths separately.
 
 ## Limits and operational checks
 

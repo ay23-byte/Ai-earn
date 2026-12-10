@@ -2,7 +2,7 @@
 from __future__ import annotations
 import secrets
 from urllib.parse import parse_qs
-from .ai_assistant import AIAssistant, AIProviderConfig
+from .ai_assistant import AIAssistant, AIProviderConfig, IdempotencyConflictError
 from .ai_provider_config import AIProviderConfigError, AIProviderConfigs
 from .development_engine import DevelopmentEngine
 from .development_engine.models import DevelopmentEngineError, InvalidTransitionError, ProjectNotFoundError
@@ -94,7 +94,10 @@ class AIWorkspaceAPI:
 
     @staticmethod
     def _key(payload, operation_key):
-        key = operation_key or payload.get("operation_key") or secrets.token_urlsafe(24)
+        body_key = payload.get("operation_key")
+        if operation_key and body_key and operation_key != body_key:
+            raise ValueError("Idempotency-Key header and operation_key must match.")
+        key = operation_key or body_key or secrets.token_urlsafe(24)
         if not isinstance(key, str) or not 8 <= len(key) <= 128:
             raise ValueError("A valid idempotency key is required.")
         return key
@@ -124,25 +127,35 @@ class AIWorkspaceAPI:
                     if provider_available is None:
                         provider_available = self.assistant.check_provider_available()
                     usage = self.provider_configs.usage_totals(token) if self.provider_configs is not None else None
+                    catalog = self.assistant.tool_catalog(token)
                     return self._ok({"provider": provider_info,
                         "provider_available": provider_available,
                         "provider_config": self._provider_config(token),
                         "usage": usage,
-                        "tools": self.assistant.registry.list(),
+                        "tools": catalog["tools"],
                         "tool_execution_enabled": False,
-                        "development_tool_execution_enabled": getattr(
-                            self.assistant.registry, "development_tools_enabled", False
-                        ),
-                        "development_tool_schemas": getattr(
-                            self.assistant.registry, "development_schemas", ()
-                        ),
-                        "emergency_stopped": self.assistant.queue.is_stopped(token),
+                        "business_approval_execution_enabled": False,
+                        "production_payment_execution_enabled": False,
+                        "generic_approval_semantics": "consent_only",
+                        "authenticated_tool_execution_enabled": catalog["execution_enabled"],
+                        "development_tool_execution_enabled": catalog["enabled"],
+                        "development_tool_schemas": catalog["schemas"],
+                        "schema_version": catalog["schema_version"],
+                        "emergency_stopped": catalog["emergency_stopped"],
                         "approvals": {"count": len(rows)}})
                 if parts == ["api", "v1", "ai", "development", "tools"]:
-                    return self._ok({
-                        "enabled": getattr(self.assistant.registry, "development_tools_enabled", False),
-                        "tools": getattr(self.assistant.registry, "development_schemas", ()),
-                    })
+                    catalog = self.assistant.tool_catalog(token)
+                    return self._ok({"enabled": catalog["enabled"], "tools": catalog["schemas"]})
+                if parts == ["api", "v1", "ai", "development", "proposals"]:
+                    limit = int(params.get("limit", ["20"])[0])
+                    items = self.assistant.list_development_proposals(token, limit=limit)
+                    return self._ok({"items": items, "count": len(items)})
+                if parts == ["api", "v1", "ai", "executions"]:
+                    limit = int(params.get("limit", ["20"])[0])
+                    items = self.assistant.list_tool_executions(token, limit=limit)
+                    return self._ok({"items": items, "count": len(items)})
+                if len(parts) == 5 and parts[3] == "executions":
+                    return self._ok({"execution": self.assistant.get_tool_execution(token, parts[4])})
                 if len(parts) == 6 and parts[:5] == ["api", "v1", "ai", "development", "proposals"]:
                     return self._ok({"proposal": self.assistant.get_development_proposal(token, parts[5])})
                 if parts == ["api", "v1", "ai", "approvals"]:
@@ -160,6 +173,8 @@ class AIWorkspaceAPI:
                 return self._error(405, "method_not_allowed", "Method is not supported.")
             key = self._key(payload, operation_key)
             if parts == ["api", "v1", "ai", "development", "tools"]:
+                if not (operation_key or payload.get("operation_key")):
+                    raise ValueError("An Idempotency-Key header or operation_key is required for tool execution.")
                 values = self._only(payload, {"tool_name", "args"})
                 if (
                     set(values) != {"tool_name", "args"}
@@ -167,13 +182,33 @@ class AIWorkspaceAPI:
                     or not isinstance(values["args"], dict)
                 ):
                     raise ValueError("tool_name and args object are required.")
-                result = self.assistant.execute_tool(token, values["tool_name"], values["args"])
-                return self._ok({"result": result})
+                result = self.assistant.execute_tool(
+                    token, values["tool_name"], values["args"], operation_key=key
+                )
+                if result.get("status") == "running":
+                    return 202, {"ok": True, "data": {"execution": result}, "error": None}
+                return self._ok({"execution": result})
+            if parts == ["api", "v1", "ai", "previews"]:
+                values = self._only(payload, {"tool_name", "args"})
+                if set(values) != {"tool_name", "args"} or not isinstance(values["args"], dict):
+                    raise ValueError("tool_name and args object are required.")
+                preview = self.assistant.preview_tool(token, values["tool_name"], values["args"])
+                return self._ok({"preview": preview})
+            if len(parts) == 6 and parts[3] == "executions" and parts[5] == "cancel":
+                if not (operation_key or payload.get("operation_key")):
+                    raise ValueError("An Idempotency-Key header or operation_key is required for cancellation.")
+                self._only(payload, set())
+                result = self.assistant.cancel_tool_execution(
+                    token, parts[4], operation_key=key
+                )
+                return self._ok({"execution": result})
             if (
                 len(parts) == 7
                 and parts[:5] == ["api", "v1", "ai", "development", "proposals"]
                 and parts[6] == "decision"
             ):
+                if not (operation_key or payload.get("operation_key")):
+                    raise ValueError("An Idempotency-Key header or operation_key is required for a proposal decision.")
                 values = self._only(payload, {"decision", "confirmed"})
                 if set(values) != {"decision", "confirmed"} or values["confirmed"] is not True:
                     raise ValueError("A confirmed human decision is required.")
@@ -182,6 +217,7 @@ class AIWorkspaceAPI:
                     parts[5],
                     values["decision"],
                     confirmed=True,
+                    operation_key=key,
                 )
                 return self._ok({"decision": values["decision"], "result": result})
             if parts == ["api", "v1", "ai", "provider"]:
@@ -262,6 +298,8 @@ class AIWorkspaceAPI:
                 ident = self.assistant.queue.emergency_clear(token, confirmed=True, operation_key=key)
                 return self._ok({"emergency_clear_id": ident, "stopped": False})
             return self._error(404, "not_found", "AI route not found.")
+        except IdempotencyConflictError as exc:
+            return self._error(409, "idempotency_conflict", str(exc))
         except (ValueError, TypeError) as exc:
             return self._error(400, "invalid_request", str(exc))
         except Exception as exc:

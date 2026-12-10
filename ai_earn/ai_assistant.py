@@ -16,6 +16,7 @@ security, and operator acceptance before they can be enabled.
 from __future__ import annotations
 
 import builtins
+from copy import deepcopy
 import hashlib
 import hmac
 import ipaddress
@@ -28,7 +29,7 @@ from dataclasses import dataclass
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Mapping
 
 from .auth import AccessDenied, AuthService
 from .development_engine import DevelopmentEngine, DevelopmentToolAdapter
@@ -40,10 +41,15 @@ from .storage.backend import schema_version as _schema_version
 
 _RESOURCE_APPROVAL = "ai_approval"
 _RESOURCE_EMERGENCY = "ai_emergency"
+_RESOURCE_TOOL_EXECUTION = "ai_tool_execution"
+_RESOURCE_TOOL_EXECUTION_CANCEL = "ai_tool_execution_cancel"
+_RESOURCE_DEVELOPMENT_PROPOSAL = "ai_development_proposal"
 _SCOPES = frozenset({"read", "draft", "consequential"})
 _STATUSES = frozenset({"pending", "approved", "rejected", "expired", "revoked"})
 _TOOL_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}\Z")
 _MAX_ARGS_JSON = 4096
+_MAX_TOOL_EXECUTION_ARGS_JSON = 32 * 1024 * 1024
+_MAX_TOOL_EXECUTION_RESULT_JSON = 32 * 1024 * 1024
 _MAX_PROMPT = 4096
 _MAX_EXTERNAL = 4096
 _TTL_SECONDS = 900  # 15 min approval window
@@ -82,6 +88,10 @@ class ApprovalError(Exception):
 
 class ToolError(Exception):
     pass
+
+
+class IdempotencyConflictError(AssistantError):
+    """An operation key has already been committed for a different request."""
 
 
 @dataclass(frozen=True)
@@ -182,6 +192,30 @@ def _version_check(conn: sqlite3.Connection) -> None:
         raise StateStorageError("State schema version 22 is required for AI assistant.")
 
 
+def _execution_version_check(conn: sqlite3.Connection) -> None:
+    _version_check(conn)
+    if _schema_version(conn) < 35:
+        raise StateStorageError("State schema version 35 is required for AI tool execution.")
+
+
+def _execution_key(value: str) -> str:
+    if not isinstance(value, str) or not 8 <= len(value) <= 128:
+        raise AssistantError("A 8–128 character idempotency key is required.")
+    if re.fullmatch(r"[A-Za-z0-9_-]+", value) is None:
+        raise AssistantError("Invalid idempotency key.")
+    return value
+
+
+def _execution_json(value: Any, *, maximum: int) -> str:
+    try:
+        text = json.dumps(value, ensure_ascii=True, separators=(",", ":"), sort_keys=True, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ToolError("Tool result is not valid JSON.") from exc
+    if len(text) > maximum:
+        raise ToolError("Tool request or result exceeds the configured size limit.")
+    return text
+
+
 def _retry(conn, owner, key, digest, resource_type=_RESOURCE_APPROVAL):
     row = conn.execute(
         "SELECT request_hash, resource_type, resource_id FROM state_operations WHERE owner_id=? AND operation_key=?",
@@ -190,13 +224,25 @@ def _retry(conn, owner, key, digest, resource_type=_RESOURCE_APPROVAL):
     if row is None:
         return None
     if row["resource_type"] != resource_type or not hmac.compare_digest(row["request_hash"], digest):
-        raise AssistantError("Operation key was already used for a different request.")
+        raise IdempotencyConflictError("Operation key was already used for a different request.")
     if resource_type == _RESOURCE_APPROVAL:
         if conn.execute("SELECT 1 FROM ai_approvals WHERE id=? AND owner_id=?", (row["resource_id"], owner)).fetchone() is None:
             raise StateStorageError("Stored operation result is unavailable.")
     elif resource_type == _RESOURCE_EMERGENCY:
         if conn.execute("SELECT 1 FROM ai_emergency WHERE owner_id=?", (owner,)).fetchone() is None:
             pass
+    elif resource_type == _RESOURCE_TOOL_EXECUTION:
+        if conn.execute(
+            "SELECT 1 FROM ai_tool_executions WHERE id=? AND owner_id=?",
+            (row["resource_id"], owner),
+        ).fetchone() is None:
+            raise StateStorageError("Stored tool execution result is unavailable.")
+    elif resource_type == _RESOURCE_TOOL_EXECUTION_CANCEL:
+        if conn.execute(
+            "SELECT 1 FROM ai_tool_executions WHERE id=? AND owner_id=?",
+            (row["resource_id"], owner),
+        ).fetchone() is None:
+            raise StateStorageError("Stored tool cancellation target is unavailable.")
     return row["resource_id"]
 
 
@@ -253,7 +299,7 @@ def _is_emergency(conn, owner) -> bool:
 
 
 def _effective_status(row, now) -> str:
-    if row["status"] == "pending" and now > row["expires_at"]:
+    if row["status"] in {"pending", "approved"} and now > row["expires_at"]:
         return "expired"
     return row["status"]
 
@@ -717,20 +763,39 @@ class ToolRegistry:
         return adapter.schemas
 
     def list(self) -> builtins.list[dict]:
-        return [
-            {
-                "name": t.name,
-                "description": t.description,
-                "scope": t.scope,
-                "execution_available": t.execution_available,
+        """List the available catalog, marking unimplemented entries preview-only.
+
+        Callers that dispatch actions must use :meth:`executable_list`; a tool's
+        presence in this compatibility catalog never implies it has a handler.
+        """
+        available: list[dict[str, Any]] = []
+        for tool in self._tools.values():
+            implemented = bool(tool.execution_available and tool.name in self._development_adapters)
+            item: dict[str, Any] = {
+                "name": tool.name,
+                "description": tool.description,
+                "scope": tool.scope,
+                "execution_available": implemented,
                 "execution_note": (
-                    "Authenticated isolated development operation; generated code remains in a no-network container."
-                    if t.name in self._development_adapters
-                    else "Preview/approval only; no action is executed in this build."
+                    "Implemented tenant-scoped operation; dispatch is authenticated, audited and idempotent."
+                    if implemented
+                    else "Preview/consent only; no action is executed because no handler is enabled."
                 ),
             }
-            for t in self._tools.values()
-        ]
+            adapter = self._development_adapters.get(tool.name)
+            if implemented and adapter is not None:
+                schema = next(item for item in adapter.schemas if item["name"] == tool.name)
+                item["parameters"] = schema["parameters"]
+            available.append(item)
+        return available
+
+    def executable_list(self) -> builtins.list[dict[str, Any]]:
+        """Return only handlers actually mounted behind authenticated dispatch."""
+        return [item for item in self.list() if item["execution_available"]]
+
+    @property
+    def executable_tool_count(self) -> int:
+        return sum(1 for item in self._tools.values() if item.execution_available and item.name in self._development_adapters)
 
     def requires_approval(self, name: str) -> bool:
         tool = self.get(name)
@@ -1040,51 +1105,606 @@ class ToolRegistry:
             raise ToolError("Invalid arguments.")
         return canonical
 
-    def execute(self, token: str, tool_name: str, args: dict, auth: AuthService, state: StateStorage, *, approval_id: str | None = None) -> dict:
-        """Dispatch isolated development tools; keep all other tools preview-only."""
+    def _execution_timeout_seconds(self, tool_name: str) -> int:
+        adapter = self._development_adapters[tool_name]
+        limit_name = "job_timeout_seconds" if tool_name in {"development.submit_build", "development.rerun_tests"} else "timeout_seconds"
+        return max(1, min(300, int(getattr(adapter.engine.limits, limit_name))))
+
+    @staticmethod
+    def _execution_reply(row, *, replayed: bool) -> dict[str, Any]:
+        envelope = None
+        if row["result_json"] is not None:
+            try:
+                envelope = json.loads(row["result_json"])
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise StateStorageError("Stored AI tool result is invalid.") from exc
+        status = row["status"]
+        return {
+            "execution_id": row["id"],
+            "tool_name": row["tool_name"],
+            "status": status,
+            "replayed": replayed,
+            "execution_available": True,
+            "cancel_requested": bool(row["cancel_requested"]),
+            "result": envelope.get("result") if isinstance(envelope, dict) else None,
+            "error": envelope.get("error") if isinstance(envelope, dict) else None,
+            "verification": "executed" if status == "succeeded" else (
+                "execution_in_progress" if status == "running" else "execution_failed"
+            ),
+        }
+
+    @staticmethod
+    def _execution_failure(exc: Exception) -> tuple[str, str]:
+        if isinstance(exc, DevelopmentEngineError):
+            return "development_policy", str(exc)[:1000]
+        if isinstance(exc, AccessDenied):
+            return "not_found", "Development resource not found."
+        if isinstance(exc, (ToolError, ApprovalError, AssistantError)):
+            return "execution_policy", str(exc)[:1000]
+        return "tool_failed", "The implemented tool could not be completed."
+
+    @staticmethod
+    def _finish_execution(
+        conn,
+        owner: str,
+        row,
+        *,
+        now: int,
+        status: str,
+        result: Any = None,
+        error_code: str = "",
+        error_message: str = "",
+    ):
+        envelope = {"status": status, "result": result, "error": None}
+        if status in {"failed", "timed_out"}:
+            envelope["error"] = {"code": error_code, "message": error_message}
+        payload = _execution_json(envelope, maximum=_MAX_TOOL_EXECUTION_RESULT_JSON)
+        finished_at = max(int(now), int(row["started_at"]))
+        changed = conn.execute(
+            "UPDATE ai_tool_executions SET status=?,finished_at=?,result_json=?,error_code=?,error_message=? "
+            "WHERE id=? AND owner_id=? AND status='running'",
+            (status, finished_at, payload, error_code, error_message, row["id"], owner),
+        )
+        if changed.rowcount != 1:
+            raise StateStorageError("AI tool execution changed while it was being finalized.")
+        event = f"ai_tool_execution_{status}"
+        _audit(conn, finished_at, owner, event, row["id"], resource_type=_RESOURCE_TOOL_EXECUTION)
+        return conn.execute(
+            "SELECT * FROM ai_tool_executions WHERE id=? AND owner_id=?", (row["id"], owner)
+        ).fetchone()
+
+    def _expire_execution_if_stale(self, conn, owner: str, row, now: int):
+        if row["status"] == "running" and int(now) >= int(row["started_at"]) + int(row["timeout_seconds"]):
+            message = (
+                "Execution exceeded its time limit. Its final side effects are unknown; "
+                "inspect project and build state before retrying."
+            )
+            return self._finish_execution(
+                conn,
+                owner,
+                row,
+                now=now,
+                status="timed_out",
+                error_code="execution_timeout",
+                error_message=message,
+            )
+        return row
+
+    @staticmethod
+    def _execution_detail(row, *, include_arguments: bool) -> dict[str, Any]:
+        reply = ToolRegistry._execution_reply(row, replayed=False)
+        reply.update({
+            "created_at": int(row["created_at"]),
+            "started_at": int(row["started_at"]),
+            "finished_at": row["finished_at"],
+            "timeout_seconds": int(row["timeout_seconds"]),
+            "cancel_requested": bool(row["cancel_requested"]),
+        })
+        if include_arguments:
+            try:
+                reply["args"] = json.loads(row["args_json"])
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise StateStorageError("Stored AI tool arguments are invalid.") from exc
+        else:
+            try:
+                args = json.loads(row["args_json"])
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise StateStorageError("Stored AI tool arguments are invalid.") from exc
+            reply["argument_keys"] = sorted(args) if isinstance(args, dict) else []
+            reply["target"] = {
+                key: args[key]
+                for key in ("project_id", "job_id", "path")
+                if isinstance(args, dict) and key in args
+            }
+            envelope = json.loads(row["result_json"]) if row["result_json"] else None
+            result = envelope.get("result") if isinstance(envelope, dict) else None
+            reply["result"] = None
+            if isinstance(result, dict):
+                if isinstance(result.get("id"), str) and "state" in result:
+                    reply["job_id"] = result["id"]
+                    reply["job_state"] = result["state"]
+                    reply["result_summary"] = {
+                        "type": "build_job",
+                        "state": result.get("state"),
+                        "project_id": result.get("project_id"),
+                    }
+                else:
+                    reply["result_summary"] = {
+                        "type": "object",
+                        "fields": sorted(str(key) for key in result)[:50],
+                    }
+            elif isinstance(result, list):
+                reply["result_summary"] = {"type": "list", "count": len(result)}
+            elif result is not None:
+                reply["result_summary"] = {"type": type(result).__name__}
+            else:
+                reply["result_summary"] = None
+        return reply
+
+    def execute(
+        self,
+        token: str,
+        tool_name: str,
+        args: dict,
+        auth: AuthService,
+        state: StateStorage,
+        *,
+        operation_key: str | None = None,
+        approval_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Dispatch an implemented development tool or fail closed for business tools.
+
+        Legacy generic approvals are checked against the exact stored action and
+        canonical arguments, but remain consent-only: this method never invokes
+        their placeholder handlers or reports a successful business execution.
+        """
         tool = self.get(tool_name)
         canonical_args = self.validate_args(tool_name, args)
-        if tool_name in self._development_adapters:
-            if approval_id is not None:
-                raise ToolError("Development tools do not accept business-approval identifiers.")
-            return self._execute_development_tool(
-                token,
-                tool,
-                args,
-                auth,
-                state,
-                canonical_args=canonical_args,
+        if tool_name not in self._development_adapters or not tool.execution_available:
+            entry: dict[str, Any] = {
+                "tool": tool_name,
+                "scope": tool.scope,
+                "args": args,
+                "timestamp": int(time.time()),
+            }
+            try:
+                with _authorized_transaction(auth, state, token) as (conn, owner, now):
+                    _version_check(conn)
+                    if _is_emergency(conn, owner) and tool.scope == "consequential":
+                        raise ApprovalError("Emergency stop is active; consequential actions are blocked.")
+                    if tool.scope == "consequential":
+                        if approval_id is None:
+                            raise ApprovalError("Approval required for consequential action.")
+                        row = _owned_approval(conn, owner, _input(_record_id, approval_id))
+                        effective_status = row["status"]
+                        if row["status"] == "pending" and now > row["expires_at"]:
+                            effective_status = "expired"
+                        if effective_status != "approved":
+                            raise ApprovalError(f"Approval status is {effective_status}; approved required.")
+                        if row["tool_name"] != tool_name:
+                            raise ApprovalError("Approval tool mismatch.")
+                        if row["args_json"] != canonical_args:
+                            raise ApprovalError("Approval args mismatch.")
+                        if _is_emergency(conn, owner):
+                            raise ApprovalError("Emergency stop is active; no action was taken.")
+                    elif approval_id is not None:
+                        raise ApprovalError("A generic approval cannot authorize a read or draft tool.")
+                    raise ToolError(
+                        "Tool execution is disabled for this business action; this is preview-only/consent-only. "
+                        "Approval records consent only; no action was taken."
+                    )
+            except Exception as exc:
+                entry["status"] = "failure"
+                entry["error"] = str(exc)
+                self._history.append(entry)
+                raise
+
+        if approval_id is not None:
+            raise ToolError("Development tools use their own exact-change proposal workflow, not business approvals.")
+        key = _input(_execution_key, operation_key)
+        if len(canonical_args) > _MAX_TOOL_EXECUTION_ARGS_JSON:
+            raise ToolError("Tool arguments exceed the execution storage limit.")
+        # Run exactly the normalized argument object covered by the persisted digest.
+        execution_args = json.loads(canonical_args)
+        request_hash = _request("ai_tool_execution", [tool_name, canonical_args, None])
+        timeout_seconds = self._execution_timeout_seconds(tool_name)
+        execution_id: str
+
+        with _authorized_transaction(auth, state, token) as (conn, owner, now):
+            _execution_version_check(conn)
+            existing_id = _retry(
+                conn, owner, key, request_hash, resource_type=_RESOURCE_TOOL_EXECUTION
             )
-        entry: dict = {"tool": tool_name, "scope": tool.scope, "args": args, "timestamp": int(time.time())}
+            if existing_id is not None:
+                existing = conn.execute(
+                    "SELECT * FROM ai_tool_executions WHERE id=? AND owner_id=?",
+                    (existing_id, owner),
+                ).fetchone()
+                if existing is None:
+                    raise StateStorageError("Stored AI tool execution is unavailable.")
+                existing = self._expire_execution_if_stale(conn, owner, existing, now)
+                return self._execution_reply(existing, replayed=True)
+
+            # Migrate/repair an execution record written by an early v35 build
+            # before the shared idempotency operation record was added.
+            legacy = conn.execute(
+                "SELECT * FROM ai_tool_executions WHERE owner_id=? AND operation_key=?",
+                (owner, key),
+            ).fetchone()
+            if legacy is not None:
+                if not hmac.compare_digest(legacy["request_hash"], request_hash):
+                    raise IdempotencyConflictError("Idempotency key was already used for a different tool request.")
+                _remember(
+                    conn, owner, key, request_hash, legacy["id"],
+                    resource_type=_RESOURCE_TOOL_EXECUTION,
+                )
+                legacy = self._expire_execution_if_stale(conn, owner, legacy, now)
+                return self._execution_reply(legacy, replayed=True)
+
+            if tool_name != "development.cancel_build" and _is_emergency(conn, owner):
+                raise ApprovalError("Emergency stop is active; new AI tool work is blocked.")
+            execution_id = secrets.token_hex(16)
+            conn.execute(
+                "INSERT INTO ai_tool_executions"
+                "(id,owner_id,approval_id,tool_name,args_json,operation_key,request_hash,status,"
+                "cancel_requested,timeout_seconds,created_at,started_at,finished_at,result_json,error_code,error_message) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    execution_id,
+                    owner,
+                    None,
+                    tool_name,
+                    canonical_args,
+                    key,
+                    request_hash,
+                    "running",
+                    0,
+                    timeout_seconds,
+                    now,
+                    now,
+                    None,
+                    None,
+                    "",
+                    "",
+                ),
+            )
+            _remember(
+                conn, owner, key, request_hash, execution_id,
+                resource_type=_RESOURCE_TOOL_EXECUTION,
+            )
+            _audit(conn, now, owner, "ai_tool_execution_started", execution_id, resource_type=_RESOURCE_TOOL_EXECUTION)
+
+        # Do not hold the auth/state write lock while an adapter touches the
+        # isolated development store. This lets history, stop, and cancellation
+        # requests observe and change an in-flight execution.
+        with _authorized_transaction(auth, state, token) as (conn, owner, now):
+            _execution_version_check(conn)
+            row = conn.execute(
+                "SELECT * FROM ai_tool_executions WHERE id=? AND owner_id=?",
+                (execution_id, owner),
+            ).fetchone()
+            if row is None:
+                raise StateStorageError("Stored AI tool execution is unavailable.")
+            row = self._expire_execution_if_stale(conn, owner, row, now)
+            if row["status"] != "running":
+                return self._execution_reply(row, replayed=True)
+            if row["cancel_requested"]:
+                row = self._finish_execution(conn, owner, row, now=now, status="cancelled")
+                return self._execution_reply(row, replayed=False)
+            if tool_name != "development.cancel_build" and _is_emergency(conn, owner):
+                code, message = "execution_blocked", "Emergency stop is active; tool dispatch was blocked."
+                row = self._finish_execution(
+                    conn, owner, row, now=now, status="failed", error_code=code, error_message=message
+                )
+                return self._execution_reply(row, replayed=False)
+
+        started = time.monotonic()
+        result: Any = None
+        outcome = "succeeded"
+        error_code = ""
+        error_message = ""
         try:
-            with _authorized_transaction(auth, state, token) as (conn, owner, now):
-                _version_check(conn)
-                if _is_emergency(conn, owner) and tool.scope == "consequential":
-                    raise ApprovalError("Emergency stop is active; consequential actions are blocked.")
-                if tool.scope == "consequential":
-                    if approval_id is None:
-                        raise ApprovalError("Approval required for consequential action.")
-                    row = _owned_approval(conn, owner, _input(_record_id, approval_id))
-                    effective_status = row["status"]
-                    if row["status"] == "pending" and now > row["expires_at"]:
-                        effective_status = "expired"
-                    if effective_status != "approved":
-                        raise ApprovalError(f"Approval status is {effective_status}; approved required.")
-                    if row["tool_name"] != tool_name:
-                        raise ApprovalError("Approval tool mismatch.")
-                    if row["args_json"] != canonical_args:
-                        raise ApprovalError("Approval args mismatch.")
-                    if _is_emergency(conn, owner):
-                        raise ApprovalError("Emergency stop active.")
-                raise ToolError(
-                    "Tool execution is disabled in this build; this is a preview-only tool. "
-                    "Approval records consent only; no action was taken."
+            result = self._development_adapters[tool_name].call(
+                tool_name,
+                execution_args,
+                tenant_id=owner,
+                actor_id=f"ai:{owner}",
+            )
+            if time.monotonic() - started > timeout_seconds:
+                outcome = "timed_out"
+                error_code = "execution_timeout"
+                error_message = (
+                    "Execution exceeded its time limit. Its final side effects are unknown; "
+                    "inspect project and build state before retrying."
+                )
+            else:
+                _execution_json(
+                    {"status": "succeeded", "result": result, "error": None},
+                    maximum=_MAX_TOOL_EXECUTION_RESULT_JSON,
                 )
         except Exception as exc:
-            entry["status"] = "failure"
-            entry["error"] = str(exc)
-            self._history.append(entry)
-            raise
+            outcome = "failed"
+            error_code, error_message = self._execution_failure(exc)
+
+        with _authorized_transaction(auth, state, token) as (conn, owner, now):
+            _execution_version_check(conn)
+            row = conn.execute(
+                "SELECT * FROM ai_tool_executions WHERE id=? AND owner_id=?",
+                (execution_id, owner),
+            ).fetchone()
+            if row is None:
+                raise StateStorageError("Stored AI tool execution is unavailable.")
+            row = self._expire_execution_if_stale(conn, owner, row, now)
+            if row["status"] == "running":
+                if outcome == "succeeded":
+                    try:
+                        row = self._finish_execution(
+                            conn, owner, row, now=now, status="succeeded", result=result
+                        )
+                    except ToolError:
+                        row = self._finish_execution(
+                            conn,
+                            owner,
+                            row,
+                            now=now,
+                            status="failed",
+                            error_code="result_too_large",
+                            error_message=(
+                                "The result exceeded the storage limit. The action may have completed; "
+                                "inspect its target before retrying."
+                            ),
+                        )
+                elif outcome == "timed_out":
+                    row = self._finish_execution(
+                        conn, owner, row, now=now, status="timed_out",
+                        error_code=error_code, error_message=error_message,
+                    )
+                else:
+                    row = self._finish_execution(
+                        conn, owner, row, now=now, status="failed",
+                        error_code=error_code, error_message=error_message,
+                    )
+            self._history.append(self._execution_reply(row, replayed=False))
+            return self._execution_reply(row, replayed=False)
+
+    def list_executions(
+        self,
+        token: str,
+        auth: AuthService,
+        state: StateStorage,
+        *,
+        limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ToolError("Invalid execution-history page size.")
+        with _authorized_transaction(auth, state, token) as (conn, owner, now):
+            _execution_version_check(conn)
+            rows = conn.execute(
+                "SELECT * FROM ai_tool_executions WHERE owner_id=? "
+                "ORDER BY created_at DESC,id DESC LIMIT ?",
+                (owner, limit),
+            ).fetchall()
+            result = []
+            for row in rows:
+                current = self._expire_execution_if_stale(conn, owner, row, now)
+                result.append(self._execution_detail(current, include_arguments=False))
+            return result
+
+    def get_execution(
+        self,
+        token: str,
+        execution_id: str,
+        auth: AuthService,
+        state: StateStorage,
+    ) -> dict[str, Any]:
+        ident = _input(_record_id, execution_id)
+        with _authorized_transaction(auth, state, token) as (conn, owner, now):
+            _execution_version_check(conn)
+            row = conn.execute(
+                "SELECT * FROM ai_tool_executions WHERE id=? AND owner_id=?",
+                (ident, owner),
+            ).fetchone()
+            if row is None:
+                raise AccessDenied("Access denied.")
+            row = self._expire_execution_if_stale(conn, owner, row, now)
+            return self._execution_detail(row, include_arguments=True)
+
+    def cancel_build_execution(
+        self,
+        token: str,
+        execution_id: str,
+        auth: AuthService,
+        state: StateStorage,
+        *,
+        operation_key: str,
+    ) -> dict[str, Any]:
+        ident = _input(_record_id, execution_id)
+        with _authorized_transaction(auth, state, token) as (conn, owner, now):
+            _execution_version_check(conn)
+            row = conn.execute(
+                "SELECT * FROM ai_tool_executions WHERE id=? AND owner_id=?",
+                (ident, owner),
+            ).fetchone()
+            if row is None:
+                raise AccessDenied("Access denied.")
+            row = self._expire_execution_if_stale(conn, owner, row, now)
+            if row["tool_name"] not in {"development.submit_build", "development.rerun_tests"}:
+                raise ToolError("This execution does not represent a cancellable build job.")
+            if row["status"] != "succeeded" or row["result_json"] is None:
+                raise ToolError("Build execution is not available for cancellation.")
+            envelope = json.loads(row["result_json"])
+            job = envelope.get("result") if isinstance(envelope, dict) else None
+            if not isinstance(job, dict) or not isinstance(job.get("id"), str):
+                raise StateStorageError("Build execution result has no job binding.")
+            if job.get("state") not in {"queued", "preparing", "building", "testing", "repair_required", "awaiting_approval"}:
+                raise ToolError("Build job is no longer active.")
+            job_id = job["id"]
+        return self.execute(
+            token,
+            "development.cancel_build",
+            {"job_id": job_id},
+            auth,
+            state,
+            operation_key=operation_key,
+        )
+
+    def cancel_execution(
+        self,
+        token: str,
+        execution_id: str,
+        auth: AuthService,
+        state: StateStorage,
+        *,
+        operation_key: str,
+    ) -> dict[str, Any]:
+        """Request cancellation of active dispatch or its queued build job."""
+        ident = _input(_record_id, execution_id)
+        key = _input(_execution_key, operation_key)
+        digest = _request("ai_tool_execution_cancel", [ident])
+        job_id: str | None = None
+        owner: str
+        with _authorized_transaction(auth, state, token) as (conn, owner, now):
+            _execution_version_check(conn)
+            existing_id = _retry(
+                conn, owner, key, digest, resource_type=_RESOURCE_TOOL_EXECUTION_CANCEL
+            )
+            if existing_id is not None:
+                row = conn.execute(
+                    "SELECT * FROM ai_tool_executions WHERE id=? AND owner_id=?",
+                    (existing_id, owner),
+                ).fetchone()
+                if row is None:
+                    raise StateStorageError("Stored cancellation target is unavailable.")
+                envelope = json.loads(row["result_json"]) if row["result_json"] else None
+                job = envelope.get("result") if isinstance(envelope, dict) else None
+                job_state = job.get("state") if isinstance(job, dict) else None
+                return {
+                    "execution_id": ident,
+                    "cancelled_execution_id": ident,
+                    "job_id": job.get("id") if isinstance(job, dict) else None,
+                    "job_state": job_state,
+                    "status": (
+                        "cancelled" if job_state == "cancelled"
+                        else "cancel_requested" if row["cancel_requested"]
+                        else row["status"]
+                    ),
+                    "cancel_requested": bool(row["cancel_requested"]),
+                    "replayed": True,
+                    "note": "Cancellation was already recorded; inspect execution history for the final state.",
+                }
+
+            row = conn.execute(
+                "SELECT * FROM ai_tool_executions WHERE id=? AND owner_id=?", (ident, owner)
+            ).fetchone()
+            if row is None:
+                raise AccessDenied("Access denied.")
+            row = self._expire_execution_if_stale(conn, owner, row, now)
+            if row["status"] == "running":
+                if not row["cancel_requested"]:
+                    conn.execute(
+                        "UPDATE ai_tool_executions SET cancel_requested=1 WHERE id=? AND owner_id=? AND status='running'",
+                        (ident, owner),
+                    )
+                    _audit(
+                        conn, now, owner, "ai_tool_execution_cancel_requested", ident,
+                        resource_type=_RESOURCE_TOOL_EXECUTION,
+                    )
+                _remember(
+                    conn, owner, key, digest, ident,
+                    resource_type=_RESOURCE_TOOL_EXECUTION_CANCEL,
+                )
+                return {
+                    "execution_id": ident,
+                    "cancelled_execution_id": ident,
+                    "status": "cancel_requested",
+                    "cancel_requested": True,
+                    "replayed": False,
+                    "note": (
+                        "Cancellation is best-effort for an adapter call already in progress. "
+                        "The operation may finish; inspect its final result."
+                    ),
+                }
+            if row["tool_name"] not in {"development.submit_build", "development.rerun_tests"}:
+                raise ToolError("This execution is not active or does not represent a cancellable build job.")
+            if row["status"] != "succeeded" or row["result_json"] is None:
+                raise ToolError("Build execution is not available for cancellation.")
+            envelope = json.loads(row["result_json"])
+            job = envelope.get("result") if isinstance(envelope, dict) else None
+            if not isinstance(job, dict) or not isinstance(job.get("id"), str):
+                raise StateStorageError("Build execution result has no job binding.")
+            if job.get("state") not in {"queued", "preparing", "building", "testing", "repair_required", "awaiting_approval"}:
+                raise ToolError("Build job is no longer active.")
+            job_id = job["id"]
+
+        # Use a separately derived idempotency key for the actual build-engine
+        # cancellation so the caller's cancellation operation and its child
+        # execution share the same request without colliding in state_operations.
+        child_key = "cancel_" + hashlib.sha256(f"{key}:{ident}".encode("utf-8")).hexdigest()
+        cancellation = self.cancel_build_execution(
+            token, ident, auth, state, operation_key=child_key
+        )
+        if cancellation.get("status") != "succeeded":
+            cancellation["cancelled_execution_id"] = ident
+            cancellation["cancel_requested"] = False
+            return cancellation
+        job_result = cancellation.get("result")
+        if not isinstance(job_result, dict) or job_result.get("id") != job_id:
+            raise StateStorageError("Build cancellation result does not match its target job.")
+
+        with _authorized_transaction(auth, state, token) as (conn, owner, now):
+            _execution_version_check(conn)
+            existing_id = _retry(
+                conn, owner, key, digest, resource_type=_RESOURCE_TOOL_EXECUTION_CANCEL
+            )
+            if existing_id is not None and existing_id != ident:
+                raise StateStorageError("Stored cancellation target is inconsistent.")
+            row = conn.execute(
+                "SELECT * FROM ai_tool_executions WHERE id=? AND owner_id=?", (ident, owner)
+            ).fetchone()
+            if row is None:
+                raise StateStorageError("Stored build execution is unavailable.")
+            envelope = json.loads(row["result_json"]) if row["result_json"] else None
+            if isinstance(envelope, dict) and isinstance(envelope.get("result"), dict):
+                updated_result = dict(envelope["result"])
+                updated_result["state"] = job_result.get("state")
+                updated_result["cancel_requested"] = bool(job_result.get("cancel_requested"))
+                envelope = dict(envelope)
+                envelope["result"] = updated_result
+                conn.execute(
+                    "UPDATE ai_tool_executions SET result_json=? WHERE id=? AND owner_id=?",
+                    (_execution_json(envelope, maximum=_MAX_TOOL_EXECUTION_RESULT_JSON), ident, owner),
+                )
+            requested = job_result.get("state") == "cancelled" or bool(job_result.get("cancel_requested"))
+            if requested and not row["cancel_requested"]:
+                conn.execute(
+                    "UPDATE ai_tool_executions SET cancel_requested=1 WHERE id=? AND owner_id=?",
+                    (ident, owner),
+                )
+                _audit(
+                    conn, now, owner, "ai_tool_execution_cancel_requested", ident,
+                    resource_type=_RESOURCE_TOOL_EXECUTION,
+                )
+            if existing_id is None:
+                _remember(
+                    conn, owner, key, digest, ident,
+                    resource_type=_RESOURCE_TOOL_EXECUTION_CANCEL,
+                )
+
+        final_status = (
+            "cancelled" if job_result.get("state") == "cancelled"
+            else "cancel_requested" if job_result.get("cancel_requested")
+            else str(job_result.get("state", "unknown"))
+        )
+        return {
+            "execution_id": ident,
+            "cancelled_execution_id": ident,
+            "cancellation_execution_id": cancellation["execution_id"],
+            "job_id": job_id,
+            "job_state": job_result.get("state"),
+            "status": final_status,
+            "cancel_requested": requested,
+            "replayed": False,
+        }
 
     def _execute_development_tool(
         self,
@@ -1141,35 +1761,43 @@ class ToolRegistry:
             raise ToolError("Invalid limit.")
         return [dict(h) for h in self._history[-limit:]]
 
+    @staticmethod
+    def _expected_changes(tool_name: str, args: Mapping[str, Any]) -> dict[str, Any]:
+        if tool_name == "development.create_project":
+            return {"change": "Create an empty isolated project", "external_services": [], "cost_paise": 0}
+        if tool_name == "development.create_file":
+            return {"change": "Create one new UTF-8 file", "target": args.get("path"), "external_services": [], "cost_paise": 0}
+        if tool_name == "development.edit_file":
+            return {"change": "Replace one file if its SHA-256 still matches", "target": args.get("path"), "external_services": [], "cost_paise": 0}
+        if tool_name == "development.request_file_deletion":
+            return {"change": "Create a deletion proposal; the file is not deleted", "target": args.get("path"), "external_services": [], "cost_paise": 0}
+        if tool_name == "development.propose_repair":
+            return {"change": "Create a repair proposal; files change only after separate human approval", "target": args.get("job_id"), "external_services": [], "cost_paise": 0}
+        if tool_name in {"development.submit_build", "development.rerun_tests"}:
+            return {"change": "Queue a fixed-profile no-network sandbox build/test job", "target": args.get("project_id"), "external_services": [], "cost_paise": 0}
+        if tool_name == "development.cancel_build":
+            return {"change": "Request cancellation of a tenant-owned build job", "target": args.get("job_id"), "external_services": [], "cost_paise": 0}
+        if tool_name == "development.retry_build":
+            return {"change": "Retry a failed tenant-owned build within its attempt budget", "target": args.get("job_id"), "external_services": [], "cost_paise": 0}
+        return {"change": "Read-only inspection; no state change", "external_services": [], "cost_paise": 0}
+
     def preview(self, tool_name: str, args: dict) -> dict:
         """Human-readable request preview; previews never invoke a handler."""
         tool = self.get(tool_name)
         canonical = self.validate_args(tool_name, args)
         if tool_name in self._development_adapters:
-            safe_args = {
-                key: args[key]
-                for key in ("project_id", "job_id", "path", "idempotency_key", "limit", "profiles")
-                if key in args
-            }
-            if isinstance(args.get("changes"), list):
-                safe_args["changes"] = [
-                    {key: change.get(key) for key in ("operation", "path") if key in change}
-                    for change in args["changes"]
-                    if isinstance(change, dict)
-                ]
             return {
                 "tool": tool_name,
                 "scope": tool.scope,
                 "description": tool.description,
-                "args": safe_args,
-                "preview": (
-                    f"Authenticated isolated development operation '{tool_name}'. "
-                    "Generated code can only run in the no-network sandbox."
-                ),
+                "args": deepcopy(args),
+                "expected_changes": self._expected_changes(tool_name, args),
                 "requires_approval": False,
                 "execution_available": True,
-                "note": "Preview only; call the authenticated development dispatch to perform this operation. "
-                "Deletes and proposed repairs still require a distinct human approval.",
+                "note": (
+                    "This is a preview, not execution. Use authenticated dispatch to run this "
+                    "implemented tool. File deletion and repairs remain separately human-approved."
+                ),
                 "verification": "isolated_development_preview",
             }
         preview_text = f"Preview for '{tool_name}' ({tool.scope}) with args {canonical[:500]}. "
@@ -1428,6 +2056,24 @@ class AIAssistant:
         self.provider: ProviderBase = get_provider(self.config)
         self._chat_history: List[dict] = []  # process-local chat and tool-preview history
 
+    def tool_catalog(self, token: str) -> dict[str, Any]:
+        """Return only concrete tool implementations enabled by the current schema."""
+        with _authorized_transaction(self._auth, self._state, token) as (connection, owner, _now):
+            _version_check(connection)
+            schema_ready = _schema_version(connection) >= 35
+            tools = self.registry.executable_list() if schema_ready else []
+            schemas = self.registry.development_schemas if schema_ready else ()
+            stopped = _is_emergency(connection, owner)
+            enabled = bool(tools)
+            return {
+                "enabled": enabled,
+                "execution_enabled": enabled and not stopped,
+                "emergency_stopped": stopped,
+                "tools": tools,
+                "schemas": deepcopy(schemas),
+                "schema_version": _schema_version(connection),
+            }
+
     def chat(self, token: str, prompt: str, *, external_content: str | None = None) -> dict:
         _prompt(prompt)
         if external_content is not None:
@@ -1446,15 +2092,17 @@ class AIAssistant:
                 result = self.provider.generate(prompt, external_content=external_content)
         else:
             result = self.provider.generate(prompt, external_content=external_content)
-        result["available_tools"] = self.registry.list()
-        result["tool_execution_enabled"] = False
-        result["development_tool_execution_enabled"] = self.registry.development_tools_enabled
-        result["development_tool_schemas"] = self.registry.development_schemas
+        catalog = self.tool_catalog(token)
+        result["available_tools"] = catalog["tools"]
+        result["tool_execution_enabled"] = False  # The model cannot invoke tools from chat.
+        result["authenticated_tool_execution_enabled"] = catalog["execution_enabled"]
+        result["development_tool_execution_enabled"] = catalog["enabled"]
+        result["development_tool_schemas"] = catalog["schemas"]
         result["policy"] = (
-            "Chat is text-only; registered development tools require authenticated server-side dispatch and run only in a no-network sandbox. "
-            "Other tools remain preview-only; business approvals do not execute or transmit actions."
-            if self.registry.development_tools_enabled
-            else "Chat drafts and tool previews only; approvals record consent and do not execute or transmit actions in this build."
+            "Chat is text-only. Only listed implemented development tools can execute, through a separate authenticated, "
+            "owner-scoped dispatch with idempotency, audit history, time limits, and cancellable build jobs."
+            if catalog["enabled"]
+            else "Chat drafts are unverified. No implemented AI tool is available for execution in this state schema/configuration."
         )
         # history
         entry = {"type": "chat", "prompt": prompt[:200], "external_content_present": external_content is not None, "result": result, "at": int(time.time())}
@@ -1470,9 +2118,48 @@ class AIAssistant:
         self.registry.register_development_engine(engine)
         self._development_engine = engine
 
-    def execute_tool(self, token: str, tool_name: str, args: dict) -> dict:
-        """Execute only registered development tools after authenticated server-side binding."""
-        return self.registry.execute(token, tool_name, args, self._auth, self._state)
+    def execute_tool(
+        self, token: str, tool_name: str, args: dict, *, operation_key: str
+    ) -> dict[str, Any]:
+        """Execute an implemented tool through the authenticated, persistent ledger."""
+        return self.registry.execute(
+            token, tool_name, args, self._auth, self._state, operation_key=operation_key
+        )
+
+    def list_tool_executions(self, token: str, *, limit: int = 20) -> list[dict[str, Any]]:
+        return self.registry.list_executions(token, self._auth, self._state, limit=limit)
+
+    def get_tool_execution(self, token: str, execution_id: str) -> dict[str, Any]:
+        return self.registry.get_execution(token, execution_id, self._auth, self._state)
+
+    def cancel_tool_execution(
+        self, token: str, execution_id: str, *, operation_key: str
+    ) -> dict[str, Any]:
+        """Cancel the active build job produced by an earlier build execution."""
+        return self.registry.cancel_execution(
+            token,
+            execution_id,
+            self._auth,
+            self._state,
+            operation_key=operation_key,
+        )
+
+    def preview_tool(self, token: str, tool_name: str, args: dict) -> dict[str, Any]:
+        catalog = self.tool_catalog(token)
+        if not any(item["name"] == tool_name for item in catalog["tools"]):
+            raise ToolError("Tool is not exposed because it has no execution implementation.")
+        return self.registry.preview(tool_name, args)
+
+    def list_development_proposals(self, token: str, *, limit: int = 20) -> list[dict[str, Any]]:
+        if self._development_engine is None:
+            return []
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ToolError("Invalid proposal-history page size.")
+        with _authorized_transaction(self._auth, self._state, token) as (connection, tenant_id, _now):
+            _version_check(connection)
+            return self._development_engine.list_proposals(
+                tenant_id, f"human:{tenant_id}", limit=limit
+            )
 
     def get_development_proposal(self, token: str, proposal_id: str) -> dict:
         if self._development_engine is None:
@@ -1492,45 +2179,88 @@ class AIAssistant:
         decision: str,
         *,
         confirmed: bool,
+        operation_key: str,
     ) -> dict:
-        """Apply or reject a proposal from an authenticated human session.
-
-        Proposal approval is intentionally not registered as an AI tool. The
-        tenant and actor are derived from the verified session, not request JSON.
-        """
+        """Apply, reject, or revoke an exact owner-scoped human proposal once."""
         if self._development_engine is None:
             raise ToolError("Isolated development tools are not configured.")
-        if confirmed is not True or decision not in {"approved", "rejected"}:
+        if confirmed is not True or decision not in {"approved", "rejected", "revoked"}:
             raise ApprovalError("Explicit human confirmation and a valid decision are required.")
-        with _authorized_transaction(self._auth, self._state, token) as (connection, tenant_id, _now):
+        ident = _input(_record_id, proposal_id)
+        key = _input(_execution_key, operation_key)
+        digest = _request("ai_development_proposal_decision", [ident, decision])
+        with _authorized_transaction(self._auth, self._state, token) as (connection, tenant_id, now):
             _version_check(connection)
+            existing = _retry(
+                connection, tenant_id, key, digest, resource_type=_RESOURCE_DEVELOPMENT_PROPOSAL
+            )
             actor_id = f"human:{tenant_id}"
+            if existing is not None:
+                if existing != ident:
+                    raise StateStorageError("Stored proposal decision result is inconsistent.")
+                replay = self._development_engine.get_proposal(tenant_id, ident, actor_id)
+                if replay["status"] == "approved":
+                    replay["applied_revision"] = int(replay["workspace_revision"]) + 1
+                return replay
+            current = self._development_engine.get_proposal(tenant_id, ident, actor_id)
             if decision == "approved":
-                return self._development_engine.approve_proposal(tenant_id, proposal_id, actor_id)
-            return self._development_engine.reject_proposal(tenant_id, proposal_id, actor_id)
+                if _is_emergency(connection, tenant_id):
+                    raise ApprovalError("Emergency stop is active; proposal execution is blocked.")
+                if current["status"] == "approved":
+                    result = current
+                    result["applied_revision"] = int(current["workspace_revision"]) + 1
+                else:
+                    approval_result = self._development_engine.approve_proposal(tenant_id, ident, actor_id)
+                    result = approval_result["proposal"]
+                    result["applied_revision"] = int(approval_result["revision"])
+                event = "ai_development_proposal_approved"
+            elif decision == "rejected":
+                if current["status"] == "rejected":
+                    result = current
+                else:
+                    result = self._development_engine.reject_proposal(tenant_id, ident, actor_id)
+                event = "ai_development_proposal_rejected"
+            else:
+                if current["effective_status"] == "revoked":
+                    result = current
+                else:
+                    result = self._development_engine.revoke_proposal(tenant_id, ident, actor_id)
+                event = "ai_development_proposal_revoked"
+            _audit(
+                connection, now, tenant_id, event, ident,
+                resource_type=_RESOURCE_DEVELOPMENT_PROPOSAL,
+            )
+            _remember(
+                connection, tenant_id, key, digest, ident,
+                resource_type=_RESOURCE_DEVELOPMENT_PROPOSAL,
+            )
+            return result
 
     def propose_tool(self, token: str, tool_name: str, args: dict, *, operation_key: str) -> dict:
-        _tool_name(tool_name)
+        """Preview a tool or create a consent-only business approval request."""
         tool = self.registry.get(tool_name)
         self.registry.validate_args(tool_name, args)
-        # preview before creation
         preview = self.registry.preview(tool_name, args)
         if tool_name in self.registry._development_adapters:
             preview.update({
                 "requires_approval": False,
-                "note": "Preview only; use authenticated development-tool dispatch to execute this isolated operation.",
+                "note": "Preview only; authenticated development dispatch is a separate action. Deletions and repairs require a separate human approval.",
             })
             return preview
         if tool.scope != "consequential":
             preview.update({
                 "requires_approval": False,
-                "note": "Preview only; this tool is not executable in the current build.",
+                "note": "Preview only; this tool has no execution handler and cannot perform an action.",
             })
-            # log to history
             self._chat_history.append({"type": "propose", "tool": tool_name, "scope": tool.scope, "preview": preview, "at": int(time.time())})
             return preview
         approval_id = self.queue.request(token, tool_name, args, operation_key=operation_key)
-        preview.update({"approval_id": approval_id, "args": args})
+        preview.update({
+            "approval_id": approval_id,
+            "args": args,
+            "execution_available": False,
+            "note": "Approval records consent only; no business action is executed or transmitted.",
+        })
         self._chat_history.append({"type": "propose", "tool": tool_name, "scope": tool.scope, "approval_id": approval_id, "preview": preview, "at": int(time.time())})
         return preview
 
