@@ -32,6 +32,22 @@ class FrontendSPAStructureTests(unittest.TestCase):
         for p in (APP_HTML, APP_JS, APP_CSS, INDEX_HTML):
             self.assertTrue(p.exists(), f"missing {p.name}")
 
+    def test_manual_deployment_panel_is_explicit_and_uses_owner_confirmations(self):
+        html = APP_HTML.read_text(encoding="utf-8")
+        js = APP_JS.read_text(encoding="utf-8")
+        self.assertIn('id="deploymentStudioPanel"', html)
+        self.assertIn('id="deploymentReleaseForm"', html)
+        self.assertIn('id="deploymentReleasesList"', html)
+        self.assertIn("does not deploy, publish, configure DNS", html)
+        self.assertIn("additional explicit approval", html)
+        self.assertIn("/api/v1/workspace/deployments/releases", js)
+        self.assertIn('action === "approve"', js)
+        self.assertIn('action === "health-check"', js)
+        self.assertIn('action === "rollback"', js)
+        self.assertIn("Approve preparation of this manual export?", js)
+        self.assertIn("Prepare a rollback request?", js)
+        self.assertIn("escapeHtml(r.cost_basis)", js)
+
     def test_html_element_ids_are_unique_and_customer_activity_targets_are_separate(self):
         html = APP_HTML.read_text(encoding="utf-8")
         ids = re.findall(r'id="([^"]+)"', html)

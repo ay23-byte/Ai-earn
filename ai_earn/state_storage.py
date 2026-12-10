@@ -7,8 +7,10 @@ contains experimental drafts and task plans, but no customer or payment data.
 
 from contextlib import closing, contextmanager
 import hashlib
+import hmac
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import time
@@ -171,6 +173,14 @@ from .migrations.v35 import (
     _V35_EXECUTION_APPROVAL_INDEX,
     _V35_SCHEMA,
 )
+from .migrations import v36 as _migration_v36
+from .migrations.v36 import (
+    _V36_APPROVAL_INDEX,
+    _V36_DEPLOYMENT_INDEX,
+    _V36_DEPLOYMENT_PRODUCT_INDEX,
+    _V36_DEPLOYMENT_EVENTS_INDEX,
+    _V36_SCHEMA,
+)
 from .migrations.v28 import (
     _V28_TAX_INDEX,
     _V28_BILLING_ID_INDEX,
@@ -220,10 +230,11 @@ _apply_v32 = _migration_v32.apply
 _apply_v33 = _migration_v33.apply
 _apply_v34 = _migration_v34.apply
 _apply_v35 = _migration_v35.apply
+_apply_v36 = _migration_v36.apply
 
 APPLICATION_ID = 0x41494533  # AIE3, distinct from the auth-only database.
 SCHEMA_VERSION = 1  # New files still bootstrap as version 1; upgrades are explicit.
-LATEST_SCHEMA_VERSION = 35
+LATEST_SCHEMA_VERSION = 36
 SUPPORTED_STATE_VERSIONS = frozenset(range(1, LATEST_SCHEMA_VERSION + 1))
 
 
@@ -758,6 +769,34 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
             ("finished_at", "INTEGER", 0, 0), ("result_json", "TEXT", 0, 0), ("error_code", "TEXT", 1, 0),
             ("error_message", "TEXT", 1, 0),
         ]
+    if version >= 36:
+        expected_columns["distribution_approvals"] = [
+            ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0), ("action", "TEXT", 1, 0),
+            ("target_type", "TEXT", 1, 0), ("target_id", "TEXT", 1, 0), ("request_hash", "BLOB", 1, 0),
+            ("operation_key", "TEXT", 1, 0), ("status", "TEXT", 1, 0), ("created_at", "INTEGER", 1, 0),
+            ("expires_at", "INTEGER", 1, 0), ("decided_at", "INTEGER", 1, 0), ("consumed_at", "INTEGER", 0, 0),
+        ]
+        expected_columns["deployment_releases"] = [
+            ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0), ("product_id", "TEXT", 1, 0),
+            ("factory_job_id", "TEXT", 1, 0), ("action", "TEXT", 1, 0), ("target", "TEXT", 1, 0),
+            ("provider", "TEXT", 1, 0), ("status", "TEXT", 1, 0), ("verification", "TEXT", 1, 0),
+            ("artifact_sha256", "TEXT", 1, 0), ("specification_revision_id", "TEXT", 1, 0),
+            ("specification_revision_hash", "TEXT", 1, 0), ("domain", "TEXT", 1, 0),
+            ("https_required", "INTEGER", 1, 0), ("public_env_json", "TEXT", 1, 0),
+            ("secret_env_json", "TEXT", 1, 0), ("cost_estimate_minor", "INTEGER", 0, 0),
+            ("cost_currency", "TEXT", 1, 0), ("cost_period", "TEXT", 1, 0), ("cost_basis", "TEXT", 1, 0),
+            ("deployment_url", "TEXT", 1, 0), ("external_deployment_id", "TEXT", 1, 0),
+            ("external_transaction_id", "TEXT", 1, 0), ("health_status", "TEXT", 1, 0),
+            ("health_checked_at", "INTEGER", 0, 0), ("rollback_of", "TEXT", 0, 0),
+            ("approval_id", "TEXT", 0, 0), ("export_ref", "TEXT", 1, 0),
+            ("operation_key", "TEXT", 1, 0), ("request_hash", "BLOB", 1, 0),
+            ("created_at", "INTEGER", 1, 0), ("updated_at", "INTEGER", 1, 0),
+        ]
+        expected_columns["deployment_events"] = [
+            ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0), ("deployment_id", "TEXT", 1, 0),
+            ("event", "TEXT", 1, 0), ("status", "TEXT", 1, 0), ("details_json", "TEXT", 1, 0),
+            ("created_at", "INTEGER", 1, 0),
+        ]
     if version >= 29:
         expected_columns["ai_provider_configs"] = [
             ("owner_id", "TEXT", 1, 1), ("provider", "TEXT", 1, 0), ("model", "TEXT", 1, 0), ("base_url", "TEXT", 1, 0), ("api_key_hash", "BLOB", 0, 0), ("created_at", "INTEGER", 1, 0), ("updated_at", "INTEGER", 1, 0),
@@ -901,6 +940,13 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
             ("index", "ai_tool_executions_owner_idx"),
             ("index", "ai_tool_executions_approval_idx"),
         ])
+    if version >= 36:
+        expected_objects.extend([
+            ("index", "distribution_approvals_owner_idx"),
+            ("index", "deployment_releases_owner_idx"),
+            ("index", "deployment_releases_product_idx"),
+            ("index", "deployment_events_history_idx"),
+        ])
     if version >= 29:
         expected_objects.append(("index", "ai_provider_configs_owner_idx"))
         expected_objects.append(("index", "ai_token_usage_owner_idx"))
@@ -970,6 +1016,16 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
             ("ai_approvals_id_owner_idx", _V35_APPROVAL_INDEX),
             ("ai_tool_executions_owner_idx", _V35_EXECUTION_OWNER_INDEX),
             ("ai_tool_executions_approval_idx", _V35_EXECUTION_APPROVAL_INDEX),
+        ):
+            row = conn.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name=?", (idx_name,)).fetchone()
+            if row is None or row[0] != idx_sql:
+                raise StateStorageError("State database schema constraints are incompatible.")
+    if version >= 36:
+        for idx_name, idx_sql in (
+            ("distribution_approvals_owner_idx", _V36_APPROVAL_INDEX),
+            ("deployment_releases_owner_idx", _V36_DEPLOYMENT_INDEX),
+            ("deployment_releases_product_idx", _V36_DEPLOYMENT_PRODUCT_INDEX),
+            ("deployment_events_history_idx", _V36_DEPLOYMENT_EVENTS_INDEX),
         ):
             row = conn.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name=?", (idx_name,)).fetchone()
             if row is None or row[0] != idx_sql:
@@ -1219,6 +1275,8 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
         schemas.append(_V34_SCHEMA)
     if version >= 35:
         schemas.append(_V35_SCHEMA)
+    if version >= 36:
+        schemas.append(_V36_SCHEMA)
     for schema in schemas:
         for name, statement in schema.items():
             # v24 alters project_tasks via ALTER TABLE; sql formatting differs from CREATE literal, so rely on PRAGMA table_info instead
@@ -2032,7 +2090,146 @@ def _check_ai_tool_execution_integrity(conn: sqlite3.Connection) -> None:
             raise StateStorageError("AI tool cancellation target is unavailable.")
 
 
+def _check_distribution_integrity(conn: sqlite3.Connection) -> None:
+    """Check safe deployment snapshots, approval targets, and provider-verified states."""
+    approval_rows = conn.execute(
+        "SELECT id,owner_id,target_type,target_id,action,status,request_hash,consumed_at "
+        "FROM distribution_approvals"
+    )
+    for ident, owner, target_type, target_id, action, status, request_hash, consumed_at in approval_rows:
+        if not isinstance(request_hash, bytes) or len(request_hash) != 32:
+            raise StateStorageError("Distribution approval request binding is invalid.")
+        if (target_type, action) == ("deployment_release", "marketplace_publish"):
+            raise StateStorageError("Distribution approval target/action binding is invalid.")
+        if target_type == "deployment_release":
+            target = conn.execute(
+                "SELECT action,approval_id FROM deployment_releases WHERE id=? AND owner_id=?",
+                (target_id, owner),
+            ).fetchone()
+            if target is None or target["approval_id"] != ident:
+                raise StateStorageError("Deployment approval target binding is inconsistent.")
+            expected_action = "deployment_rollback" if target["action"] == "rollback" else "deployment_publish"
+            if action != expected_action:
+                raise StateStorageError("Deployment approval action does not match its target.")
+        elif target_type == "marketplace_listing":
+            target = conn.execute(
+                "SELECT approval_id FROM marketplace_listings WHERE id=? AND owner_id=?",
+                (target_id, owner),
+            ).fetchone()
+            if target is None or action != "marketplace_publish":
+                raise StateStorageError("Marketplace approval target binding is inconsistent.")
+            # Older consumed approvals remain immutable audit history after a
+            # listing is re-approved for changed content or a new package.
+            if target["approval_id"] == ident and status != "consumed":
+                raise StateStorageError("Current marketplace approval is not consumed.")
+        else:
+            raise StateStorageError("Distribution approval target type is invalid.")
+        if status == "consumed" and consumed_at is None:
+            raise StateStorageError("Consumed distribution approval is missing its timestamp.")
+        if status != "consumed" and consumed_at is not None:
+            raise StateStorageError("Unused distribution approval has a consumed timestamp.")
+
+    for listing in conn.execute(
+        "SELECT id,owner_id,approval_id FROM marketplace_listings WHERE approval_id<>''"
+    ):
+        approval_id = listing["approval_id"]
+        approval = conn.execute(
+            "SELECT target_id,target_type,action,status,consumed_at FROM distribution_approvals "
+            "WHERE id=? AND owner_id=?",
+            (approval_id, listing["owner_id"]),
+        ).fetchone()
+        if approval is None:
+            has_v36_history = conn.execute(
+                "SELECT 1 FROM distribution_approvals WHERE owner_id=? "
+                "AND target_type='marketplace_listing' AND target_id=? LIMIT 1",
+                (listing["owner_id"], listing["id"]),
+            ).fetchone()
+            if has_v36_history is None:
+                # Preserve an unbound pre-v36 legacy marker, but never treat it
+                # as evidence of a distribution approval.
+                continue
+            raise StateStorageError("Current marketplace approval is missing from distribution history.")
+        if (
+            approval["target_id"] != listing["id"]
+            or approval["target_type"] != "marketplace_listing"
+            or approval["action"] != "marketplace_publish"
+            or approval["status"] != "consumed"
+            or approval["consumed_at"] is None
+        ):
+            raise StateStorageError("Current marketplace approval is not bound to its listing.")
+
+    for row in conn.execute("SELECT * FROM deployment_releases"):
+        try:
+            public_env = json.loads(row["public_env_json"])
+            secret_env = json.loads(row["secret_env_json"])
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise StateStorageError("Deployment environment-name snapshot is invalid.") from exc
+        valid_name = re.compile(r"[A-Z_][A-Z0-9_]{0,63}\Z")
+        if (
+            not isinstance(public_env, list)
+            or not isinstance(secret_env, list)
+            or any(not isinstance(name, str) or valid_name.fullmatch(name) is None for name in public_env + secret_env)
+            or len(set(public_env)) != len(public_env)
+            or len(set(secret_env)) != len(secret_env)
+            or set(public_env) & set(secret_env)
+        ):
+            raise StateStorageError("Deployment environment snapshot contains values or invalid names.")
+        if row["action"] == "rollback" and not row["rollback_of"]:
+            raise StateStorageError("Deployment rollback is missing its target release.")
+        if row["action"] == "deploy" and row["rollback_of"] is not None:
+            raise StateStorageError("Deployment action has an unexpected rollback target.")
+        if row["target"] == "preview":
+            if row["status"] != "local_preview_only" or row["verification"] != "local_only":
+                raise StateStorageError("Local preview cannot be represented as a remote deployment.")
+        elif row["verification"] == "local_only":
+            raise StateStorageError("Only preview records may use local-only verification.")
+        if row["status"] in {"manual_export_ready", "manual_rollback_ready"}:
+            if not row["export_ref"] or row["verification"] != "manual_export_ready":
+                raise StateStorageError("Manual deployment export status is inconsistent.")
+            if row["external_deployment_id"] or row["external_transaction_id"]:
+                raise StateStorageError("A manual export cannot contain provider-confirmed identifiers.")
+        if row["status"] == "provider_confirmed":
+            if (
+                row["verification"] != "provider_confirmed"
+                or not row["external_deployment_id"]
+                or not row["deployment_url"].startswith("https://")
+            ):
+                raise StateStorageError("Provider-confirmed deployment is missing verified provider evidence.")
+        if (row["target"] == "production" or row["action"] == "rollback") and row["status"] != "awaiting_approval":
+            if not row["approval_id"]:
+                raise StateStorageError("Production deployment or rollback is missing owner approval.")
+        if row["approval_id"]:
+            approval = conn.execute(
+                "SELECT request_hash,target_id,target_type,action,status,expires_at,consumed_at FROM distribution_approvals "
+                "WHERE id=? AND owner_id=?",
+                (row["approval_id"], row["owner_id"]),
+            ).fetchone()
+            expected_action = "deployment_rollback" if row["action"] == "rollback" else "deployment_publish"
+            approval_payload = json.dumps(
+                ["distribution_approval", expected_action, row["id"], bytes(row["request_hash"]).hex()],
+                ensure_ascii=True,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("ascii")
+            expected_approval_hash = hashlib.sha256(approval_payload).digest()
+            if (
+                approval is None
+                or approval["target_id"] != row["id"]
+                or approval["target_type"] != "deployment_release"
+                or approval["action"] != expected_action
+                or approval["status"] != "consumed"
+                or approval["consumed_at"] is None
+                or not hmac.compare_digest(bytes(approval["request_hash"]), expected_approval_hash)
+            ):
+                raise StateStorageError("Deployment approval is not bound to this release.")
+        if row["health_status"] in {"passed", "failed"} and row["health_checked_at"] is None:
+            raise StateStorageError("Deployment health result is missing its timestamp.")
+
+
 def _check_integrity(conn: sqlite3.Connection) -> None:
+    # Integrity validators use named columns; backup/recovery connections may
+    # be opened outside StateStorage.transaction and otherwise return tuples.
+    conn.row_factory = sqlite3.Row
     rows = conn.execute("PRAGMA quick_check").fetchall()
     if len(rows) != 1 or rows[0][0] != "ok":
         raise StateStorageError("State database integrity check failed.")
@@ -2041,6 +2238,8 @@ def _check_integrity(conn: sqlite3.Connection) -> None:
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version >= 35:
         _check_ai_tool_execution_integrity(conn)
+    if version >= 36:
+        _check_distribution_integrity(conn)
     if version >= 34:
         _check_product_specification_integrity(conn)
     if version >= 3:
@@ -2567,6 +2766,19 @@ class StateStorage:
             self.backup_to(backup, confirmed=True)
             _apply_v35(conn)
             if _validate_schema(conn) != 35:
+                raise StateStorageError("Migration produced an incompatible schema.")
+            _check_integrity(conn)
+
+    def migrate_to_v36(self, backup: Path, *, confirmed: bool = False) -> None:
+        """Upgrade version 35 only after a checked non-overwriting backup."""
+        if confirmed is not True:
+            raise StateStorageError("Explicit confirmation is required to migrate state.")
+        with self.transaction() as conn:
+            if _validate_schema(conn) != 35:
+                raise StateStorageError("Only version 35 can be upgraded to version 36.")
+            self.backup_to(backup, confirmed=True)
+            _apply_v36(conn)
+            if _validate_schema(conn) != 36:
                 raise StateStorageError("Migration produced an incompatible schema.")
             _check_integrity(conn)
 

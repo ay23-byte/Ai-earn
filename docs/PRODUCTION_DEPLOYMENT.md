@@ -1,7 +1,7 @@
 # Production Deployment Foundation (Local-First & Hybrid Cloud)
 
 Ai-earn supports two strictly isolated deployment modes:
-1. **Local-First Desktop Mode** (`python -m ai_earn serve`, `127.0.0.1` loopback-only, Python 3.11+ stdlib only, private SQLite auth + state v35). Never expose SQLite or `dashboard/` over `0.0.0.0`.
+1. **Local-First Desktop Mode** (`python -m ai_earn serve`, `127.0.0.1` loopback-only, Python 3.11+ stdlib only, private SQLite auth + state v36). Never expose SQLite or `dashboard/` over `0.0.0.0`. The controlled distribution workflow is manual-only and does not provision hosting.
 2. **Hybrid Cloud Production Foundation** (`deploy/production/docker-compose.prod.yml`, external Managed PostgreSQL with `sslmode=verify-full` + `FORCE ROW LEVEL SECURITY` + PITR, Private KMS/SSE-encrypted versioned S3, TLS 1.2/1.3 reverse proxy `nginx-tls.conf.example`, and manual staging-to-prod promotion `.github/workflows/cloud_production.yml`).
 
 > **Truthful Infrastructure Status:** This repository provides the validated production deployment foundation, fail-closed config guards, policies, and promotion/rollback automation. It does **not** pretend unprovisioned external cloud infrastructure is live (`infra_provisioned: false` until operator credentials/endpoints are provisioned), and **live payments remain blocked (`live_blocked: true`)** pending M11 sign-off.

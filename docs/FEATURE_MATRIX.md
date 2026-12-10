@@ -4,6 +4,14 @@
 
 > **Historical scope note (2026-12-07):** This matrix body remains a historical v31 feature snapshot and is not a complete current inventory. Product-factory classifications and evidence at `main` baseline `d6802e0c169808896d76ddab70cde001f8f32ad3` (PR #123, schema v33) are documented in [`AI_PRODUCT_FACTORY_MASTER_AUDIT.md`](AI_PRODUCT_FACTORY_MASTER_AUDIT.md). That audit does not rebaseline every row below. This matrix and older release/checkpoint references must not be treated as current deployment, launch, or revenue evidence; the audit is delivered on branch `arena/7d1f1f12-ai-earn`, PR #124 open and unmerged at the time of this update.
 
+## Prompt 7 distribution addendum — 2026-12-10 active worktree
+
+This is incremental code/test evidence for schema v36 on `arena/d598fc26-ai-earn`, not release authorization. A new manual-only deployment handoff workflow binds to a completed owner-approved Product Factory `website_asset` package and exact specification revision. Production and every rollback require explicit approval before an archive is emitted. No hosting provider, live deployment, DNS/TLS validation, public health check, or infrastructure provisioning exists in this change. The new dashboard surface and API need full-suite, browser, PostgreSQL, and operational review before merge/release.
+
+| Capability | Status | Evidence boundary |
+|---|---|---|
+| Website deployment readiness, manual export, health check, and rollback history | **EXPERIMENTAL / MANUAL ONLY** | `ai_earn/deployment_engine.py`, schema v36, Workspace API and dashboard panel; `tests/test_deployment_engine.py` plus marketplace regressions. ZIP/package checks and owner approval are tested locally; no hosting/provider integration or remote action is claimed. |
+
 ## Product-factory status addendum — 2026-12-07 baseline
 
 This addendum supplements (and does not rewrite) the dated v31 rows below. Statuses describe bounded code/test evidence at `main` SHA `d6802e0c169808896d76ddab70cde001f8f32ad3`; the linked [master audit](AI_PRODUCT_FACTORY_MASTER_AUDIT.md) contains source/test mapping, security findings, and limitations.

@@ -65,7 +65,7 @@ class FakeAssistant:
             "emergency_stopped": False,
             "tools": self.registry.list(),
             "schemas": (),
-            "schema_version": 35,
+            "schema_version": 36,
         }
 
     def chat(self, token, **kwargs):

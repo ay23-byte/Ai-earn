@@ -840,6 +840,26 @@ def create_cloud_app(
             return _apply_security_headers(resp)
         return _json_response(status, zip_or_err)
 
+    async def workspace_deployment_download(release_id: str, request: FastAPIRequest) -> Any:
+        guard = _check_api_guards(request, mutating=False)
+        if guard is not None:
+            return guard
+        token = _session_token(request)
+        try:
+            auth_service.profile(token)
+        except (AccessDenied, AuthError):
+            return _error(401, "authentication_required", "Sign in to continue.")
+        status, export_or_err, filename = workspace_api.deployment_export_zip(token, release_id)
+        if status == 200 and isinstance(export_or_err, bytes):
+            resp = Response(
+                content=export_or_err,
+                status_code=200,
+                media_type="application/zip",
+                headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            )
+            return _apply_security_headers(resp)
+        return _json_response(status, export_or_err)
+
     async def workspace_invoice_pdf(invoice_id: str, request: FastAPIRequest) -> Any:
         guard = _check_api_guards(request, mutating=False)
         if guard is not None:
@@ -1208,6 +1228,7 @@ def create_cloud_app(
     app.add_api_route("/api/v1/agent/jobs/{job_id}/complete", agent_complete_job, methods=["POST"])
     app.add_api_route("/api/v1/ai/{subpath:path}", ai_dispatch, methods=["GET", "POST"])
     app.add_api_route("/api/v1/workspace/factory/jobs/{job_id}/download", workspace_factory_download, methods=["GET"])
+    app.add_api_route("/api/v1/workspace/deployments/releases/{release_id}/download", workspace_deployment_download, methods=["GET"])
     app.add_api_route("/api/v1/workspace/invoices/{invoice_id}/pdf", workspace_invoice_pdf, methods=["GET"])
     app.add_api_route("/api/v1/workspace/customers/export.csv", workspace_customers_csv, methods=["GET"])
     app.add_api_route("/api/v1/workspace/analytics/export.csv", workspace_analytics_csv, methods=["GET"])

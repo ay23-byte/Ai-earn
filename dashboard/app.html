@@ -690,6 +690,29 @@
         <div id="marketingAssetsList" class="live-record-list"><div class="empty">No marketing assets generated yet.</div></div>
       </div>
 
+      <div class="panel" id="deploymentStudioPanel">
+        <div class="panel-head">
+          <h2>Website Deployment Readiness</h2>
+          <span class="pill">Manual handoff only · no hosting connection</span>
+        </div>
+        <p class="notice" role="note">Creates a checksummed export from the current owner-approved Product Factory website package. This does not deploy, publish, configure DNS, check a public URL, or provision hosting. Production and every rollback need an additional explicit approval before a manual bundle is available.</p>
+        <form id="deploymentReleaseForm" class="live-form-grid">
+          <label class="live-field">QA-approved website product<select id="deploymentProductSelect" name="product_id" required><option value="">Select a website product</option></select><small>Only a completed, owner-approved <code>website_asset</code> package with current revision-bound QA is accepted.</small></label>
+          <label class="live-field">Target<select id="deploymentTarget" name="target"><option value="preview">Preview · local export only</option><option value="staging">Staging · manual handoff</option><option value="production">Production · owner approval + manual handoff</option></select></label>
+          <label class="live-field">Custom DNS hostname (optional)<input id="deploymentDomain" name="domain" maxlength="253" placeholder="preview.example.com"><small>Enter a hostname only, not a URL. Ownership, DNS, and TLS are not verified here.</small></label>
+          <label class="live-field">Owner cost estimate (minor units)<input id="deploymentCostMinor" name="cost_estimate_minor" type="number" min="0" max="1000000000000" step="1" placeholder="Not checked"><small>Optional; an estimate is not a provider quote.</small></label>
+          <label class="live-field">Cost currency<select id="deploymentCostCurrency" name="cost_currency"><option value="INR">INR</option><option value="USD">USD</option><option value="EUR">EUR</option><option value="GBP">GBP</option></select></label>
+          <label class="live-field">Cost period<select id="deploymentCostPeriod" name="cost_period"><option value="unknown">Unknown / not checked</option><option value="month">Per month</option><option value="year">Per year</option><option value="once">One-time</option></select></label>
+          <label class="live-field">Public environment-variable names<input id="deploymentPublicEnv" name="public_env" maxlength="800" placeholder="PUBLIC_SITE_NAME, SUPPORT_EMAIL"><small>Names only. Do not enter any values.</small></label>
+          <label class="live-field">Secret environment-variable names<input id="deploymentSecretEnv" name="secret_env_names" maxlength="800" placeholder="CONTACT_API_TOKEN"><small>Secret names only. Secret values are never accepted or put in the ZIP.</small></label>
+          <label class="live-field spec-span-2">Estimate basis / notes<textarea id="deploymentCostBasis" name="cost_basis" maxlength="500" rows="2" placeholder="Owner-provided estimate; provider pricing not checked."></textarea></label>
+          <label class="deploy-https-choice"><input id="deploymentHttps" type="checkbox" checked> Require HTTPS (mandatory for staging and production)</label>
+          <div class="form-actions deployment-form-actions"><button class="button primary" type="submit">Prepare manual release export</button><span id="deploymentReleaseStatus" class="muted" role="status" aria-live="polite">No external deployment will be performed.</span></div>
+        </form>
+        <h3 class="space-top-sm">Deployment &amp; rollback history</h3>
+        <div id="deploymentReleasesList" class="live-record-list"><div class="empty">Sign in to view owner-scoped deployment history.</div></div>
+      </div>
+
       <div class="panel live-crud-panel" data-live-resource="products"></div>
       <div class="panel live-crud-panel" data-live-resource="product-ideas"></div>
     </section>
