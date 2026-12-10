@@ -2454,8 +2454,21 @@ async function qaCreatePreviewFrame(model) {
   const routes = Array.isArray(model.product?.routes) ? model.product.routes : [];
   if (!host) return null;
   if (!routes.length) {
+    const staticHtml = typeof model.static_preview_html === "string" ? model.static_preview_html : "";
+    if (staticHtml && activeProductQa === model && apiState.account && !$("productQaStudio")?.hidden) {
+      const frame = document.createElement("iframe");
+      frame.className = "qa-preview-frame";
+      frame.title = "Script-disabled static preview for " + String(model.product?.title || "generated product").slice(0, 120);
+      // An empty sandbox token list blocks scripts, forms, navigation, and origin access.
+      frame.setAttribute("sandbox", "");
+      frame.referrerPolicy = "no-referrer";
+      frame.loading = "eager";
+      frame.srcdoc = staticHtml;
+      host.replaceChildren(frame);
+      return frame;
+    }
     if (activeProductQa === model && apiState.account && !$("productQaStudio")?.hidden) {
-      host.replaceChildren(qaNode("div", "empty", model.note || "No interactive web preview is available for this file-based deliverable."));
+      host.replaceChildren(qaNode("div", "empty", model.note || "No packaged preview is available for this file-based deliverable."));
     }
     return null;
   }

@@ -272,23 +272,28 @@ def _namespace_sandbox_unavailable(output: str) -> bool:
     return False
 
 
-def _test_suite(files: Mapping[str, bytes]) -> tuple[str, str, str]:
-    """Run only the fixed generated unittest profile in a Linux user/mount/PID/net sandbox."""
+def _test_suite(
+    files: Mapping[str, bytes],
+    *,
+    required_test_path: str = "tests/test_generated_application.py",
+    project_label: str = "generated application",
+) -> tuple[str, str, str]:
+    """Run the fixed unittest-discovery profile in a Linux user/mount/PID/net sandbox."""
     project_files = _normalized_project_files(files)
-    if "tests/test_generated_application.py" not in project_files:
-        return "failed", "The generated application test suite is missing.", "No generated unittest file was found."
+    if required_test_path not in project_files:
+        return "failed", f"The {project_label} test suite is missing.", "No expected generated unittest file was found."
     if os.name != "posix" or not sys.platform.startswith("linux") or resource is None:
         return (
             "unverified",
             "No supported Linux namespace and resource-limit sandbox is available; generated project code was not executed.",
-            "The generated application test suite remains unverified because an OS sandbox is unavailable.",
+            f"The {project_label} test suite remains unverified because an OS sandbox is unavailable.",
         )
     unshare = shutil.which("unshare")
     if not unshare:
         return (
             "unverified",
             "The unshare executable is unavailable; generated project code was not executed.",
-            "The generated application test suite remains unverified because an OS sandbox is unavailable.",
+            f"The {project_label} test suite remains unverified because an OS sandbox is unavailable.",
         )
     base_executable = getattr(sys, "_base_executable", sys.executable)
     runtime_paths = (
@@ -300,7 +305,7 @@ def _test_suite(files: Mapping[str, bytes]) -> tuple[str, str, str]:
         return (
             "unverified",
             "The base Python runtime cannot be safely mounted read-only in the QA sandbox; generated project code was not executed.",
-            "The generated application test suite remains unverified because the interpreter is unavailable inside the OS sandbox.",
+            f"The {project_label} test suite remains unverified because the interpreter is unavailable inside the OS sandbox.",
         )
     sandbox_python, extra_python_root = runtime_paths
     extra_python_lib_path = ""
@@ -364,7 +369,7 @@ def _test_suite(files: Mapping[str, bytes]) -> tuple[str, str, str]:
                 return (
                     "unverified",
                     "The Linux namespace sandbox could not start; generated project code was not executed.",
-                    "The generated application test suite remains unverified because the OS sandbox could not start.",
+                    f"The {project_label} test suite remains unverified because the OS sandbox could not start.",
                 )
             try:
                 return_code = process.wait(timeout=_MAX_TEST_SECONDS)
@@ -374,7 +379,7 @@ def _test_suite(files: Mapping[str, bytes]) -> tuple[str, str, str]:
                 except ProcessLookupError:
                     pass
                 process.wait()
-                return "failed", "The generated application tests exceeded the 75-second time limit.", "The bounded Linux QA sandbox timed out."
+                return "failed", f"The {project_label} tests exceeded the 75-second time limit.", "The bounded Linux QA sandbox timed out."
             stdout_file.seek(0)
             stderr_file.seek(0)
             output = (stdout_file.read() + b"\n" + stderr_file.read()).decode("utf-8", errors="replace").replace("\r", "")
@@ -383,7 +388,7 @@ def _test_suite(files: Mapping[str, bytes]) -> tuple[str, str, str]:
         return (
             "unverified",
             "The host denied the Linux user namespace needed for QA; generated project code was not executed.",
-            "The generated application test suite remains unverified because the OS sandbox could not start.",
+            f"The {project_label} test suite remains unverified because the OS sandbox could not start.",
         )
 
     ran = re.search(r"Ran\s+(\d+)\s+tests?\s+in\s+([0-9.]+)s", output)
@@ -447,6 +452,13 @@ def _acceptance_dependencies(
         else:
             return [], "This criterion requires accounts or roles, but the selected generated template does not provide them."
 
+    if product_type == "python_tool":
+        if any(term in text for term in ("test", "tests", "unittest", "test suite", "test file")):
+            requirements.extend(["generated_unit_tests", "python_security_profile"])
+        if any(term in text for term in ("syntax", "compile", "ast", "source code")):
+            requirements.append("source_compile")
+        if any(term in text for term in ("dependency", "dependencies", "vulnerability", "security", "isolation", "isolated")):
+            requirements.extend(["dependency_vulnerability", "python_security_profile"])
     if product_type == "website_asset":
         if any(term in text for term in ("navigation", "nav ", "page", "route", "link", "destination")):
             requirements.append("broken_links")
@@ -771,10 +783,21 @@ def run_product_qa(
     acceptance_revision_id: str = "",
     revision_binding_verified: bool = False,
 ) -> dict[str, Any]:
-    """Run package checks and, for website/SaaS projects, OS-sandboxed generated-app tests."""
+    """Run package checks plus OS-sandboxed tests for generated websites and Python tools."""
     criteria = [str(item).strip()[:500] for item in (acceptance_criteria or []) if isinstance(item, str) and item.strip()]
     is_website = product_type == "website_asset"
-    project_files = _normalized_project_files(files) if is_website else {}
+    is_python_tool = product_type == "python_tool"
+    if is_website:
+        project_files = _normalized_project_files(files)
+    elif is_python_tool:
+        python_files = {
+            path[len("deliverables/"):]: payload
+            for path, payload in files.items()
+            if isinstance(path, str) and path.startswith("deliverables/") and isinstance(payload, bytes)
+        }
+        project_files = _normalized_project_files(python_files)
+    else:
+        project_files = {}
     app_manifest = _app_manifest(project_files) if is_website else {}
     auth_enabled = bool(app_manifest.get("auth_enabled"))
     checks: list[dict[str, Any]] = []
@@ -882,6 +905,61 @@ def run_product_qa(
             suggested="Reduce unused content and client assets, then rerun size and page-load checks.",
             severity="medium",
         ))
+    elif is_python_tool:
+        syntax_ok, syntax_evidence = _compile_project(project_files)
+        if syntax_ok:
+            suite_status, suite_failure, suite_evidence = _test_suite(
+                project_files,
+                required_test_path="tests/test_tool.py",
+                project_label="Python tool",
+            )
+        else:
+            suite_status, suite_failure, suite_evidence = (
+                "failed",
+                "The Python tool test suite was not run because static source parsing failed.",
+                "The fixed Python-tool unittest profile skipped after syntax validation failed.",
+            )
+        checks.append(_base_check(
+            "source_compile", "Generated Python tool static syntax validation", syntax_ok,
+            evidence=syntax_evidence,
+            failure="One or more generated Python tool files could not be parsed.",
+            suggested="Correct the syntax issue and rerun the package's fixed QA profile.",
+        ))
+        checks.append(_check(
+            "generated_unit_tests", "Generated Python tool unit tests", status=suite_status,
+            severity="high",
+            evidence=suite_evidence,
+            failure=suite_failure,
+            suggested_fix="Review the test failure and rerun only through the bounded OS sandbox." if suite_status != "passed" else "",
+        ))
+        checks.append(_check(
+            "python_security_profile", "Isolated Python test and security profile", status=suite_status,
+            severity="critical",
+            evidence=(
+                "The fixed tests ran in a bounded Linux user, mount, PID, and network namespace; project, system, and interpreter mounts were read-only and no inherited secrets were provided."
+                if suite_status == "passed" else suite_evidence
+            ),
+            failure="The Python source/tests were not confirmed in the isolated execution profile.",
+            suggested_fix="Do not run the generated code on a host with secrets. Enable the supported namespace sandbox or fix the isolated test failure, then rebuild.",
+        ))
+        for check_id, check_name, check_evidence in (
+            ("backend_api", "Backend API and error handling", "This Python utility does not expose an application API."),
+            ("database_migrations", "Database migrations and persistence", "This Python utility does not define an application database."),
+            ("saas_authentication", "SaaS registration, login/logout, roles, and ownership", "This Python utility has no account or SaaS endpoints."),
+            ("accessibility_semantics", "Accessibility structure and form labels", "This command-line utility has no interactive web interface."),
+            ("responsive_layout", "Responsive desktop, tablet, and mobile foundations", "This command-line utility has no web viewport."),
+            ("broken_links", "Broken internal links and page navigation", "This command-line utility has no local web navigation."),
+        ):
+            checks.append(_check(check_id, check_name, status="not_applicable", severity="info", evidence=check_evidence))
+        total_project_bytes = sum(len(payload) for payload in project_files.values())
+        performance_ok = total_project_bytes <= 2 * 1024 * 1024
+        checks.append(_base_check(
+            "performance_budget", "Python tool source size budget", performance_ok,
+            evidence=f"Generated Python package source totals {total_project_bytes} bytes (2 MiB limit).",
+            failure="Generated Python package source exceeds the size budget.",
+            suggested="Reduce unused generated files and rebuild the package.",
+            severity="medium",
+        ))
     else:
         checks.append(_check(
             "source_compile", "Generated Python source compilation",
@@ -945,7 +1023,7 @@ def run_product_qa(
         suggested_fix="Review the generated deliverable against the criterion and record a concise human-review note." if human_review_required else "",
     ))
 
-    dependencies = _declared_dependencies(project_files if is_website else files)
+    dependencies = _declared_dependencies(project_files if is_website or is_python_tool else files)
     if dependencies:
         checks.append(_check(
             "dependency_vulnerability", "Dependency vulnerability review", status="unverified",
@@ -958,7 +1036,7 @@ def run_product_qa(
         checks.append(_check(
             "dependency_vulnerability", "Dependency vulnerability review", status="passed",
             severity="low",
-            evidence="No third-party runtime dependencies are declared; the generated application uses the Python standard library. No external advisory feed was queried.",
+            evidence="No third-party runtime dependencies are declared; generated code uses the Python standard library. No external advisory feed was queried.",
         ))
 
     secret_ok, secret_hits = _secret_scan(files)
@@ -980,8 +1058,11 @@ def run_product_qa(
     format_ok = bool(format_checks) and all(
         value is not False for value in (format_checks or {}).values()
     )
-    if product_type == "website_asset":
+    if is_website:
         format_ok = format_ok and bool(project_files.get("app.py")) and bool(project_files.get("product-manifest.json"))
+    elif is_python_tool:
+        has_package_source = any(path.endswith("/__init__.py") for path in project_files)
+        format_ok = format_ok and has_package_source and bool(project_files.get("pyproject.toml")) and bool(project_files.get("requirements.txt")) and bool(project_files.get("tests/test_tool.py"))
     checks.append(_base_check(
         "format_validation", "Target-format validation", format_ok,
         evidence="Format-specific generator validation and required-file checks passed." if format_ok else "Format-specific validator or a required generated artifact failed.",

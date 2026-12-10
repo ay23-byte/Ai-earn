@@ -374,11 +374,24 @@ class ProductSpecificationTests(unittest.TestCase):
         self.assertEqual(spec["schema_version"], 1)
         self.assertEqual(spec["provenance"]["product_name"]["source"], "ai_assumption")
         self.assertEqual(spec["provenance"]["target_customers"]["source"], "user_input")
+        self.assertEqual(spec["content"]["design_template"], "classroom")
+        self.assertEqual(spec["content"]["brand_identity"]["brand_name"], spec["content"]["product_name"])
+        self.assertEqual(len(spec["content"]["brand_identity"]["primary_color"]), 7)
         self.assertEqual(spec["content"]["market_research"]["verified_facts"], [])
         self.assertTrue(spec["content"]["market_research"]["assumptions"])
         self.assertIn("unverified", " ".join(spec["validation"]["warnings"]).lower())
 
         payload = spec["content"]
+        model = ProductSpecification.from_payload(payload)
+        self.assertEqual(model.design_template, "classroom")
+        self.assertEqual(model.brand_identity.brand_name, spec["content"]["product_name"])
+        with self.assertRaises(ProductSpecificationValidationError):
+            ProductSpecification.from_payload({**payload, "design_template": "untrusted-css"})
+        with self.assertRaises(ProductSpecificationValidationError):
+            ProductSpecification.from_payload({
+                **payload,
+                "brand_identity": {**payload["brand_identity"], "brand_name": "Bad\tBrand"},
+            })
         with self.assertRaises(ProductSpecificationValidationError):
             ProductSpecification.from_payload({**payload, "arbitrary_code": "print('bad')"})
         invalid = dict(payload)

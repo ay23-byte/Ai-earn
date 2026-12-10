@@ -280,6 +280,23 @@ class EarnOSEnginesTests(unittest.TestCase):
                     operation_prefix=f"earn_phase_e_{ptype}_{idx}", factory=factory,
                 )
                 ran = factory.run_job(self.t1, job["id"])
+                if ptype == "python_tool":
+                    python_profile = next(
+                        item for item in ran["qa_report"]["tests"]
+                        if item.get("id") == "python_security_profile"
+                    )
+                    if python_profile["status"] == "unverified":
+                        self.assertEqual(ran["stage"], "failed")
+                        self.assertFalse(ran["qa_report"]["server_passed"])
+                        with self.assertRaises(ProductFactoryError):
+                            factory.approve_job(self.t1, job["id"])
+                        zip_bytes, _package_name = factory.read_package_bytes(self.t1, job["id"])
+                        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+                            self.assertIsNone(zf.testzip())
+                            names = set(zf.namelist())
+                            self.assertIn("deliverables/tests/test_tool.py", names)
+                            self.assertIn("deliverables/pyproject.toml", names)
+                        continue
                 if ptype == "website_asset":
                     generated_tests = next(
                         item for item in ran["qa_report"]["tests"]
@@ -352,7 +369,7 @@ class EarnOSEnginesTests(unittest.TestCase):
         pid = prods.create(self.t1, title="Automation Kit", description="Ready scripts", version="1.0.0", price_paise=149900, operation_key="mp_prod_1")
         factory = ProductFactory(self.auth, self.state)
         _spec_engine, _specification, job = approved_factory_job(
-            self.auth, self.state, self.t1, pid, "python_tool",
+            self.auth, self.state, self.t1, pid, "pdf_ebook",
             operation_prefix="earn_phase_fg_factory", factory=factory,
         )
         factory.run_job(self.t1, job["id"])
@@ -585,7 +602,7 @@ class EarnOSEnginesTests(unittest.TestCase):
         # Build a real package ZIP so Etsy adapter uploads the digital file
         factory = ProductFactory(self.auth, self.state)
         _spec_engine, _spec, job = approved_factory_job(
-            self.auth, self.state, tok, pid, "python_tool",
+            self.auth, self.state, tok, pid, "pdf_ebook",
             operation_prefix="earn_official_market_factory", factory=factory,
         )
         factory.run_job(tok, job["id"])
@@ -670,7 +687,7 @@ class EarnOSEnginesTests(unittest.TestCase):
         pid = prods.create(tok, "Sync Sheet", "Cashflow sheet", "1.0.0", 50000, operation_key="sync_prod_1")
         factory = ProductFactory(self.auth, self.state)
         _spec_engine, _specification, factory_job = approved_factory_job(
-            self.auth, self.state, tok, pid, "python_tool",
+            self.auth, self.state, tok, pid, "spreadsheet_xlsx",
             operation_prefix="earn_sync_publication_factory", factory=factory,
         )
         factory.run_job(tok, factory_job["id"])
@@ -890,10 +907,10 @@ class EarnOSEnginesTests(unittest.TestCase):
         self.assertEqual(rep["verification"], "evidence_checked")
 
         prods = Products(self.auth, self.state)
-        pid = prods.create(tok, "SQLite Exporter Pro", "Automated finance CSV/JSON exporter", "1.0.0", 99900, operation_key="e2e_prod_1")
+        pid = prods.create(tok, "SQLite Export Mapping Workbook", "A spreadsheet for organizing finance CSV/JSON exports and reconciliation", "1.0.0", 99900, operation_key="e2e_prod_1")
         factory = ProductFactory(self.auth, self.state)
         _spec_engine, _spec, job = approved_factory_job(
-            self.auth, self.state, tok, pid, "python_tool",
+            self.auth, self.state, tok, pid, "spreadsheet_xlsx",
             operation_prefix="earn_verified_pipeline_factory", research_engine=pr,
             research_report_id=rep["id"], factory=factory,
         )

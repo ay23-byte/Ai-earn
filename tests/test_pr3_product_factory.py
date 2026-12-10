@@ -21,11 +21,12 @@ from ai_earn.auth import AccessDenied, AuthService
 from ai_earn.auth_storage import AuthStorage
 from ai_earn.dashboard_metrics import DashboardMetrics
 from ai_earn.local_server import DASHBOARD_ROOT, EarnOSHandler, EarnOSHTTPServer
-from ai_earn.product_factory import ProductFactory, ProductFactoryError
+from ai_earn.product_factory import ProductFactory, ProductFactoryError, validate_xlsx_bytes
 from ai_earn.product_research import ProductResearchEngine, ProductResearchError
+from ai_earn.product_specifications import ProductSpecificationEngine
 from ai_earn.product_workspace import ProductIdeas
 from ai_earn.products import Products
-from tests.product_spec_test_utils import approved_factory_job
+from tests.product_spec_test_utils import approved_factory_job, approved_specification
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage, _check_integrity
 
 
@@ -239,6 +240,23 @@ class PR3ProductFactoryTests(unittest.TestCase):
                 )
                 self.assertEqual(st, 200, ran_res)
                 qa = ran_res["data"]["job"]["qa_report"]
+                if ptype == "python_tool":
+                    python_profile = next(
+                        item for item in qa["tests"]
+                        if item.get("id") == "python_security_profile"
+                    )
+                    if python_profile["status"] == "unverified":
+                        self.assertFalse(qa["server_passed"], qa)
+                        self.assertEqual(qa["status"], "failed")
+                        st, blocked_approval = self._http(
+                            "POST",
+                            f"/api/v1/workspace/factory/jobs/{jid}/approve",
+                            {},
+                            session=s1,
+                            csrf=c1,
+                        )
+                        self.assertEqual(st, 400, blocked_approval)
+                        continue
                 self.assertEqual(len(qa["checks"]), 6)
                 self.assertTrue(all(chk["passed"] for chk in qa["checks"]), qa)
                 if ptype == "website_asset":
@@ -286,6 +304,26 @@ class PR3ProductFactoryTests(unittest.TestCase):
                     self.assertEqual(st, 200, browser_res)
                     qa = browser_res["data"]["job"]["qa_report"]
                 self.assertTrue(qa["passed"])
+                st, preview_res = self._http(
+                    "GET",
+                    f"/api/v1/workspace/factory/jobs/{jid}/preview",
+                    session=s1,
+                )
+                self.assertEqual(st, 200, preview_res)
+                preview = preview_res["data"]["preview"]
+                if ptype == "website_asset":
+                    self.assertTrue(preview["product"]["routes"])
+                else:
+                    static_preview = preview["static_preview_html"]
+                    self.assertIn("script-src 'none'", static_preview)
+                    self.assertIn("connect-src 'none'", static_preview)
+                    self.assertNotRegex(static_preview, r"<(?:script|iframe|object|embed|form)\b")
+                    st, foreign_preview = self._http(
+                        "GET",
+                        f"/api/v1/workspace/factory/jobs/{jid}/preview",
+                        session=s2,
+                    )
+                    self.assertEqual(st, 404, foreign_preview)
 
                 st, ver_res = self._http(
                     "POST",
@@ -339,10 +377,213 @@ class PR3ProductFactoryTests(unittest.TestCase):
                 self.assertEqual(st, 200)
                 with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
                     self.assertIsNone(zf.testzip())
+                    archived_names = set(zf.namelist())
                     manifest = json.loads(zf.read("MANIFEST.json").decode("utf-8"))
+                    self.assertEqual(manifest["manifest_schema_version"], 2)
                     self.assertEqual(manifest["product_type"], ptype)
+                    self.assertEqual(manifest["specification_revision"]["sha256"], specification["content_hash"])
+                    for required_asset in (
+                        "preview.html", "preview.svg", "VERSION_HISTORY.json", "QA_REPORT.md",
+                        "QA_REPORT.json", "documentation/PRODUCT_DOCUMENTATION.md", "ATTRIBUTION.md",
+                        "LICENSE", "design/brand_tokens.json", "brand/brand_guidelines.md",
+                        "business_kit/offer_brief.md", "business_kit/price_and_cost_inputs.csv",
+                        "marketing/listing_copy.md", "marketing/seo_metadata.json",
+                    ):
+                        self.assertIn(required_asset, archived_names)
+                    history = json.loads(zf.read("VERSION_HISTORY.json").decode("utf-8"))
+                    self.assertEqual(history["current_version"], "1.0.0")
+                    if ptype == "pdf_ebook":
+                        self.assertIn("deliverables/consultant_margin_playbook_source.md", archived_names)
+                    elif ptype == "spreadsheet_xlsx":
+                        self.assertIn("deliverables/consultant_margin_playbook.xlsx", archived_names)
+                    elif ptype == "notion_template":
+                        self.assertIn("deliverables/tasks_database.csv", archived_names)
+                    elif ptype == "python_tool":
+                        self.assertIn("deliverables/requirements.txt", archived_names)
+                        self.assertIn("deliverables/requirements-dev.txt", archived_names)
+                        self.assertIn("deliverables/tests/test_tool.py", archived_names)
                     for fname, expected_sha in manifest["files"].items():
                         self.assertEqual(hashlib.sha256(zf.read(fname)).hexdigest(), expected_sha)
+
+    def test_educational_course_payload_flows_into_pdf_and_course_workbook(self) -> None:
+        token = self.auth.login("owner1", "StrongPass!1234")
+        factory = ProductFactory(self.auth, self.state)
+        course_idea = (
+            "Create a beginner learning course with structured lessons, practical exercises, "
+            "a quiz, answer key, and instructor review for independent consultants."
+        )
+        for index, product_type in enumerate(("pdf_ebook", "spreadsheet_xlsx"), start=1):
+            with self.subTest(product_type=product_type):
+                product_id = Products(self.auth, self.state).create(
+                    token,
+                    f"Course Companion {index}",
+                    "An editable learning resource for practical skills.",
+                    "1.0.0",
+                    0,
+                    operation_key=f"pr3_course_product_{index}",
+                )
+                engine, specification = approved_specification(
+                    self.auth,
+                    self.state,
+                    token,
+                    product_id,
+                    product_type,
+                    operation_prefix=f"pr3_course_spec_{index}",
+                    idea=course_idea,
+                    factory=factory,
+                )
+                job = engine.queue_factory_job(
+                    token,
+                    specification["id"],
+                    revision_id=specification["revision_id"],
+                    content_hash=specification["content_hash"],
+                    operation_key=f"pr3_course_queue_{index}",
+                )
+                serialized_payload = json.dumps(job["spec"], ensure_ascii=True, separators=(",", ":"))
+                self.assertLessEqual(len(serialized_payload), 8000)
+                course = job["spec"].get("course")
+                self.assertIsInstance(course, dict)
+                self.assertTrue(course["enabled"])
+                self.assertTrue(course["modules"])
+                self.assertEqual(job["spec"]["design_template"], "classroom")
+
+                built = factory.run_job(token, job["id"])
+                self.assertEqual(built["stage"], "quality_review", built["error_detail"])
+                self.assertTrue(built["qa_report"]["server_passed"], built["qa_report"])
+                package_bytes, _package_name = factory.read_package_bytes(token, job["id"], verify=True)
+                with zipfile.ZipFile(io.BytesIO(package_bytes), "r") as archive:
+                    names = set(archive.namelist())
+                    for course_asset in (
+                        "deliverables/course/course_outline_and_lesson_plans.md",
+                        "deliverables/course/lesson_plans.csv",
+                        "deliverables/course/quiz_bank.csv",
+                        "deliverables/course/answer_key.md",
+                        "deliverables/course/source_and_assumptions.md",
+                    ):
+                        self.assertIn(course_asset, names)
+                    lesson_plan = archive.read("deliverables/course/course_outline_and_lesson_plans.md").decode("utf-8")
+                    answer_key = archive.read("deliverables/course/answer_key.md").decode("utf-8")
+                    self.assertIn("Draft lesson sequence", lesson_plan)
+                    self.assertIn("Knowledge check", lesson_plan)
+                    self.assertIn("Correct option", answer_key)
+                    if product_type == "pdf_ebook":
+                        pdf_name = next(path for path in names if path.endswith(".pdf"))
+                        pdf_text = archive.read(pdf_name)
+                        self.assertIn(b"Course outline", pdf_text)
+                        self.assertIn(b"Knowledge checks", pdf_text)
+                        self.assertIn(b"No academic references were generated", pdf_text)
+                    else:
+                        xlsx_name = next(path for path in names if path.endswith(".xlsx"))
+                        workbook_bytes = archive.read(xlsx_name)
+                        report = validate_xlsx_bytes(workbook_bytes)
+                        self.assertEqual(report["sheets"], 3)
+                        with zipfile.ZipFile(io.BytesIO(workbook_bytes), "r") as workbook:
+                            self.assertIn(b"Lesson_Tracker", workbook.read("xl/workbook.xml"))
+                            self.assertIn(b"Progress_Summary", workbook.read("xl/workbook.xml"))
+
+    def test_python_tool_without_isolated_runner_fails_closed(self) -> None:
+        token = self.auth.login("owner1", "StrongPass!1234")
+        product_id = Products(self.auth, self.state).create(
+            token,
+            "Sandbox-Required Utility",
+            "A generated Python utility whose tests require isolated execution.",
+            "1.0.0",
+            0,
+            operation_key="pr3_python_unverified_product",
+        )
+        factory = ProductFactory(self.auth, self.state)
+        _engine, specification = approved_specification(
+            self.auth,
+            self.state,
+            token,
+            product_id,
+            "python_tool",
+            operation_prefix="pr3_python_unverified_spec",
+            factory=factory,
+        )
+        job = factory.create_job(
+            token,
+            product_id=product_id,
+            product_type="python_tool",
+            specification_id=specification["id"],
+            revision_id=specification["revision_id"],
+            revision_hash=specification["content_hash"],
+            operation_key="pr3_python_unverified_queue",
+        )
+        import ai_earn.product_qa as product_qa
+
+        original_which = product_qa.shutil.which
+
+        def without_unshare(command: str, *args, **kwargs):
+            if command == "unshare":
+                return None
+            return original_which(command, *args, **kwargs)
+
+        with patch("ai_earn.product_qa.shutil.which", side_effect=without_unshare):
+            built = factory.run_job(token, job["id"])
+        profile = next(
+            item for item in built["qa_report"]["tests"]
+            if item.get("id") == "python_security_profile"
+        )
+        self.assertEqual(profile["status"], "unverified")
+        self.assertEqual(built["stage"], "failed")
+        self.assertFalse(built["qa_report"]["server_passed"])
+        with self.assertRaises(ProductFactoryError):
+            factory.approve_job(token, job["id"])
+        package_bytes, _package_name = factory.read_package_bytes(token, job["id"])
+        with zipfile.ZipFile(io.BytesIO(package_bytes), "r") as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertIn("deliverables/tests/test_tool.py", archive.namelist())
+
+    def test_retry_uses_approved_generation_metadata_and_keeps_bound_payload(self) -> None:
+        token = self.auth.login("owner1", "StrongPass!1234")
+        product_id = Products(self.auth, self.state).create(
+            token,
+            "Generated Planning Guide",
+            "An owner-reviewed guide with repeatable work steps.",
+            "1.0.0",
+            0,
+            operation_key="pr3_retry_metadata_product",
+        )
+        factory = ProductFactory(self.auth, self.state)
+        engine = ProductSpecificationEngine(self.auth, self.state, product_factory=factory)
+        engine.set_draft_generator(lambda _token, _prompt: {
+            "output": json.dumps({"description": "AI-assisted planning draft; verify each factual statement before use."}),
+            "provider_info": {"provider": "unit-test-provider", "model": "unit-test-model"},
+        })
+        spec = engine.create(
+            token,
+            idea="Create a practical PDF guide for independent consultants with reviewable workflow examples.",
+            product_type="pdf_ebook",
+            product_id=product_id,
+            operation_key="pr3_retry_metadata_create",
+        )
+        approved = engine.approve(
+            token,
+            spec["id"],
+            revision_id=spec["revision_id"],
+            content_hash=spec["content_hash"],
+            confirmed=True,
+            operation_key="pr3_retry_metadata_approve",
+        )
+        job = engine.queue_factory_job(
+            token,
+            approved["id"],
+            revision_id=approved["revision_id"],
+            content_hash=approved["content_hash"],
+            operation_key="pr3_retry_metadata_queue",
+        )
+        self.assertEqual(job["spec"]["generation_method"], "model_structured")
+        self.assertIn("AI-assisted planning draft", job["spec"]["content_origin"])
+        with patch.object(factory, "_build_and_qa_package", side_effect=RuntimeError("transient test failure")):
+            with self.assertRaises(ProductFactoryError):
+                factory.run_job(token, job["id"])
+        self.assertEqual(factory.get_job(token, job["id"])["stage"], "failed")
+        recovered = factory.retry_job(token, job["id"])
+        self.assertEqual(recovered["stage"], "quality_review")
+        self.assertEqual(recovered["spec"], job["spec"])
+        self.assertEqual(recovered["attempts"], 2)
+        self.assertIn("AI-assisted planning draft", recovered["spec"]["content_origin"])
 
     def test_allowlisted_repair_requires_approval_of_exact_diff_and_retests_package(self) -> None:
         token = self.auth.login("owner1", "StrongPass!1234")
@@ -764,3 +1005,10 @@ class PR3ProductFactoryTests(unittest.TestCase):
         spec_js = (Path(__file__).resolve().parents[1] / "dashboard" / "product-specifications.js").read_text(encoding="utf-8")
         self.assertIn("specFactoryQueueButton", spec_js)
         self.assertIn('"factory-job"', spec_js)
+        self.assertIn("design_template:", spec_js)
+        self.assertIn('brand_identity:', spec_js)
+        self.assertIn("specDesignTemplate", spec_js)
+        self.assertIn('setAttribute("sandbox", "")', app_js)
+        app_html = (Path(__file__).resolve().parents[1] / "dashboard" / "app.html").read_text(encoding="utf-8")
+        for field_id in ("specBrandName", "specCreatorName", "specBrandPrimary", "specBrandAccent", "specBrandLicense"):
+            self.assertIn(f'id="{field_id}"', app_html)

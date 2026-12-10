@@ -163,7 +163,7 @@ class PR4MarketplaceTests(unittest.TestCase):
 
         factory = ProductFactory(self.auth, self.state)
         _spec_engine, _spec, job = approved_factory_job(
-            self.auth, self.state, tok, pid, "python_tool",
+            self.auth, self.state, tok, pid, "spreadsheet_xlsx",
             operation_prefix="pr4_readback_factory", factory=factory,
         )
         factory.run_job(tok, job["id"])
@@ -263,7 +263,7 @@ class PR4MarketplaceTests(unittest.TestCase):
             self.state,
             token,
             product_id,
-            "python_tool",
+            "pdf_ebook",
             operation_prefix="pr4_qa_gate_factory",
             factory=factory,
         )
@@ -323,7 +323,7 @@ class PR4MarketplaceTests(unittest.TestCase):
             self.state,
             token,
             product_id,
-            "python_tool",
+            "pdf_ebook",
             operation_prefix="pr4_package_hash_factory",
             factory=factory,
         )
@@ -473,7 +473,7 @@ class PR4MarketplaceTests(unittest.TestCase):
                 self.state,
                 factory_token,
                 product_id,
-                "python_tool",
+                "pdf_ebook",
                 operation_prefix=f"pr4_http_publication_factory_{index}",
                 factory=factory,
             )

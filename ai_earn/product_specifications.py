@@ -25,6 +25,8 @@ from .product_specification_model import (
     validate_specification,
 )
 from .product_research import ProductResearchEngine
+from .product_design import default_design_template, get_design_template
+from .product_content import is_educational_product
 from .state_authorization import _authorized_transaction
 from .state_storage import LATEST_SCHEMA_VERSION, StateStorage, StateStorageError
 from .storage.backend import schema_version as _schema_version
@@ -139,7 +141,7 @@ def _target_segment(idea: str) -> str:
     return "Prospective users described in the brief; validate this segment"
 
 
-def _feature_names(idea: str, product_type: str) -> list[str]:
+def _feature_names(idea: str, product_type: str, *, educational: bool = False) -> list[str]:
     match = re.search(r"\b(?:with|including|featuring)\s+(.+?)(?:[.;]|$)", idea, re.IGNORECASE)
     names: list[str] = []
     if match:
@@ -155,6 +157,14 @@ def _feature_names(idea: str, product_type: str) -> list[str]:
         "python_tool": ["Input validation", "Command-line workflow", "Automated tests"],
         "website_asset": ["Responsive landing page", "Accessible navigation", "Contact or conversion flow"],
     }
+    if educational:
+        defaults.update({
+            "pdf_ebook": ["Course outcomes and diagnostic", "Structured lessons and examples", "Practice exercises and answer keys"],
+            "spreadsheet_xlsx": ["Lesson progress tracker", "Assessment score ledger", "Study plan and review guide"],
+            "notion_template": ["Course command center", "Lesson and module database", "Quiz and reflection tracker"],
+            "python_tool": ["Practice data validation", "Learning progress CLI", "Automated tests"],
+            "website_asset": ["Course catalog", "Learner progress workspace", "Instructor review flow"],
+        })
     for item in defaults[product_type]:
         if len(names) >= 8:
             break
@@ -166,8 +176,10 @@ def _feature_names(idea: str, product_type: str) -> list[str]:
 def _starter_content(idea: str, product_type: str, research: dict[str, Any] | None = None) -> dict[str, Any]:
     title = _product_title(idea)
     target = _target_segment(idea)
-    feature_names = _feature_names(idea, product_type)
-    is_education = bool(re.search(r"learn|student|course|education|physics|school|university|tutor", idea, re.IGNORECASE))
+    is_education = is_educational_product(idea)
+    feature_names = _feature_names(idea, product_type, educational=is_education)
+    design_template = default_design_template(product_type, educational=is_education)
+    design_colors = get_design_template(design_template)
     category = "Education technology" if is_education else {
         "pdf_ebook": "Digital guide or publication",
         "spreadsheet_xlsx": "Spreadsheet tool",
@@ -272,6 +284,15 @@ def _starter_content(idea: str, product_type: str, research: dict[str, Any] | No
             "components": ["Semantic navigation", "Search and filters", "Accessible forms", "Progress or status indicators", "Empty and error states", "Help and feedback affordances"],
             "interaction_guidelines": "Use explicit labels, predictable controls, confirmation for destructive actions, and preserve user input after validation errors.",
             "responsive_behavior": "Support keyboard and touch input; reflow to one column at narrow widths without loss of navigation or actions.",
+        },
+        "design_template": design_template,
+        "brand_identity": {
+            "brand_name": title[:120],
+            "creator_name": "Creator not supplied",
+            "tagline": f"An editable draft for {target}"[:240],
+            "primary_color": design_colors["primary"],
+            "accent_color": design_colors["accent"],
+            "license_note": "No license is granted by default. Add and review creator-approved licensing terms before distribution.",
         },
         "technology_recommendations": {
             "frontend": "Responsive TypeScript UI (React or equivalent); choose the stack after confirming team skills and deployment constraints.",
@@ -549,7 +570,9 @@ class ProductSpecificationEngine:
             "(summary, assumptions, verified_facts, competitor_analysis, research_report_id), product_category, features "
             "(name, description, priority=must|should|could, requirements, included), user_roles (name, description, permissions), "
             "user_journeys (name, persona, steps), page_navigation (label, path, purpose, roles), ui_design "
-            "(style, layout, components, interaction_guidelines, responsive_behavior), technology_recommendations "
+            "(style, layout, components, interaction_guidelines, responsive_behavior), design_template "
+            "(editorial|modern|workbook|classroom|minimal), brand_identity "
+            "(brand_name, creator_name, tagline, primary_color, accent_color, license_note), technology_recommendations "
             "(frontend, backend, database, hosting, rationale), database_requirements, api_requirements, security_requirements, "
             "accessibility_requirements, acceptance_criteria, estimated_build_complexity (level=low|medium|high|very_high, rationale, estimated_person_days), "
             "infrastructure_requirements, monetization_strategy. Do not invent statistics, named competitors, prices, or verified facts. "
@@ -1079,22 +1102,13 @@ class ProductSpecificationEngine:
             raise ProductSpecificationError("Only the current approved specification revision can be queued for a build.")
         if not spec.get("product_id"):
             raise ProductSpecificationError("Link this specification to an owner-scoped digital product before queueing a build.")
-        content = spec["content"]
-        factory_spec: dict[str, Any] = {
-            "target_customer": ", ".join(content["target_customers"])[:500],
-            "problem": content["customer_problem"][:500],
-            "focus": content["product_name"][:120],
-        }
-        if spec["product_type"] == "pdf_ebook":
-            factory_spec["chapters"] = [
-                {"heading": feature["name"][:80], "body": (feature["description"] + "\n\n" + "\n".join(feature["requirements"]))[:2000]}
-                for feature in content["features"] if feature["included"]
-            ][:12]
         return self._factory.create_job(
             token,
             product_id=spec["product_id"],
             product_type=spec["product_type"],
-            spec=factory_spec,
+            # The factory derives its compact payload from the immutable approved
+            # revision; callers do not assemble or substitute generation inputs.
+            spec=None,
             idea_id=spec.get("idea_id"),
             specification_id=ident,
             revision_id=rev_id,
@@ -1234,19 +1248,21 @@ class ProductSpecificationEngine:
             stored_hash = revision["content_hash"]
             if not isinstance(stored_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", stored_hash):
                 raise ValueError("revision content hash is malformed")
+            # Hash the persisted representation before applying additive model
+            # defaults. This keeps pre-branding schema-v1 revisions verifiable.
             calculated_hash = revision_hash(
-                model.content_dict(),
-                model.provenance_dict(),
-                model.locked_fields,
+                content,
+                provenance,
+                locked_fields,
                 schema_version=schema_version,
                 generation=generation,
             )
             generation_integrity_verified = hmac.compare_digest(calculated_hash, stored_hash)
             if not generation_integrity_verified:
                 legacy_hash = legacy_revision_hash(
-                    model.content_dict(),
-                    model.provenance_dict(),
-                    model.locked_fields,
+                    content,
+                    provenance,
+                    locked_fields,
                     schema_version=schema_version,
                 )
                 if not hmac.compare_digest(legacy_hash, stored_hash):
