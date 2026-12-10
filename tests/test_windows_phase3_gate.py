@@ -50,6 +50,17 @@ class WindowsPhase3GateTests(unittest.TestCase):
         self.assertFalse(gate._valid_result(expected, result(count=2, expected_failures=[("case", "reason")]), required, strict))
         self.assertFalse(gate._valid_result(expected, result(count=2, unexpected_successes=["case"]), required, strict))
 
+    def test_optional_pr118_cloud_api_skips_are_explicitly_allowlisted(self):
+        expected = {
+            "tests.test_pr118_cloud_rate_limit_and_ops_hardening.TestCloudRateLimitOpsAndErrorHardening.test_cloud_static_preview_assets_match_csp_integrity_hashes",
+            "tests.test_pr118_cloud_rate_limit_and_ops_hardening.TestCloudRateLimitOpsAndErrorHardening.test_product_qa_endpoints_require_session_and_csrf",
+            "tests.test_pr118_cloud_rate_limit_and_ops_hardening.TestCloudRateLimitOpsAndErrorHardening.test_auth_rate_limit_returns_429_with_retry_after_and_security_headers",
+            "tests.test_pr118_cloud_rate_limit_and_ops_hardening.TestCloudRateLimitOpsAndErrorHardening.test_agent_pair_exchange_rate_limit_returns_429",
+            "tests.test_pr118_cloud_rate_limit_and_ops_hardening.TestCloudRateLimitOpsAndErrorHardening.test_ops_endpoints_require_ops_token_exclusively_when_configured",
+            "tests.test_pr118_cloud_rate_limit_and_ops_hardening.TestCloudRateLimitOpsAndErrorHardening.test_unhandled_route_exception_returns_json_500_with_security_headers",
+        }
+        self.assertLessEqual(expected, gate._ALLOWED_FOCUS_SKIPS)
+
     def test_optional_pr119_cloud_api_skips_are_explicitly_allowlisted(self):
         expected = {
             "tests.test_pr119_phase7_pilot_guardrails.TestPhase7PilotGuardrailsAndTelemetry.test_cloud_api_invite_only_and_user_cap_and_ops_pilot",
