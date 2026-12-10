@@ -118,8 +118,8 @@ def run_harness(
             specification_engine = ProductSpecificationEngine(auth, state, product_factory=factory)
             specification = specification_engine.create(
                 tok,
-                idea="A small Python utility for QA sandbox operators to review consistent verification results.",
-                product_type="python_tool",
+                idea="A concise marketplace QA guide for reviewing consistent verification results.",
+                product_type="pdf_ebook",
                 product_id=pid,
                 operation_key="harness_spec_create",
             )

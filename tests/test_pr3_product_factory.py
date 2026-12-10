@@ -240,6 +240,23 @@ class PR3ProductFactoryTests(unittest.TestCase):
                 )
                 self.assertEqual(st, 200, ran_res)
                 qa = ran_res["data"]["job"]["qa_report"]
+                if ptype == "python_tool":
+                    python_profile = next(
+                        item for item in qa["tests"]
+                        if item.get("id") == "python_security_profile"
+                    )
+                    if python_profile["status"] == "unverified":
+                        self.assertFalse(qa["server_passed"], qa)
+                        self.assertEqual(qa["status"], "failed")
+                        st, blocked_approval = self._http(
+                            "POST",
+                            f"/api/v1/workspace/factory/jobs/{jid}/approve",
+                            {},
+                            session=s1,
+                            csrf=c1,
+                        )
+                        self.assertEqual(st, 400, blocked_approval)
+                        continue
                 self.assertEqual(len(qa["checks"]), 6)
                 self.assertTrue(all(chk["passed"] for chk in qa["checks"]), qa)
                 if ptype == "website_asset":
@@ -463,6 +480,60 @@ class PR3ProductFactoryTests(unittest.TestCase):
                         with zipfile.ZipFile(io.BytesIO(workbook_bytes), "r") as workbook:
                             self.assertIn(b"Lesson_Tracker", workbook.read("xl/workbook.xml"))
                             self.assertIn(b"Progress_Summary", workbook.read("xl/workbook.xml"))
+
+    def test_python_tool_without_isolated_runner_fails_closed(self) -> None:
+        token = self.auth.login("owner1", "StrongPass!1234")
+        product_id = Products(self.auth, self.state).create(
+            token,
+            "Sandbox-Required Utility",
+            "A generated Python utility whose tests require isolated execution.",
+            "1.0.0",
+            0,
+            operation_key="pr3_python_unverified_product",
+        )
+        factory = ProductFactory(self.auth, self.state)
+        _engine, specification = approved_specification(
+            self.auth,
+            self.state,
+            token,
+            product_id,
+            "python_tool",
+            operation_prefix="pr3_python_unverified_spec",
+            factory=factory,
+        )
+        job = factory.create_job(
+            token,
+            product_id=product_id,
+            product_type="python_tool",
+            specification_id=specification["id"],
+            revision_id=specification["revision_id"],
+            revision_hash=specification["content_hash"],
+            operation_key="pr3_python_unverified_queue",
+        )
+        import ai_earn.product_qa as product_qa
+
+        original_which = product_qa.shutil.which
+
+        def without_unshare(command: str, *args, **kwargs):
+            if command == "unshare":
+                return None
+            return original_which(command, *args, **kwargs)
+
+        with patch("ai_earn.product_qa.shutil.which", side_effect=without_unshare):
+            built = factory.run_job(token, job["id"])
+        profile = next(
+            item for item in built["qa_report"]["tests"]
+            if item.get("id") == "python_security_profile"
+        )
+        self.assertEqual(profile["status"], "unverified")
+        self.assertEqual(built["stage"], "failed")
+        self.assertFalse(built["qa_report"]["server_passed"])
+        with self.assertRaises(ProductFactoryError):
+            factory.approve_job(token, job["id"])
+        package_bytes, _package_name = factory.read_package_bytes(token, job["id"])
+        with zipfile.ZipFile(io.BytesIO(package_bytes), "r") as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertIn("deliverables/tests/test_tool.py", archive.namelist())
 
     def test_retry_uses_approved_generation_metadata_and_keeps_bound_payload(self) -> None:
         token = self.auth.login("owner1", "StrongPass!1234")
