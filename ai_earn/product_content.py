@@ -265,7 +265,7 @@ def build_business_kit_assets(
         "- Avoid promises about earnings, customer results, or market demand unless supported by reviewed evidence.",
         "",
     ]
-    rows = [
+    rows: list[list[Any]] = [
         ["Product list price", price_paise if type(price_paise) is int else "", "INR paise", "Owner catalog value; not a market recommendation"],
         ["Platform fees", "", "INR paise", "Enter a verified provider fee; blank until checked"],
         ["Refund reserve", "", "INR paise", "Owner-selected planning input"],
@@ -622,17 +622,18 @@ def build_qa_artifacts(
     ]
     if product_type == "python_tool":
         checks.append({"id": "python_isolated_execution", "status": "reported_by_final_qa", "evidence": python_isolation_note or "Final QA reports the isolated test result; generated code is not executed during package assembly."})
+    limitations = [
+        "AI/template-generated content needs subject-matter and editorial review.",
+        "Source reachability is not proof that a claim is true.",
+        "Final archive checks, revision binding, and isolated-code results are available in the authenticated Product QA Studio report.",
+    ]
     report = {
         "report_schema_version": 1,
         "scope": "Deterministic package assembly preflight; not a final human, factual, legal, or commercial certification.",
         "product_type": product_type,
         "checks": checks,
         "format_checks": dict(format_checks),
-        "limitations": [
-            "AI/template-generated content needs subject-matter and editorial review.",
-            "Source reachability is not proof that a claim is true.",
-            "Final archive checks, revision binding, and isolated-code results are available in the authenticated Product QA Studio report.",
-        ],
+        "limitations": limitations,
     }
     report_json = (json.dumps(report, ensure_ascii=True, sort_keys=True, indent=2) + "\n").encode("utf-8")
     lines = [
@@ -650,7 +651,7 @@ def build_qa_artifacts(
         "```",
         "",
         "## Limitations",
-        *[f"- {item}" for item in report["limitations"]],
+        *[f"- {item}" for item in limitations],
         "",
     ]
     return {
