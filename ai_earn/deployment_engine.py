@@ -550,7 +550,7 @@ class DeploymentEngine:
             source_export = self._artifact_store.get_bytes(owner, export_ref)
         except ArtifactStoreError as exc:
             raise DeploymentError("The selected source release export is unavailable.") from exc
-        package_bytes = self._source_package(source_export, source)
+        self._source_package(source_export, source)
 
         rollback_id = secrets.token_hex(16)
         target = source["target"]
@@ -558,18 +558,6 @@ class DeploymentEngine:
         # manual rollback bundle is prepared (staging and production alike).
         status = "awaiting_approval"
         verification = "unverified"
-        rollback = {
-            **source,
-            "id": rollback_id,
-            "action": "rollback",
-            "target": target,
-            "provider": "manual_export",
-            "status": status,
-            "verification": verification,
-            "rollback_of": source_id,
-            "approval_id": None,
-            "export_ref": "",
-        }
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             self._require_schema(conn)
             existing = self._existing(conn, owner, key, request_hash)

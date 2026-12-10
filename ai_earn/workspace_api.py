@@ -10,7 +10,7 @@ from .connectors.github import GitHubConnector
 from .connectors.gmail import GmailConnector
 from .crm import ActivityTimeline, CustomerNotes, CustomerProjects, CustomerRequirements
 from .customers import Customers
-from .deployment_engine import DeploymentEngine, DeploymentError
+from .deployment_engine import DeploymentEngine
 from .finance import (
     ChargebackRecords,
     ExpenseRecords,
