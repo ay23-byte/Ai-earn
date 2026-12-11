@@ -1,0 +1,22 @@
+{
+  "schema_version": "1.0",
+  "extensions": {
+    "github": {
+      "version": "1.0.8",
+      "source": "local",
+      "manifest_hash": "sha256:c567174342e3531de40673e459432d5f8649a1d3aea5a915c60c6e4dfe37e0dc",
+      "enabled": true,
+      "priority": 10,
+      "registered_commands": {
+        "generic": [
+          "speckit.github.taskstoissues"
+        ]
+      },
+      "registered_skills": [],
+      "generic_artifact_hashes": {
+        ".agents/commands/speckit.github.taskstoissues.md": "ab0fca4a563068790b9f94b652c2142bccc795ba06e7dfcbe74a57d980a93cae"
+      },
+      "installed_at": "2026-12-11T08:36:51.130808+00:00"
+    }
+  }
+}
