@@ -32,7 +32,7 @@ SUPPORTED_JOB_TYPES = frozenset(
 # CloudWorker has no direct external-publish action. Product builds already
 # require an exact owner-approved specification; marketplace publication stays
 # on the owner-authenticated, package-bound publication workflow.
-CONSEQUENTIAL_JOB_TYPES = frozenset()
+CONSEQUENTIAL_JOB_TYPES: frozenset[str] = frozenset()
 
 _SQLITE_WORKER_DDL = (
     """CREATE TABLE IF NOT EXISTS agent_schedules (

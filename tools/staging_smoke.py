@@ -179,8 +179,9 @@ def run_smoke(base_url: str, *, origin: str | None = None) -> dict[str, Any]:
     )
     assert st == 200, f"Approve failed: {st}"
 
-    # 6. Enqueue worker job & wait for separate Worker container to build into MinIO
-    st, wjob = _request_json(
+    # 6. Generic AI consent must not authorize a worker job. ProductFactory
+    # verifies the exact approved specification binding when the worker runs it.
+    st, rejected_job = _request_json(
         opener_a,
         "POST",
         f"{base}/api/v1/worker/jobs",
@@ -191,7 +192,17 @@ def run_smoke(base_url: str, *, origin: str | None = None) -> dict[str, Any]:
         },
         headers=headers_a,
     )
-    assert st == 201, f"Enqueue worker job failed: {st} {wjob}"
+    assert st == 400, f"Generic AI approval must not authorize worker jobs: {st} {rejected_job}"
+
+    # Enqueue & wait for the separate Worker container to build into MinIO.
+    st, wjob = _request_json(
+        opener_a,
+        "POST",
+        f"{base}/api/v1/worker/jobs",
+        payload={"job_type": "product_build", "payload": {"factory_job_id": fjob_id}},
+        headers=headers_a,
+    )
+    assert st == 201, f"Enqueue approved specification-bound factory job failed: {st} {wjob}"
     wjob_id = wjob["data"]["job_id"]
 
     deadline = time.time() + 45.0
