@@ -30,22 +30,22 @@ requirement ships with the test that proves it.
 
 ## Phase 1: Setup
 
-- [ ] T001 Confirm baseline green before any change: `python3 -m unittest tests.test_product_specifications` (20) and `tests.test_app_generator` (5) in `tests/` → NFR-007
-- [ ] T002 [P] Confirm the `event_type` CHECK constraint enumerates allowed types and therefore rejects a new one, in `ai_earn/migrations/v34.py` → FR-008
+- [X] T001 Confirm baseline green before any change: `python3 -m unittest tests.test_product_specifications` (20) and `tests.test_app_generator` (5) in `tests/` → NFR-007
+- [X] T002 [P] Confirm the `event_type` CHECK constraint enumerates allowed types and therefore rejects a new one, in `ai_earn/migrations/v34.py` → FR-008
 - [ ] T003 [P] Pin the archive hash of a fixed approved fixture specification, to prove generation output is unchanged by M1, in `tests/test_product_fit.py` → FR-020
 
 ---
 
 ## Phase 2: Foundational — migration v37 (blocking)
 
-- [ ] T004 Add migration v37 widening `product_specification_events.event_type` to include `fit_acknowledged` in `ai_earn/migrations/v37.py`, following the existing rebuild convention demonstrated by `ai_earn/migrations/v35.py` (rename the old table, recreate with the widened CHECK, copy rows, drop the old table) → FR-008
-- [ ] T005 Register v37 and bump `LATEST_SCHEMA_VERSION` to 37 in `ai_earn/state_storage.py` → FR-008
-- [ ] T006 [P] Test: fresh v1→v37 database creation succeeds and is integrity-clean in `tests/test_state_migration.py` → FR-008
-- [ ] T007 [P] Test: upgrade from every supported previous schema version to v37 preserves all specification, revision and event rows in `tests/test_state_migration.py` → FR-008
-- [ ] T008 [P] Test: an unknown `event_type` is still rejected after v37 (the constraint is widened, not removed) in `tests/test_state_migration.py` → FR-008
-- [ ] T009 [P] Test: `fit_acknowledged` event persists and is retrievable with its `content_hash`, `operation_key` and `details_json` in `tests/test_state_migration.py` → FR-008, FR-042
-- [ ] T010 [P] Test: downgrade is refused while `fit_acknowledged` rows exist, and succeeds when none do, in `tests/test_state_migration.py` → FR-008
-- [ ] T011 [P] Test: backup-then-restore around the v37 upgrade leaves data intact (recovery consideration) in `tests/test_state_migration.py` → FR-008
+- [X] T004 Add migration v37 widening `product_specification_events.event_type` to include `fit_acknowledged` in `ai_earn/migrations/v37.py`, following the existing rebuild convention demonstrated by `ai_earn/migrations/v35.py` (rename the old table, recreate with the widened CHECK, copy rows, drop the old table) → FR-008
+- [X] T005 Register v37 and bump `LATEST_SCHEMA_VERSION` to 37 in `ai_earn/state_storage.py` → FR-008
+- [X] T006 [P] Test: fresh v1→v37 database creation succeeds and is integrity-clean in `tests/test_state_migration.py` → FR-008
+- [X] T007 [P] Test: upgrade from every supported previous schema version to v37 preserves all specification, revision and event rows in `tests/test_state_migration.py` → FR-008
+- [X] T008 [P] Test: an unknown `event_type` is still rejected after v37 (the constraint is widened, not removed) in `tests/test_state_migration.py` → FR-008
+- [X] T009 [P] Test: `fit_acknowledged` event persists and is retrievable with its `content_hash`, `operation_key` and `details_json` in `tests/test_state_migration.py` → FR-008, FR-042
+- [X] T010 [P] Test: downgrade is refused while `fit_acknowledged` rows exist, and succeeds when none do, in `tests/test_state_migration.py` → FR-008
+- [X] T011 [P] Test: backup-then-restore around the v37 upgrade leaves data intact (recovery consideration) in `tests/test_state_migration.py` → FR-008
 
 ---
 
@@ -75,10 +75,10 @@ requirement ships with the test that proves it.
 **Independent test**: approve a blocking spec, attempt generation (409), acknowledge, retry (success), edit, retry (409 again).
 
 - [ ] T024 [P] [US3] Test: generation returns `409 fit_acknowledgement_required` when any requirement is partially supported or unsupported and unacknowledged, in `tests/test_product_specifications.py` → FR-008, FR-009
-- [ ] T025 [P] [US3] Test: acknowledgment submitted with a stale `revision_id` or `revision_hash` returns 409 and writes nothing, in `tests/test_product_specifications.py` → FR-008
-- [ ] T026 [P] [US3] Test: field-by-field mismatch is rejected with 422 — altered `missing` text, altered `status`, extra or missing id, and an unknown extra field each return `422` naming the diverging field, in `tests/test_product_specifications.py` → FR-008a, SC-011
-- [ ] T026a [P] [US3] Test: a rejected acknowledgment is atomic — the event table and audit rows are byte-identical before and after the 422, and generation remains blocked, in `tests/test_product_specifications.py` → FR-008a, SC-011
-- [ ] T027 [US3] Implement `acknowledge_fit`: validate ids, statuses and `missing` text against the current fit evaluation inside the write transaction, roll back on any mismatch, then write a `fit_acknowledged` event bound to `content_hash`, idempotent on `operation_key`, in `ai_earn/product_specifications.py` → FR-008, FR-008a, FR-042
+- [X] T025 [P] [US3] Test: acknowledgment submitted with a stale `revision_id` or `revision_hash` returns 409 and writes nothing, in `tests/test_product_specifications.py` → FR-008
+- [X] T026 [P] [US3] Test: field-by-field mismatch is rejected with 422 — altered `missing` text, altered `status`, extra or missing id, and an unknown extra field each return `422` naming the diverging field, in `tests/test_product_specifications.py` → FR-008a, SC-011
+- [X] T026a [P] [US3] Test: a rejected acknowledgment is atomic — the event table and audit rows are byte-identical before and after the 422, and generation remains blocked, in `tests/test_product_specifications.py` → FR-008a, SC-011
+- [X] T027 [US3] Implement `acknowledge_fit`: validate ids, statuses and `missing` text against the current fit evaluation inside the write transaction, roll back on any mismatch, then write a `fit_acknowledged` event bound to `content_hash`, idempotent on `operation_key`, in `ai_earn/product_specifications.py` → FR-008, FR-008a, FR-042
 - [ ] T028 [US3] Expose `POST /product-specifications/{id}/fit/acknowledge` per contracts/api.md §2 in `ai_earn/workspace_api.py` → FR-008
 - [ ] T029 [US3] Add the acknowledgment precondition *inside* the existing hash-verification gate, never as a parallel check, requiring a stored `fit_acknowledged` event whose `details_json` still matches the current fit evaluation, in `ai_earn/product_factory.py` → FR-008, FR-008a, FR-015
 - [ ] T030 [US3] Test: editing the specification after acknowledgment re-blocks generation because the hash no longer matches, in `tests/test_product_specifications.py` → FR-008, FR-013, SC-011

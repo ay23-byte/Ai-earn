@@ -40,6 +40,18 @@ class ProductSpecificationError(ValueError):
     """Invalid, incomplete, stale, or unauthorized specification operation."""
 
 
+class FitAcknowledgmentMismatch(ProductSpecificationError):
+    """Submitted acknowledgment data differs from the current fit evaluation.
+
+    Raised before any write, so the transaction rolls back and nothing is
+    persisted. ``mismatches`` names each diverging field (FR-008a).
+    """
+
+    def __init__(self, message: str, mismatches: list[dict[str, str]]) -> None:
+        super().__init__(message)
+        self.mismatches = mismatches
+
+
 def _id(value: Any, name: str) -> str:
     if not isinstance(value, str) or not _ID_RE.fullmatch(value):
         raise ProductSpecificationError(f"Invalid {name}.")
@@ -82,6 +94,155 @@ def _operation_event(conn: Any, owner: str, operation_key: str, request_hash: by
     if row["request_hash"] is not None and not hmac.compare_digest(row["request_hash"], request_hash):
         raise ProductSpecificationError("Idempotency key was already used for a different specification request.")
     return row
+
+
+_BLOCKING_STATUSES = frozenset({"partially_supported", "unsupported"})
+_FIT_STATUSES = frozenset({"supported", "partially_supported", "unsupported"})
+
+
+def _normalize_fit_acknowledgment(entries: Any) -> list[dict[str, str]]:
+    """Validate the shape of a submitted blocking set, preserving order.
+
+    Rejects unknown fields rather than ignoring them, so a client cannot smuggle
+    a status or missing-text variant past the comparison below.
+    """
+    if not isinstance(entries, list):
+        raise ProductSpecificationError("blocking_requirements must be a list.")
+    seen: set[str] = set()
+    normalized: list[dict[str, str]] = []
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            raise ProductSpecificationError("Each blocking requirement must be an object.")
+        extra = set(entry) - {"requirement_id", "status", "missing"}
+        if extra:
+            raise FitAcknowledgmentMismatch(
+                "Acknowledgment contains unknown fields.",
+                [
+                    {
+                        "requirement_id": str(entry.get("requirement_id", "")),
+                        "field": sorted(extra)[0],
+                        "submitted": "present",
+                        "current": "absent",
+                    }
+                ],
+            )
+        requirement_id = entry.get("requirement_id")
+        if not isinstance(requirement_id, str) or not requirement_id:
+            raise ProductSpecificationError(
+                f"blocking_requirements[{index}] has an invalid requirement_id."
+            )
+        if requirement_id in seen:
+            raise FitAcknowledgmentMismatch(
+                "Acknowledgment repeats a requirement.",
+                [
+                    {
+                        "requirement_id": requirement_id,
+                        "field": "requirement_id",
+                        "submitted": "duplicate",
+                        "current": "unique",
+                    }
+                ],
+            )
+        seen.add(requirement_id)
+        status = entry.get("status")
+        if status not in _FIT_STATUSES:
+            raise ProductSpecificationError(
+                f"blocking_requirements[{index}] has an invalid status."
+            )
+        missing = entry.get("missing")
+        if not isinstance(missing, str) or not missing.strip():
+            raise ProductSpecificationError(
+                f"blocking_requirements[{index}] must name the missing functionality."
+            )
+        normalized.append(
+            {"requirement_id": requirement_id, "status": status, "missing": missing}
+        )
+    return normalized
+
+
+def _normalize_current_fit(current: Any) -> dict[str, dict[str, str]]:
+    """Reduce a fit evaluation to id -> {status, missing} for the blocking set.
+
+    Only ``partially_supported`` and ``unsupported`` requirements block (FR-009),
+    and every blocking entry must name its missing functionality, otherwise the
+    evaluation itself is malformed and the acknowledgment cannot be judged.
+    """
+    if not isinstance(current, list):
+        raise ProductSpecificationError("Fit evaluation is malformed.")
+    blocking: dict[str, dict[str, str]] = {}
+    for entry in current:
+        if not isinstance(entry, dict):
+            raise ProductSpecificationError("Fit evaluation is malformed.")
+        requirement_id = entry.get("requirement_id")
+        status = entry.get("status")
+        if not isinstance(requirement_id, str) or not requirement_id:
+            raise ProductSpecificationError("Fit evaluation is malformed.")
+        if status not in _FIT_STATUSES:
+            raise ProductSpecificationError("Fit evaluation is malformed.")
+        if status not in _BLOCKING_STATUSES:
+            continue
+        missing = entry.get("missing")
+        if not isinstance(missing, str) or not missing.strip():
+            raise ProductSpecificationError(
+                "Fit evaluation omits the missing functionality for a blocking requirement."
+            )
+        blocking[requirement_id] = {"status": status, "missing": missing}
+    return blocking
+
+
+def _compare_fit_acknowledgment(
+    submitted: list[dict[str, str]], current_fit: Any
+) -> list[dict[str, str]]:
+    """Return every field that differs; empty means the acknowledgment matches."""
+    current = _normalize_current_fit(current_fit)
+    mismatches: list[dict[str, str]] = []
+    submitted_ids = [entry["requirement_id"] for entry in submitted]
+    for requirement_id in submitted_ids:
+        if requirement_id not in current:
+            mismatches.append(
+                {
+                    "requirement_id": requirement_id,
+                    "field": "requirement_id",
+                    "submitted": "acknowledged",
+                    "current": "not blocking",
+                }
+            )
+    for requirement_id in current:
+        if requirement_id not in submitted_ids:
+            mismatches.append(
+                {
+                    "requirement_id": requirement_id,
+                    "field": "requirement_id",
+                    "submitted": "omitted",
+                    "current": "blocking",
+                }
+            )
+    for entry in submitted:
+        requirement_id = entry["requirement_id"]
+        expected = current.get(requirement_id)
+        if expected is None:
+            continue
+        if entry["status"] != expected["status"]:
+            mismatches.append(
+                {
+                    "requirement_id": requirement_id,
+                    "field": "status",
+                    "submitted": entry["status"],
+                    "current": expected["status"],
+                }
+            )
+        # Exact string comparison, no normalisation: the record must preserve
+        # the text the owner was shown, character for character.
+        if entry["missing"] != expected["missing"]:
+            mismatches.append(
+                {
+                    "requirement_id": requirement_id,
+                    "field": "missing",
+                    "submitted": entry["missing"],
+                    "current": expected["missing"],
+                }
+            )
+    return mismatches
 
 
 def _merge_known(base: Any, override: Any) -> Any:
@@ -430,16 +591,29 @@ class ProductSpecificationEngine:
         research_engine: ProductResearchEngine | None = None,
         product_factory: Any | None = None,
         draft_generator: Callable[[str, str], Any] | None = None,
+        fit_evaluator: Callable[[Any], List[dict[str, Any]]] | None = None,
     ) -> None:
         self._auth = auth
         self._state = state
         self._research = research_engine
         self._factory = product_factory
         self._draft_generator = draft_generator
+        self._fit_evaluator = fit_evaluator
 
     def set_draft_generator(self, generator: Callable[[str, str], Any] | None) -> None:
         """Install the authenticated AI API's draft-only provider callback."""
         self._draft_generator = generator
+
+    def set_fit_evaluator(
+        self, evaluator: Callable[[Any], List[dict[str, Any]]] | None
+    ) -> None:
+        """Install the fit evaluator that supplies the current fit for acknowledgment.
+
+        Fit evaluation is derived, never persisted (data-model.md), so it is
+        injected rather than duplicated here. Until an evaluator is installed,
+        ``acknowledge_fit`` refuses instead of inventing a fit.
+        """
+        self._fit_evaluator = evaluator
 
     @staticmethod
     def _version(conn: Any) -> None:
@@ -1079,6 +1253,136 @@ class ProductSpecificationEngine:
                 {"revision_number": current["revision_number"], "reason": reason}, now,
             )
             self._audit(conn, now, owner, "product_specification_rejected", ident)
+        return self.get(token, ident)
+
+    def fit_acknowledgment(
+        self, token: str, specification_id: str, *, revision_id: str | None = None
+    ) -> dict[str, Any] | None:
+        """Return the stored acknowledgment for a specification revision.
+
+        Owner-scoped through the authorized transaction; a caller can never read
+        another owner's acknowledgment. Returns ``None`` when none exists for
+        the revision, which is what the generation gate treats as "blocked".
+        """
+        ident = _id(specification_id, "specification_id")
+        rev_id = _id(revision_id, "revision_id") if revision_id is not None else None
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            self._version(conn)
+            self._root(conn, owner, ident)
+            if rev_id is None:
+                current = conn.execute(
+                    "SELECT r.id FROM product_specifications s "
+                    "JOIN product_specification_revisions r ON r.specification_id=s.id "
+                    "AND r.owner_id=s.owner_id AND r.revision_number=s.current_revision_number "
+                    "WHERE s.id=? AND s.owner_id=?",
+                    (ident, owner),
+                ).fetchone()
+                if current is None:
+                    raise StateStorageError("Product specification current revision is missing.")
+                rev_id = current["id"]
+            row = conn.execute(
+                "SELECT revision_id,content_hash,operation_key,details_json,created_at "
+                "FROM product_specification_events WHERE owner_id=? AND specification_id=? "
+                "AND revision_id=? AND event_type='fit_acknowledged' ORDER BY id DESC LIMIT 1",
+                (owner, ident, rev_id),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "specification_id": ident,
+            "revision_id": row["revision_id"],
+            "content_hash": row["content_hash"],
+            "operation_key": row["operation_key"],
+            "details": json.loads(row["details_json"]),
+            "created_at": row["created_at"],
+        }
+
+    def acknowledge_fit(
+        self,
+        token: str,
+        specification_id: str,
+        *,
+        revision_id: str,
+        content_hash: str,
+        blocking_requirements: List[dict[str, Any]],
+        confirmed: bool,
+        operation_key: str,
+    ) -> dict[str, Any]:
+        """Record the owner's acknowledgment of the exact missing functionality.
+
+        The submitted blocking set is compared field-by-field against the
+        *current fit* before anything is written (FR-008a). Any divergence
+        raises ``FitAcknowledgmentMismatch`` inside the transaction, so no
+        event, no audit row and no partial state survive the rejection.
+
+        The event's ``content_hash`` is the revision hash, so an edit to the
+        specification invalidates the acknowledgment without explicit
+        bookkeeping (FR-008).
+        """
+        ident = _id(specification_id, "specification_id")
+        rev_id = _id(revision_id, "revision_id")
+        key = _key(operation_key)
+        if confirmed is not True:
+            raise ProductSpecificationError(
+                "Explicit confirmation is required to acknowledge fit gaps."
+            )
+        if not isinstance(content_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", content_hash):
+            raise ProductSpecificationError("Invalid content_hash.")
+        expected = _normalize_fit_acknowledgment(blocking_requirements)
+        digest = _request_digest(
+            "acknowledge_fit",
+            {
+                "specification_id": ident,
+                "revision_id": rev_id,
+                "content_hash": content_hash,
+                "blocking_requirements": expected,
+            },
+        )
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            self._version(conn)
+            existing = _operation_event(conn, owner, key, digest)
+            if existing is not None:
+                if existing["event_type"] != "fit_acknowledged":
+                    raise ProductSpecificationError(
+                        "Idempotency key belongs to another specification operation."
+                    )
+                return self._get_spec_in_conn(conn, owner, existing["specification_id"])
+            root = self._root(conn, owner, ident)
+            current = self._current_revision(conn, owner, ident, root["current_revision_number"])
+            # Stale revision is a distinct, non-retryable-until-reload failure.
+            if current["id"] != rev_id or not hmac.compare_digest(current["content_hash"], content_hash):
+                raise ProductSpecificationError(
+                    "The specification changed; reload and review the current revision before acknowledging."
+                )
+            if self._fit_evaluator is None:
+                raise ProductSpecificationError(
+                    "Fit evaluation is unavailable, so no fit can be acknowledged."
+                )
+            model, _generation, _legacy = self._load_revision_snapshot(current)
+            current_fit = self._fit_evaluator(model)
+            mismatches = _compare_fit_acknowledgment(expected, current_fit)
+            if mismatches:
+                raise FitAcknowledgmentMismatch(
+                    "The acknowledged fit no longer matches the current fit evaluation.",
+                    mismatches,
+                )
+            self._insert_event(
+                conn,
+                owner,
+                ident,
+                rev_id,
+                "fit_acknowledged",
+                current["content_hash"],
+                key,
+                digest,
+                {
+                    "revision_number": current["revision_number"],
+                    "acknowledged": expected,
+                    "confirmed": True,
+                },
+                now,
+            )
+            self._audit(conn, now, owner, "product_specification_fit_acknowledged", ident)
         return self.get(token, ident)
 
     def queue_factory_job(

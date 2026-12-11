@@ -174,6 +174,8 @@ from .migrations.v35 import (
     _V35_SCHEMA,
 )
 from .migrations import v36 as _migration_v36
+from .migrations import v37 as _migration_v37
+from .migrations.v37 import _V37_EVENTS_SCHEMA
 from .migrations.v36 import (
     _V36_APPROVAL_INDEX,
     _V36_DEPLOYMENT_INDEX,
@@ -231,10 +233,11 @@ _apply_v33 = _migration_v33.apply
 _apply_v34 = _migration_v34.apply
 _apply_v35 = _migration_v35.apply
 _apply_v36 = _migration_v36.apply
+_apply_v37 = _migration_v37.apply
 
 APPLICATION_ID = 0x41494533  # AIE3, distinct from the auth-only database.
 SCHEMA_VERSION = 1  # New files still bootstrap as version 1; upgrades are explicit.
-LATEST_SCHEMA_VERSION = 36
+LATEST_SCHEMA_VERSION = 37
 SUPPORTED_STATE_VERSIONS = frozenset(range(1, LATEST_SCHEMA_VERSION + 1))
 
 
@@ -1272,7 +1275,11 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
     if version >= 33:
         schemas.append(_V33_SCHEMA)
     if version >= 34:
-        schemas.append(_V34_SCHEMA)
+        schemas.append(
+            {**_V34_SCHEMA, "product_specification_events": _V37_EVENTS_SCHEMA}
+            if version >= 37
+            else _V34_SCHEMA
+        )
     if version >= 35:
         schemas.append(_V35_SCHEMA)
     if version >= 36:
@@ -2779,6 +2786,19 @@ class StateStorage:
             self.backup_to(backup, confirmed=True)
             _apply_v36(conn)
             if _validate_schema(conn) != 36:
+                raise StateStorageError("Migration produced an incompatible schema.")
+            _check_integrity(conn)
+
+    def migrate_to_v37(self, backup: Path, *, confirmed: bool = False) -> None:
+        """Upgrade version 36 only after a checked non-overwriting backup."""
+        if confirmed is not True:
+            raise StateStorageError("Explicit confirmation is required to migrate state.")
+        with self.transaction() as conn:
+            if _validate_schema(conn) != 36:
+                raise StateStorageError("Only version 36 can be upgraded to version 37.")
+            self.backup_to(backup, confirmed=True)
+            _apply_v37(conn)
+            if _validate_schema(conn) != 37:
                 raise StateStorageError("Migration produced an incompatible schema.")
             _check_integrity(conn)
 

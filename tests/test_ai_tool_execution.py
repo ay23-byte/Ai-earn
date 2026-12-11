@@ -101,7 +101,7 @@ class AIToolExecutionTests(unittest.TestCase):
         status, body = self.api.dispatch("GET", "/api/v1/ai/status", self.alice)
         self.assertEqual(status, 200, body)
         data = body["data"]
-        self.assertEqual(data["schema_version"], 36)
+        self.assertEqual(data["schema_version"], 37)
         self.assertFalse(data["tool_execution_enabled"])
         self.assertFalse(data["business_approval_execution_enabled"])
         self.assertFalse(data["production_payment_execution_enabled"])
