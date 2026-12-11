@@ -414,30 +414,13 @@ def run_phase5_rehearsal(
     assert st == 201, f"Factory job queue failed: {st} {fjob}"
     fjob_id = fjob["data"]["job"]["id"]
 
-    st, ai_prop = _request_json(
-        opener_a,
-        "POST",
-        f"{base}/api/v1/ai/proposals",
-        payload={"tool_name": "publish_service", "args": {"service_id": fjob_id}},
-        headers={**headers_a, "Idempotency-Key": f"p5-ai-{suffix}"},
-    )
-    assert st == 201, f"AI proposal failed: {st} {ai_prop}"
-    appr_id = ai_prop["data"]["proposal"]["approval_id"]
-
-    st, _ = _request_json(
-        opener_a,
-        "POST",
-        f"{base}/api/v1/ai/approvals/{appr_id}/decision",
-        payload={"decision": "approved", "confirmed": True},
-        headers={**headers_a, "Idempotency-Key": f"p5-ai-ok-{suffix}"},
-    )
-    assert st == 200, f"Approval decision failed: {st}"
-
+    # The exact Product Factory specification revision was approved above and
+    # authorizes this build. Generic AI consent records are not worker tokens.
     st, wjob = _request_json(
         opener_a,
         "POST",
         f"{base}/api/v1/worker/jobs",
-        payload={"job_type": "product_build", "payload": {"factory_job_id": fjob_id}, "approval_id": appr_id},
+        payload={"job_type": "product_build", "payload": {"factory_job_id": fjob_id}},
         headers=headers_a,
     )
     assert st == 201, f"Worker enqueue failed: {st} {wjob}"

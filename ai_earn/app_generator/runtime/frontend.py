@@ -95,12 +95,14 @@ def _body(page: Mapping[str, Any], csrf: str, user: Mapping[str, Any] | None) ->
             intro = "Your saved cart items. This preview deliberately stops before payment collection or order charging."
             form = ""
         elif APP["id"] == "online_course_platform":
-            intro = "Review course enrollments and keep private learning notes. Course completion is a self-reported draft until an instructor verifies it."
+            intro = "Review course enrollments and keep private learning notes. Coursework is stored under your signed-in account; an administrator can review submissions."
             return (
                 f'<section class="page-intro"><p class="eyebrow">Private learning space</p><h1>{e(title)}</h1><p>{e(intro)}</p></section>'
                 + _record_panel("Your enrollments", "enrollment")
                 + _record_form("learning_note", "Add a learning note", "Save note", csrf)
                 + _record_panel("Your learning notes", "learning_note")
+                + _record_form("coursework", "Add coursework", "Save coursework", csrf)
+                + _record_panel("Your coursework", "coursework")
             )
         elif APP["id"] == "customer_portal":
             intro = "View requests associated with your account. Only an administrator can review requests across users."
@@ -109,6 +111,13 @@ def _body(page: Mapping[str, Any], csrf: str, user: Mapping[str, Any] | None) ->
             intro = "Create and review records belonging to your signed-in account. Administrator-only routes remain protected by server-side role checks."
             form = _record_form(record_kind, "Add a workspace item", "Save item", csrf)
         return f'<section class="page-intro"><p class="eyebrow">Private workspace</p><h1>{e(title)}</h1><p>{e(intro)}</p></section>{form}{_record_panel("Your saved activity", record_kind)}'
+    if kind == "coursework":
+        return (
+            f'<section class="page-intro"><p class="eyebrow">Student workspace</p><h1>{e(title)}</h1>'
+            '<p>Submit coursework for review. Student records are private to the account owner; administrators can review submissions.</p></section>'
+            + _record_form("coursework", "New coursework submission", "Submit coursework", csrf)
+            + _record_panel("Coursework submissions", "coursework")
+        )
     if kind == "requests":
         return f'<section class="page-intro"><p class="eyebrow">Customer support</p><h1>{e(title)}</h1><p>Requests are saved to the application database. They are not sent to an external support system.</p></section>{_record_form("support_request", "Create a support request", "Submit request", csrf)}{_record_panel("Your requests", "support_request")}'
     if kind == "admin":
@@ -120,7 +129,10 @@ def _body(page: Mapping[str, Any], csrf: str, user: Mapping[str, Any] | None) ->
         elif APP["id"] == "admin_dashboard":
             extra = _record_panel("Workspace items", "workspace_item")
         elif APP["id"] == "online_course_platform":
-            extra = _record_panel("Course catalog", "course")
+            extra = (
+                _record_panel("Course catalog", "course")
+                + _record_panel("Student coursework submissions", "coursework")
+            )
         return f'<section class="page-intro"><p class="eyebrow">Administrator only</p><h1>{e(title)}</h1><p>Usage counts are computed from the local database. This page never exposes passwords or session tokens.</p></section><div id="admin-overview" class="metric-grid" aria-live="polite"><p class="form-status">Loading overview…</p></div><section class="panel"><h2>Accounts</h2><p class="form-status" id="admin-users-status" role="status" aria-live="polite">Loading account list…</p><ul id="admin-users" class="record-list"></ul></section><section class="panel"><h2>Contact messages</h2><p class="form-status" id="admin-contacts-status" role="status" aria-live="polite">Loading contact messages…</p><ul id="admin-contacts" class="record-list"></ul></section>{extra}'
     if kind == "instructor":
         return f'<section class="page-intro"><p class="eyebrow">Instructor tools</p><h1>{e(title)}</h1><p>Manage reviewed course catalog records. Public registration never grants instructor or administrator roles.</p></section>{_record_form("course", "Add a course", "Save course", csrf)}{_record_panel("Course records", "course")}'

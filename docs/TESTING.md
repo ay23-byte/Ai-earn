@@ -1,8 +1,18 @@
 # Testing history and current validation
 
-> Dated audit and release-checkpoint results below are historical evidence, not a description of current behavior or the current test total. The active Prompt 7 change set is on `arena/d598fc26-ai-earn`; `origin/main` already contains merged PR #130 (Prompt 6). Compare this change set against `origin/main` rather than treating every base-relative worktree change as new work.
+> Dated audit and release-checkpoint results below are historical evidence, not a description of current behavior or the current test total. The active branch is `arena/d598fc26-ai-earn`, based on `ca174c122a1c667c9643f7da355055be9856d386`. Current candidate verification is recorded first; older Prompt 7 snapshots are retained as history and are not current test evidence.
 
-## Current branch validation — 2026-12-10 (active worktree; not merged)
+## Current candidate validation — 2026-12-10 (working tree, before PR)
+
+- **Acceptance rubric:** The user supplied the authoritative 16-point list. Each item is mapped to code/test evidence and limitations in `docs/AI_PRODUCT_FACTORY_ACCEPTANCE_REPORT.md`; the repository's 30-check A–F matrix is supplementary context.
+- **Focused tests:** 128 tests run; **127 passed, 0 failed, 1 skipped** (the real-PostgreSQL DSN test). Coverage includes app generation, Product Factory/specifications, marketplace/storage/deployment, AI execution/API, CloudWorker/Cloud API, E2E/schema parity, workspace business API, and Phase 5 rehearsal. The new model-draft/edit and worker-restart retry tests passed.
+- **Full suite:** `.venv/bin/python -m unittest discover -s tests -v` — **1,345 run; 1,322 passed, 0 failed, 23 skipped**. Seventeen skips require Windows ACL APIs and six require disposable PostgreSQL DSNs. Pinned optional cloud dependencies were installed in `.venv`, so local Cloud API and fake-S3 tests ran.
+- **Static checks:** `python -m compileall -q ai_earn tests tools`, `node --check ai_earn/app_generator/assets/app.js`, `node --check dashboard/app.js`, and `git diff --check` passed.
+- **Release/security gates:** `tools.phase5_release_gate --json` passed (76/76 artifacts; schema v36; 86 state tables, 84 RLS tables); `tools.security_verification --json` passed 12/12 checks. External pentest remains false.
+- **Launch/deploy gates:** `tools.launch_readiness --skip-load-benchmark --json` returned `ok: true` but `ready_for_public_launch: false` with seven human/external blockers; the load benchmark was skipped. Strict `tools.production_deploy_gate --check-env --json` correctly exited nonzero because `infra_provisioned` and `env_ready` are false. No deployment was attempted.
+- **Scope limits:** No browser-driven visual/accessibility review, real PostgreSQL/Windows API run, external pentest, load benchmark, live marketplace/provider operation, or remote deployment was performed. No production-readiness claim is made.
+
+## Prompt 7 release-snapshot validation — 2026-12-10 (historical; before candidate follow-up)
 
 - **Behavior boundary:** Generic business approvals remain consent-only. Chat does not invoke tools. The v35 ledger covers fixed authenticated development-tool dispatch; schema v36 adds exact-package-bound marketplace approvals and owner-scoped deployment/rollback history. Website distribution remains a manual handoff; no remote deployment is implemented or claimed.
 - **Deployment and legacy migration:** `python -m unittest tests.test_deployment_engine -v` ran **6 tests — OK**, including v35→v36 migration with an unbound legacy marketplace approval marker, approval binding/replay, manual export, tampered-ZIP rejection, export redaction, v36 recovery comparison, and verified-backup account deletion. `python -m unittest tests.test_pr4_marketplace -v` ran **7 tests — OK**; its harness reported no configured providers and made no provider call or live write.

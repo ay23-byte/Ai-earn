@@ -14,7 +14,6 @@ from typing import Any, Callable, Iterator
 from ..agent_orchestrator import AgentOrchestrator, classify_failure
 from ..ai_assistant import ApprovalQueue
 from ..auth import _token_hash
-from ..marketplace_engine import MarketplaceEngine
 from ..observability import ObservabilityCollector
 from ..opportunity_intel import OpportunityIntelService
 from ..product_factory import ProductFactory
@@ -27,11 +26,13 @@ SUPPORTED_JOB_TYPES = frozenset(
         "opportunity_sync",
         "financial_reconciliation",
         "product_build",
-        "marketplace_publish",
         "scheduled_cycle",
     }
 )
-CONSEQUENTIAL_JOB_TYPES = frozenset({"product_build", "marketplace_publish"})
+# CloudWorker has no direct external-publish action. Product builds already
+# require an exact owner-approved specification; marketplace publication stays
+# on the owner-authenticated, package-bound publication workflow.
+CONSEQUENTIAL_JOB_TYPES: frozenset[str] = frozenset()
 
 _SQLITE_WORKER_DDL = (
     """CREATE TABLE IF NOT EXISTS agent_schedules (
@@ -418,7 +419,9 @@ class CloudWorker:
         if not isinstance(body, dict):
             raise CloudWorkerError("payload must be a JSON object.")
         if approval_id is not None:
-            _validate_owner_id(approval_id)
+            raise CloudWorkerError(
+                "Generic AI consent records cannot authorize CloudWorker jobs. Product builds require an owner-approved specification; external publishing requires the owner-authenticated publication workflow."
+            )
         encoded = json.dumps(body, ensure_ascii=True, separators=(",", ":"))
         ts = int(self._clock())
         avail = ts if available_at is None else int(available_at)
@@ -655,27 +658,14 @@ class CloudWorker:
             )
             return int(cur.rowcount) > 0
 
-    def _check_approval_and_emergency(
+    def _check_emergency_stop(
         self,
         worker_auth: _WorkerAuthContext,
-        owner_id: str,
-        job_type: str,
-        approval_id: str | None,
     ) -> tuple[bool, str, str]:
-        """Verify emergency stop and explicit human approval for consequential actions."""
+        """Fail closed when the owner has activated the unified emergency stop."""
         queue = ApprovalQueue(worker_auth, self._state)  # type: ignore[arg-type]
         if queue.is_stopped(worker_auth.token):
             return False, "blocked_emergency", "Emergency stop is active."
-        if job_type not in CONSEQUENTIAL_JOB_TYPES:
-            return True, "ok", ""
-        if not approval_id:
-            return False, "approval_required", "Consequential job requires explicit human approval."
-        try:
-            approval = queue.get(worker_auth.token, approval_id)
-        except Exception:
-            return False, "approval_required", "Approval record not found for owner."
-        if str(approval.get("status")) != "approved":
-            return False, "approval_required", "Approval is not in approved state."
         return True, "ok", ""
 
     def _run_job_action(
@@ -705,11 +695,15 @@ class CloudWorker:
             return {"reconciliation_run_id": run["id"], "summary": summary}
 
         if job_type == "scheduled_cycle":
+            sync_sources = payload.get("sync_sources", True)
+            force_sync = payload.get("force_sync", False)
+            if type(sync_sources) is not bool or type(force_sync) is not bool:
+                raise CloudWorkerError("Invalid scheduled_cycle flags: sync_sources and force_sync must be JSON booleans.")
             orch = AgentOrchestrator(worker_auth, self._state)  # type: ignore[arg-type]
             return orch.run_scheduled_cycle(
                 tok,
-                sync_sources=bool(payload.get("sync_sources", True)),
-                force_sync=bool(payload.get("force_sync", False)),
+                sync_sources=sync_sources,
+                force_sync=force_sync,
             )
 
         if job_type == "product_build":
@@ -724,14 +718,6 @@ class CloudWorker:
                 "package_path": built.get("package_path"),
                 "verified": verified.get("verified"),
             }
-
-        if job_type == "marketplace_publish":
-            listing_id = str(payload.get("listing_id") or "")
-            if not listing_id:
-                raise CloudWorkerError("Invalid marketplace_publish payload: missing listing_id.")
-            engine = MarketplaceEngine(worker_auth, self._state, artifact_store=self._artifact_store)  # type: ignore[arg-type]
-            published = engine.approve_and_publish(tok, listing_id, confirm_publish=True)
-            return {"listing_id": listing_id, "status": published.get("status")}
 
         raise CloudWorkerError("Unsupported worker job_type.")
 
@@ -781,15 +767,12 @@ class CloudWorker:
         lease_id = str(job["lease_id"])
         job_type = str(job["job_type"])
         schedule_id = str(job["schedule_id"]) if job.get("schedule_id") else None
-        approval_id = str(job["approval_id"]) if job.get("approval_id") else None
         attempts = int(job["attempts"])
         max_attempts = int(job["max_attempts"])
         payload = json.loads(str(job.get("payload_json") or "{}"))
         worker_auth = _WorkerAuthContext(owner_id, self._clock)
 
-        allowed, gate_status, gate_reason = self._check_approval_and_emergency(
-            worker_auth, owner_id, job_type, approval_id
-        )
+        allowed, gate_status, gate_reason = self._check_emergency_stop(worker_auth)
         if not allowed:
             self._finish_job_fenced(
                 job_id=job_id,

@@ -244,6 +244,8 @@ class TestCloudWorker(unittest.TestCase):
 
             worker = CloudWorker(state, artifact_store=s3_store, clock=clock, lease_seconds=120)
             worker.ensure_schema()
+            with self.assertRaises(CloudWorkerError):
+                worker.enqueue_job(owner_a, "marketplace_publish", payload={"listing_id": "a" * 32})
 
             # 1. Schedule + autonomous opportunity_sync + financial_reconciliation (no browser token or local_server)
             Opportunities(auth, state).create(
@@ -265,10 +267,22 @@ class TestCloudWorker(unittest.TestCase):
             self.assertEqual(scheds[0]["id"], sched_id)
             self.assertGreater(scheds[0]["next_run_at"], clock())
 
+            invalid_boolean_job = worker.enqueue_job(
+                owner_a,
+                "scheduled_cycle",
+                payload={"sync_sources": "false"},
+            )
+            invalid_boolean_result = worker.run_once(owner_id=owner_a)
+            self.assertEqual(invalid_boolean_result["processed"][0]["status"], "failed")
+            self.assertEqual(
+                {item["id"]: item for item in worker.list_jobs(owner_a)}[invalid_boolean_job]["failure_class"],
+                "permanent",
+            )
+
             # 2. Lease fencing: stale lease cannot heartbeat or overwrite
             self.assertFalse(worker.heartbeat(recon_job_id, owner_a, "0" * 32))
 
-            # 3. Consequential product_build pauses at approval_required without approved ai_approvals row
+            # 3. Invalid build payloads fail without touching the owner-approved factory job
             prod_id = Products(auth, state).create(
                 tok_a,
                 "Cloud Ops Guide",
@@ -282,30 +296,24 @@ class TestCloudWorker(unittest.TestCase):
                 auth, state, tok_a, prod_id, "pdf_ebook",
                 operation_prefix="pr106_worker_build", factory=factory,
             )
-            unapproved_wjob = worker.enqueue_job(
-                owner_a,
-                "product_build",
-                payload={"factory_job_id": fjob["id"]},
-            )
-            res_unapproved = worker.run_once(owner_id=owner_a)
-            self.assertEqual(res_unapproved["processed"][0]["status"], "approval_required")
+            invalid_wjob = worker.enqueue_job(owner_a, "product_build", payload={})
+            res_invalid = worker.run_once(owner_id=owner_a)
+            self.assertEqual(res_invalid["processed"][0]["status"], "failed")
             self.assertFalse(factory.get_job(tok_a, fjob["id"])["package_path"])
 
-            # 4. After explicit human approval, CloudWorker builds package directly into S3ArtifactStore
-            q = ApprovalQueue(auth, state)
-            appr = q.request(
-                tok_a,
-                "publish_service",
-                {"service_id": fjob["id"]},
-                operation_key="appr-w-1",
-            )
-            q.decide(tok_a, appr, "approved", confirmed=True, operation_key="appr-w-1-ok")
-
+            # Generic AI consent is not a worker capability. The build is
+            # authorized by ProductFactory's exact owner-approved spec revision.
+            with self.assertRaises(CloudWorkerError):
+                worker.enqueue_job(
+                    owner_a,
+                    "product_build",
+                    payload={"factory_job_id": fjob["id"]},
+                    approval_id=fjob["id"],
+                )
             approved_wjob = worker.enqueue_job(
                 owner_a,
                 "product_build",
                 payload={"factory_job_id": fjob["id"]},
-                approval_id=appr,
             )
             res_approved = worker.run_once(owner_id=owner_a)
             self.assertEqual(res_approved["processed"][0]["status"], "completed")
@@ -314,18 +322,19 @@ class TestCloudWorker(unittest.TestCase):
             self.assertTrue(s3_store.exists(owner_a, str(built["package_path"])))
 
             # 5. Emergency stop halts worker jobs cleanly
+            q = ApprovalQueue(auth, state)
             q.emergency_stop(tok_a, confirmed=True, reason="Pause automation", operation_key="emg-w-1")
             blocked_wjob = worker.enqueue_job(owner_a, "financial_reconciliation")
             res_blocked = worker.run_once(owner_id=owner_a)
             self.assertEqual(res_blocked["processed"][0]["status"], "blocked_emergency")
             jobs_map = {j["id"]: j for j in worker.list_jobs(owner_a)}
-            self.assertEqual(jobs_map[unapproved_wjob]["status"], "approval_required")
+            self.assertEqual(jobs_map[invalid_wjob]["status"], "failed")
             self.assertEqual(jobs_map[approved_wjob]["status"], "completed")
             self.assertEqual(jobs_map[blocked_wjob]["status"], "blocked_emergency")
 
             # 6. Clear emergency stop, then verify transient vs permanent failure retry classification
             q.emergency_clear(tok_a, confirmed=True, operation_key="emg-clr-1")
-            bad_wjob = worker.enqueue_job(owner_a, "product_build", payload={}, approval_id=appr)
+            bad_wjob = worker.enqueue_job(owner_a, "financial_reconciliation")
             with patch.object(worker, "_run_job_action", side_effect=RuntimeError("503 temporary timeout")):
                 r1 = worker.run_once(owner_id=owner_a)
                 self.assertEqual(r1["processed"][0]["status"], "requeued")
@@ -337,6 +346,65 @@ class TestCloudWorker(unittest.TestCase):
             jobs_map2 = {j["id"]: j for j in worker.list_jobs(owner_a)}
             self.assertEqual(jobs_map2[bad_wjob]["status"], "queued")
             self.assertEqual(jobs_map2[perm_wjob]["status"], "failed")
+
+    def test_approved_factory_build_recovers_after_transient_error_and_worker_restart(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            _priv, clock, auth, state, token, _other_token = _setup_private_stores(tmp)
+            owner_id = str(auth.profile(token)["id"])
+            s3_client = _FakeS3Client()
+            artifact_store = S3ArtifactStore(bucket="ai-earn-restart-test", client=s3_client)
+            product_id = Products(auth, state).create(
+                token,
+                "Restart-safe Factory Pack",
+                "A synthetic guide used to verify durable build retry behavior.",
+                "1.0.0",
+                9900,
+                operation_key="restart_factory_product",
+            )
+            factory = ProductFactory(auth, state, artifact_store=artifact_store)
+            _spec_engine, _spec, factory_job = approved_factory_job(
+                auth,
+                state,
+                token,
+                product_id,
+                "pdf_ebook",
+                operation_prefix="restart_factory_spec",
+                factory=factory,
+            )
+
+            first_worker = CloudWorker(state, artifact_store=artifact_store, clock=clock, lease_seconds=120)
+            first_worker.ensure_schema()
+            worker_job_id = first_worker.enqueue_job(
+                owner_id,
+                "product_build",
+                payload={"factory_job_id": factory_job["id"]},
+                max_attempts=3,
+            )
+            with patch.object(first_worker, "_run_job_action", side_effect=RuntimeError("503 temporary timeout")):
+                first_attempt = first_worker.run_once(owner_id=owner_id)
+            self.assertEqual(first_attempt["processed"][0]["status"], "requeued")
+            first_record = {row["id"]: row for row in first_worker.list_jobs(owner_id)}[worker_job_id]
+            self.assertEqual(first_record["status"], "queued")
+            self.assertEqual(first_record["attempts"], 1)
+            self.assertFalse(factory.get_job(token, factory_job["id"])["package_path"])
+
+            # A new Worker instance uses the durable queue, factory state, and
+            # artifact store after the transient error's backoff has elapsed.
+            clock.now = int(first_record["available_at"])
+            restarted_worker = CloudWorker(state, artifact_store=artifact_store, clock=clock, lease_seconds=120)
+            restarted_worker.ensure_schema()
+            recovered = restarted_worker.run_once(owner_id=owner_id)
+            self.assertEqual(recovered["processed"][0]["status"], "completed")
+            final_record = {row["id"]: row for row in restarted_worker.list_jobs(owner_id)}[worker_job_id]
+            self.assertEqual(final_record["status"], "completed")
+            self.assertEqual(final_record["attempts"], 2)
+            persisted_factory_job = factory.get_job(token, factory_job["id"])
+            self.assertTrue(persisted_factory_job["package_path"])
+            self.assertTrue(artifact_store.exists(owner_id, persisted_factory_job["package_path"]))
+            verified = factory.verify_package(token, factory_job["id"])
+            self.assertTrue(verified["verified"])
+            package_bytes, _filename = factory.read_package_bytes(token, factory_job["id"], verify=True)
+            self.assertTrue(package_bytes.startswith(b"PK"))
 
 
 @unittest.skipUnless(_HAS_FASTAPI, "requires optional FastAPI/httpx from requirements-cloud.txt")
@@ -518,7 +586,7 @@ class TestCloudAPIFastAPI(unittest.TestCase):
             )
             self.assertEqual(dec_resp.status_code, 200)
 
-            wjob_resp = client_a.post(
+            wrong_authority = client_a.post(
                 "/api/v1/worker/jobs",
                 json={
                     "job_type": "product_build",
@@ -527,9 +595,16 @@ class TestCloudAPIFastAPI(unittest.TestCase):
                 },
                 headers=headers_a,
             )
-            self.assertEqual(wjob_resp.status_code, 201)
+            self.assertEqual(wrong_authority.status_code, 400, wrong_authority.text)
+            wjob_resp = client_a.post(
+                "/api/v1/worker/jobs",
+                json={"job_type": "product_build", "payload": {"factory_job_id": fjob_id}},
+                headers=headers_a,
+            )
+            self.assertEqual(wjob_resp.status_code, 201, wjob_resp.text)
 
-            # Worker executes build directly into S3
+            # Worker executes build only because ProductFactory has already
+            # checked the exact owner-approved specification revision.
             run_res = worker.run_once()
             self.assertEqual(run_res["processed"][0]["status"], "completed")
 

@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from ai_earn.account_deletion import confirm_deletion, prepare_deletion_backup
+from ai_earn.ai_api import AIWorkspaceAPI
 from ai_earn.auth import AccessDenied, AuthService
 from ai_earn.auth_storage import AuthStorage
 from ai_earn.data_export import export_user_data
@@ -233,6 +234,72 @@ class ProductSpecificationTests(unittest.TestCase):
             confirmed=True,
             operation_key=key,
         )
+
+    def test_ai_structured_product_draft_from_natural_language_is_editable(self) -> None:
+        class _StructuredProvider:
+            prompt = ""
+
+            def generate(self, prompt: str) -> dict[str, str]:
+                self.prompt = prompt
+                return {
+                    "output": json.dumps({
+                        "product_name": "AI Study Planner Draft",
+                        "description": "A structured, editable planner for students to plan weekly study sessions.",
+                        "features": [{
+                            "name": "Weekly study plan",
+                            "description": "Organize study activities by week.",
+                            "priority": "must",
+                            "requirements": ["Users can create a weekly plan."],
+                            "included": True,
+                        }],
+                    }),
+                    "model": "synthetic-structured-model",
+                }
+
+        class _Assistant:
+            def __init__(self) -> None:
+                self.provider = _StructuredProvider()
+
+            @staticmethod
+            def provider_info() -> dict[str, str]:
+                return {"provider": "synthetic-local", "model": "synthetic-structured-model"}
+
+        assistant = _Assistant()
+        AIWorkspaceAPI(
+            self.auth,
+            self.state,
+            assistant=assistant,
+            product_specifications=self.engine,
+        )
+        idea = "Build an accessible study planner for high-school students with weekly goals and progress tracking."
+        drafted = self.engine.create(
+            self.alice,
+            idea=idea,
+            product_type="website_asset",
+            product_id=self.product_id,
+            operation_key="spec_ai_structured_draft",
+        )
+
+        self.assertIn(idea, assistant.provider.prompt)
+        self.assertEqual(drafted["generation"]["mode"], "model_structured")
+        self.assertEqual(drafted["generation"]["provider"], "synthetic-local")
+        self.assertEqual(drafted["generation"]["model"], "synthetic-structured-model")
+        self.assertEqual(drafted["generation"]["verification"], "draft_unverified")
+        self.assertEqual(drafted["content"]["product_name"], "AI Study Planner Draft")
+        self.assertEqual(drafted["approval_status"], "pending")
+
+        edited = self.engine.patch(
+            self.alice,
+            drafted["id"],
+            patch={"product_name": "Owner-edited Study Planner"},
+            operation_key="spec_ai_structured_owner_edit",
+            expected_revision_id=drafted["revision_id"],
+            expected_hash=drafted["content_hash"],
+        )
+        self.assertEqual(edited["generation"]["mode"], "owner_edit")
+        self.assertEqual(edited["content"]["product_name"], "Owner-edited Study Planner")
+        self.assertEqual(edited["provenance"]["product_name"]["source"], "owner_decision")
+        self.assertEqual(edited["approval_status"], "pending")
 
     def test_qa_file_normalization_and_secret_scan_avoid_package_false_positives(self) -> None:
         normalized = _normalized_project_files({

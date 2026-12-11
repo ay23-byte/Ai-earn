@@ -93,6 +93,54 @@ class ApplicationGeneratorTests(unittest.TestCase):
         })
         self.assertEqual(owner_scoped.template_id, "customer_portal")
 
+    def test_student_management_brief_selects_coursework_saas_template(self):
+        specification = {
+            "title": "Student Management SaaS",
+            "description": "A platform where students submit coursework and administrators manage student accounts.",
+            "customer_problem": "Schools need to manage student records and review coursework.",
+            "product_category": "Education platform",
+            "target_customers": ["Schools"],
+            "features": [
+                {"name": "Coursework submissions", "description": "Students submit work for administrator review.", "included": True},
+            ],
+            "user_roles": [
+                {"name": "student", "description": "Submit and review own coursework."},
+                {"name": "admin", "description": "Review coursework and manage student accounts."},
+            ],
+            "acceptance_criteria": [
+                "Students can access only their own private records.",
+                "Administrators can review student coursework submissions.",
+            ],
+        }
+        config = build_application_config(specification)
+        self.assertEqual(config["id"], "online_course_platform")
+        natural_language_spec = {**specification, "product_category": "General SaaS"}
+        self.assertEqual(build_application_config(natural_language_spec)["id"], "online_course_platform")
+        school_portal_brief = {
+            "title": "School Portal",
+            "product_category": "General SaaS",
+            "description": "A private campus workspace for learners and teachers.",
+            "user_roles": [{"name": "student"}, {"name": "teacher"}],
+            "features": [{"name": "Coursework submissions", "description": "Learners submit work for review."}],
+        }
+        self.assertEqual(build_application_config(school_portal_brief)["id"], "online_course_platform")
+        self.assertEqual(build_application_config({"product_category": "Education technology"})["id"], "online_course_platform")
+        self.assertEqual(config["default_role"], "student")
+        self.assertIn("student", config["roles"])
+        self.assertIn("admin", config["roles"])
+        self.assertIn("coursework", config["record_kinds"])
+        self.assertIn("/coursework", {page["path"] for page in config["pages"]})
+
+        project = ApplicationGenerator().generate(specification)
+        manifest = json.loads(project.files["product-manifest.json"])
+        self.assertEqual(manifest["template_id"], "online_course_platform")
+        self.assertIn(b"coursework", project.files["app/app_config.json"])
+        self.assertIn(b"test_student_management_coursework_is_private_and_admin_reviewable", project.files["tests/test_generated_application.py"])
+        with zipfile.ZipFile(__import__("io").BytesIO(project.to_zip())) as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertIn("app/migrations/0001_initial.sql", archive.namelist())
+            self.assertIn("tests/test_generated_application.py", archive.namelist())
+
     def test_generated_projects_build_launch_and_run_behavior_tests(self):
         for template_id in TEMPLATES:
             with self.subTest(template=template_id), tempfile.TemporaryDirectory(prefix="ai-earn-generated-") as tmp:

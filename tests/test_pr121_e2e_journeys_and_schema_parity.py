@@ -369,25 +369,9 @@ class Phases5To8CloudE2EJourneysTests(unittest.TestCase):
             self.assertEqual(fjob.status_code, 201, fjob.text)
             fjob_id = fjob.json()["data"]["job"]["id"]
 
-            appr_prop = client_a.post(
-                "/api/v1/ai/proposals",
-                json={"tool_name": "publish_service", "args": {"service_id": svc_id}},
-                headers={**hdr_a, "Idempotency-Key": "e2e-appr-1"},
-            )
-            self.assertEqual(appr_prop.status_code, 201, appr_prop.text)
-            appr_id = appr_prop.json()["data"]["proposal"]["approval_id"]
-            self.assertEqual(
-                client_a.post(
-                    f"/api/v1/ai/approvals/{appr_id}/decision",
-                    json={"decision": "approved", "confirmed": True},
-                    headers={**hdr_a, "Idempotency-Key": "e2e-appr-ok-1"},
-                ).status_code,
-                200,
-            )
-
             wjob = client_a.post(
                 "/api/v1/worker/jobs",
-                json={"job_type": "product_build", "payload": {"factory_job_id": fjob_id}, "approval_id": appr_id},
+                json={"job_type": "product_build", "payload": {"factory_job_id": fjob_id}},
                 headers=hdr_a,
             )
             self.assertEqual(wjob.status_code, 201, wjob.text)
