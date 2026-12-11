@@ -1,0 +1,148 @@
+# Implementation Plan: AI Product Factory Milestone
+
+**Branch**: `spec/ai-product-factory-milestone` | **Baseline**: `main` `5e1c928` (schema v36)
+
+**Input**: [spec.md](./spec.md), [capability-matrix.md](./capability-matrix.md)
+
+---
+
+## Summary
+
+Extend the existing factory rather than rebuild it. Three deliverables carry the milestone's value: an
+**honest fit report** (what the generator can and cannot deliver for this brief), a **single owned
+product lifecycle**, and a **coherent single journey** binding the existing steps together. Everything
+else — specification model, approval binding, generator, QA, packaging, export — is reused unchanged.
+
+## Technical Context
+
+- **Language/runtime**: Python 3, stdlib-only; no new runtime dependency proposed (NFR-008).
+- **Storage**: existing `StateStorage`, schema **v36**; 36 migrations present. Any change is an additive
+  migration, planned separately from this specification.
+- **Interfaces**: `workspace_api.py` resource dispatch (`product-specifications`, `product-research`,
+  `factory`, `deployments`, `marketplace`), `local_server.py` loopback server, dashboard SPA.
+- **Generation**: `app_generator/` — 8 allow-listed templates, deterministic ZIP, stdlib WSGI runtime.
+- **QA/execution**: `product_qa.py` namespace sandbox; `development_engine/` rootless Docker (opt-in).
+- **Testing**: `unittest`, `unittest discover` in CI, `ruff`/`mypy`/`compileall`/`security_check`.
+- **Providers**: offline stub always available; hosted/local model optional and unverified by default.
+- **Baseline evidence**: `tests.test_product_specifications` 20 passed; `tests.test_app_generator`
+  5 passed (2026-12-11).
+
+## Constitution Check
+
+| Principle | Status | Note |
+|---|---|---|
+| Honesty / no fabricated data | **PASS** | FR-005/FR-014 add mechanical fit reporting; SC-010 keeps docs aligned |
+| Human approval for consequential actions | **PASS** | Reuses exact-revision/package binding; no new external action |
+| Real validation, no false success | **PASS** | `unverified`/`skipped` preserved; no sandbox claim strengthened |
+| Tenant isolation, server-side authz | **PASS** | New records owner-scoped like existing ones |
+| Generated-code isolation | **PASS** | No host execution added; live preview explicitly out of scope |
+| No new dependencies | **PASS** | Lifecycle + fit reporting are stdlib |
+| Documentation reflects behavior | **PASS** | Matrix updated with each milestone PR |
+
+## Architecture and Component Interaction
+
+```
+idea (natural language)
+  │
+  ▼
+ProductSpecificationEngine.create ──► typed content + per-field provenance
+  │                                        │
+  │                        (optional draft provider: stub by default)
+  ▼
+[FIT EVALUATION]  ←── NEW (C17)
+  │   requirement × template capability → implemented | approximated | unsupported
+  ▼
+patch / regenerate  ──► append-only revisions (content_hash)
+  │
+  ▼
+approve(revision_id, content_hash)  ──► exact-revision binding
+  │
+  ▼
+ProductFactory.queue_job / run_job   (verifies binding, fails closed)
+  │
+  ▼
+ApplicationGenerator (template + config)  ──► project files
+  │
+  ▼
+run_product_qa  ──► per-check report; unverified when sandbox absent
+  │
+  ▼
+preview_job  ──► script-free snapshot (no generated code executed)
+  │
+  ├──► safe repair / allowed revision ──► exact diff + reapproval + retest
+  │
+  ▼
+read_package_bytes(verify=True) ──► deterministic ZIP + manifest + docs
+  │
+  ▼
+[PRODUCT LIFECYCLE] ←── NEW (C16)   one enumerated state + transition records
+  │
+  ▼
+DeploymentEngine / MarketplaceEngine ──► manual-only, approval-gated handoff
+                                          (never implies live publication)
+```
+
+**Reuse map** — do not reimplement:
+
+| Need | Reuse |
+|---|---|
+| Typed spec + provenance | `product_specification_model.py` |
+| Revisions/approval | `product_specifications.py` |
+| Generation | `app_generator/` |
+| QA + sandbox | `product_qa.py` |
+| Packaging/export | `product_factory.py` |
+| Preview | `preview_job` |
+| Deployment/marketplace handoff | `deployment_engine.py`, `marketplace_engine.py` |
+| Auth/audit/idempotency | `auth.py`, `state_authorization.py`, `state_audit.py` |
+
+## Project Structure
+
+### Documentation (this feature)
+
+```
+specs/002-ai-product-factory-milestone/
+├── spec.md                  # this milestone's requirements
+├── capability-matrix.md     # verified status per capability
+├── plan.md                  # this file
+├── threat-model.md          # factory-specific threats
+├── milestones.md            # PR-sized roadmap
+├── checklists/requirements.md
+└── tasks.md                 # produced by /speckit.tasks, not here
+```
+
+### Source touchpoints (future PRs, not this one)
+
+```
+ai_earn/product_specifications.py     # fit evaluation hook
+ai_earn/product_fit.py                # NEW: requirement → template capability
+ai_earn/product_lifecycle.py          # NEW: enumerated states + transitions
+ai_earn/product_factory.py            # emit fit report into package/QA
+ai_earn/workspace_api.py              # expose fit + lifecycle resources
+dashboard/                            # surface fit report and lifecycle
+ai_earn/state_storage.py              # additive migration if needed
+```
+
+## Complexity Tracking
+
+| Decision | Justification | Rejected alternative |
+|---|---|---|
+| Fit evaluation as its own module | Used by specification *and* generation *and* reporting; a shared, testable unit | Inline keyword matching in factory (already the cause of silent mapping) |
+| New lifecycle module rather than extending `_STAGES` | `_STAGES` is a job pipeline, not a product lifecycle; conflating them hides state | Renaming `_STAGES` (breaks existing bindings, no gain) |
+| Served preview deferred | Requires containerized runtime and a new operational dependency; contradicts NFR-008 | Building a preview server now (unsupported, unsafe) |
+| No new dependencies | Constitution and NFR-008 | Adding a runtime/browser stack for preview |
+
+## Milestone order (detail in milestones.md)
+
+1. **Fit evaluation + honest reporting** — highest value, no schema risk, independently testable.
+2. **Product lifecycle** — additive state + transitions + history.
+3. **Coherent single journey** — API/UI binding the existing steps.
+4. **Revision path** — general user-requested revision as reviewable change set.
+5. **Deferred** — served preview, arbitrary synthesis, live deployment/marketplace.
+
+## Open decisions requiring approval
+
+1. **Nearest-template matching**: accept with disclosure, or refuse any brief lacking an exact template?
+   Changes FR-005/FR-006 strictness and the fit module's contract.
+2. **AI labeling**: must "AI-generated" require a configured provider, or is labeled fallback
+   acceptable?
+3. **Preview scope**: is the honest static preview sufficient for this milestone?
