@@ -88,6 +88,11 @@ arbitrary application that does not resemble one of the eight templates, without
 
 ## User Scenarios & Testing *(mandatory)*
 
+**M1 scope marker.** M1 implements **User Story 1** (fit evaluation) and the acknowledgment half of
+**User Story 3** (generation gating). Stories 2, 4, 5 and 7's export path are already implemented and must
+not regress. AI provider labeling and the unified lifecycle are **not** M1 (see deferred milestones).
+
+
 ### User Story 1 - Describe an idea and learn what the system actually understood (Priority: P1)
 
 A user describes a product idea in natural language. The system returns a structured specification
@@ -192,7 +197,7 @@ their strength.
 
 ---
 
-### User Story 5 - Preview the product safely, with its limits stated (Priority: P2)
+### User Story 5 - Preview the product safely, with its limits stated (Priority: P2 — already implemented, must not regress)
 
 The user sees something representative of the generated product before approving, with the system
 stating clearly what the preview is and is not.
@@ -214,7 +219,7 @@ owner-scoped, and reports its own mode and limitations.
 
 ---
 
-### User Story 6 - Request a revision without losing prior work (Priority: P2)
+### User Story 6 - Request a revision without losing prior work (Priority: P2 — deferred to M4)
 
 The user asks for a change, reviews the proposed change as a diff, accepts or rejects it, and retains
 all previous versions.
@@ -236,7 +241,7 @@ that prior package/revision remain retrievable, and that a rejected change alter
 
 ---
 
-### User Story 7 - Export and track the product through its lifecycle (Priority: P2)
+### User Story 7 - Export and track the product through its lifecycle (Priority: P2 — export already implemented; lifecycle deferred to M2)
 
 The user downloads an integrity-verified ZIP including setup instructions, and later sees the product
 in a single honest lifecycle state.
@@ -299,6 +304,17 @@ matches what actually happened, with history intact.
 - Q: How should preview be scoped for this milestone? → A: Keep the existing safe, script-free static
   preview, label it accurately, and defer live preview until a properly isolated execution architecture
   exists.
+- Q: Should `partially_supported` requirements block generation like `unsupported` ones? → A: Yes. Both
+  block until explicitly acknowledged. Only `supported` requires no fit acknowledgment. The
+  acknowledgment must identify every partially supported or unsupported requirement and its missing
+  functionality, bound to the exact revision and content hash; any edit invalidates it. No subjective
+  materiality scoring.
+- Q: Should AI provider labeling and unified lifecycle ship in M1? → A: No. M1 is limited to honest
+  template-fit evaluation, three-state requirement reporting, revision-bound acknowledgment, migration
+  v37, generation gating, and their tests. AI provider labeling moves to a later AI-generation
+  reliability milestone; unified lifecycle moves to M2.
+- Q: Should migration v37 be a separate PR? → A: No. It ships inside M1 with full fresh/upgrade tests and
+  backup and recovery considerations.
 
 ## Requirements *(mandatory)*
 
@@ -321,16 +337,20 @@ matches what actually happened, with history intact.
 - **FR-007**: Nearest-template matching MUST be permitted when accompanied by disclosure: the fit
   evaluation MUST list the matched template, its selection rationale, supported requirements, partially
   supported requirements, unsupported requirements, AI assumptions, and unresolved decisions.
-- **FR-008**: When any requirement is unsupported, the system MUST require an explicit owner
-  acknowledgment naming each unsupported requirement before generation may proceed. The acknowledgment
-  MUST bind to the exact revision identity and content hash, and any subsequent edit MUST void it.
-- **FR-009**: The system MUST treat any unsupported requirement as blocking, without exempting
-  requirements judged immaterial; there is no materiality threshold that silently permits generation.
-- **FR-010**: AI-derived content MUST be labeled with its provider and generation mode wherever it is
-  displayed, so that real provider-backed assistance is distinguishable from deterministic
-  template-based generation and from simulated or test output.
-- **FR-011**: A deterministic fallback MUST NOT be presented as real AI-generated work; its mode MUST
-  be shown as deterministic or template-based.
+- **FR-008**: When any requirement is partially supported or unsupported, the system MUST require an
+  explicit owner acknowledgment before generation may proceed. The acknowledgment MUST identify every
+  partially supported and unsupported requirement **together with the specific functionality that cannot
+  be delivered**, and MUST bind to the exact revision identity and content hash. Any subsequent edit MUST
+  void the acknowledgment.
+- **FR-009**: `partially_supported` and `unsupported` MUST both block generation. Only requirements
+  classified `supported` require no fit acknowledgment. The system MUST NOT apply subjective materiality
+  scoring to exempt a partially supported or unsupported requirement.
+- **FR-010** *(deferred — AI-generation reliability milestone, not M1)*: AI-derived content MUST be
+  labeled with its provider and generation mode wherever it is displayed, so that real provider-backed
+  assistance is distinguishable from deterministic template-based generation and from simulated or test
+  output.
+- **FR-011** *(deferred — AI-generation reliability milestone, not M1)*: A deterministic fallback MUST
+  NOT be presented as real AI-generated work; its mode MUST be shown as deterministic or template-based.
 
 **Approval**
 
@@ -385,11 +405,11 @@ matches what actually happened, with history intact.
   and that carries the approved revision and package hashes.
 - **FR-035**: The system MUST refuse delivery of a package that changed after the approval authorizing
   it.
-- **FR-036**: Each product MUST occupy exactly one lifecycle state from an enumerated set, and
+- **FR-036** *(deferred — M2, not M1)*: Each product MUST occupy exactly one lifecycle state from an enumerated set, and
   transitions outside the permitted set MUST be rejected and recorded.
-- **FR-037**: A prepared deployment or listing handoff MUST NOT change a product's state to anything
+- **FR-037** *(deferred — M2, not M1)*: A prepared deployment or listing handoff MUST NOT change a product's state to anything
   implying external publication.
-- **FR-038**: Product lifecycle history MUST survive restarts and be readable after reopening.
+- **FR-038** *(deferred — M2, not M1)*: Product lifecycle history MUST survive restarts and be readable after reopening.
 
 **Security, privacy, integrity**
 
@@ -459,13 +479,15 @@ matches what actually happened, with history intact.
   requirement — in 100% of cases, with 0% silent substitution.
 - **SC-010**: `docs/FEATURE_MATRIX.md` and the capability matrix in this milestone remain consistent
   with observed test behavior at release, with zero known contradictions.
-- **SC-011**: Generation is impossible without an owner acknowledgment covering every unsupported
-  requirement, bound to the exact revision and content hash, in 100% of cases; any subsequent edit
-  voids the acknowledgment in 100% of cases.
-- **SC-012**: 100% of AI-derived content surfaces its provider and generation mode; 0% of
-  deterministic or template-derived output is presented as real AI-generated work.
-- **SC-013**: 0% of lifecycle states are persisted in a new column or require a data migration; the
-  derived mapping is covered by automated tests in 100% of its branches.
+- **SC-011**: Generation is impossible without an owner acknowledgment covering **every partially
+  supported and unsupported requirement**, each naming the functionality that cannot be delivered, bound
+  to the exact revision and content hash, in 100% of cases; any subsequent edit voids the acknowledgment
+  in 100% of cases, and 0% of such requirements are exempted by materiality scoring.
+- **SC-012** *(deferred — AI-generation reliability milestone)*: 100% of AI-derived content surfaces its
+  provider and generation mode; 0% of deterministic or template-derived output is presented as real
+  AI-generated work.
+- **SC-013** *(deferred — M2)*: 0% of lifecycle states are persisted in a new column or require a data
+  migration; the derived mapping is covered by automated tests in 100% of its branches.
 
 ---
 

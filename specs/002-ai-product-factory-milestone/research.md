@@ -40,8 +40,10 @@ always the one it will actually emit. A hand-maintained capability list would dr
 overstatement problem this milestone exists to fix.
 
 **Risk**: keyword matching on both sides can produce false "unsupported". Mitigation: default to
-`partially_supported` (conservative, non-blocking-but-disclosed) rather than `unsupported` when the
-signal is ambiguous, and record the reason. Only a clear absence is `unsupported`.
+`partially_supported` rather than `unsupported` when the signal is ambiguous, and record the reason.
+Only a clear absence is `unsupported`. Note that **both** of these states block generation until
+acknowledged (decision 1 as amended), so mislabelling in either direction still blocks — the
+`partially_supported` default exists to describe the gap accurately, not to reduce friction.
 
 ---
 
@@ -166,5 +168,6 @@ specification/data changes that the existing generator re-renders. No arbitrary 
 
 - **Resolved during research**: the event table *does* have an `event_type` CHECK constraint, so M1 needs
   an additive migration (R3). This is now a tracked dependency, not an open question.
-- Decide whether `partially_supported` requires acknowledgment. **Default**: it is disclosed but does not
-  block; only `unsupported` blocks, per decision 2/3 (any *unsupported* requirement blocks).
+- **Resolved by decision**: `partially_supported` and `unsupported` **both** block generation until the
+  owner explicitly acknowledges each, naming the functionality that cannot be delivered. Only `supported`
+  requires no fit acknowledgment, and no materiality scoring may exempt either blocking state.

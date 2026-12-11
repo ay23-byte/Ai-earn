@@ -1,6 +1,6 @@
 # Implementation Plan: AI Product Factory Milestone
 
-**Branch**: `spec/ai-product-factory-milestone` | **Baseline**: `main` `5e1c928` (schema v36)
+**Branch**: `spec/ai-product-factory-milestone` | **Baseline**: `main` `75892e3` (PR #136 merged, schema v36)
 
 **Input**: [spec.md](./spec.md), [capability-matrix.md](./capability-matrix.md)
 
@@ -115,13 +115,12 @@ specs/002-ai-product-factory-milestone/
 ### Source touchpoints (future PRs, not this one)
 
 ```
-ai_earn/product_specifications.py     # fit evaluation hook
-ai_earn/product_fit.py                # NEW: requirement → template capability
-ai_earn/product_lifecycle.py          # NEW: enumerated states + transitions
-ai_earn/product_factory.py            # emit fit report into package/QA
-ai_earn/workspace_api.py              # expose fit + lifecycle resources
-dashboard/                            # surface fit report and lifecycle
-ai_earn/product_lifecycle.py          # NEW: derived lifecycle (no schema change)
+ai_earn/product_specifications.py     # M1: fit evaluation hook + acknowledge_fit
+ai_earn/product_fit.py                # NEW (M1): requirement → template capability
+ai_earn/product_factory.py            # M1: acknowledgment precondition in the hash gate
+ai_earn/workspace_api.py              # M1: fit + acknowledge resources
+ai_earn/product_lifecycle.py          # NEW (M2, not M1): derived lifecycle
+dashboard/                            # surface fit report (M1)
 ai_earn/state_storage.py              # v37 migration registration
 ai_earn/migrations/v37.py             # NEW: widen event_type CHECK
 ```
@@ -137,12 +136,14 @@ ai_earn/migrations/v37.py             # NEW: widen event_type CHECK
 
 ## Milestone order (detail in milestones.md)
 
-1. **Fit evaluation + honest reporting + acknowledgment gate** — highest value, independently
-   testable; carries the one additive migration (v37).
-2. **Product lifecycle** — derived mapping, tested, with no schema change.
-3. **Coherent single journey** — API/UI binding the existing steps.
-4. **Revision path** — general user-requested revision as reviewable change set.
-5. **Deferred** — served preview, arbitrary synthesis, live deployment/marketplace.
+1. **M1 — fit evaluation + three-state reporting + acknowledgment gate** — the only milestone in this
+   plan's immediate scope; carries the one additive migration (v37).
+2. **M2 — product lifecycle** — derived mapping, tested, no schema change.
+3. **M3 — coherent single journey** — API/UI binding the existing steps.
+4. **M4 — revision path** — general user-requested revision as reviewable change set.
+5. **AI-generation reliability milestone** — provider and generation-mode labeling (FR-010/FR-011),
+   deferred out of M1 by decision.
+6. **Deferred** — served preview, arbitrary synthesis, live deployment/marketplace.
 
 ## Open decisions requiring approval
 

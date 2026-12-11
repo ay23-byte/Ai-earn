@@ -25,13 +25,16 @@ Returns the fit evaluation for the **current** revision.
   "requirements": [
     {"requirement_id": "req-1", "text": "Student onboarding",
      "status": "supported", "reason": "Template exposes /learn and a signup flow.",
-     "evidence": ["route:/learn", "feature:onboarding"]},
-    {"requirement_id": "req-2", "text": "Coursework submission",
-     "status": "supported", "reason": "Coursework route and record kind generated.",
+     "missing": "", "evidence": ["route:/learn", "feature:onboarding"]},
+    {"requirement_id": "req-2", "text": "Coursework submission with grading",
+     "status": "partially_supported",
+     "reason": "Coursework records and route are generated.",
+     "missing": "No grading, marks or instructor feedback model is generated.",
      "evidence": ["route:/coursework", "record:coursework"]},
     {"requirement_id": "req-3", "text": "Card payments",
      "status": "unsupported",
      "reason": "Generated applications contain no payment integration.",
+     "missing": "All payment collection, checkout and settlement.",
      "evidence": []}
   ],
   "ai_assumptions": ["Assumed single-institution deployment."],
@@ -46,8 +49,10 @@ Returns the fit evaluation for the **current** revision.
 **Guarantees**
 - Read-only; performs no generation and mutates nothing.
 - Deterministic for the same revision + template.
-- `blocking == true` iff any requirement is `unsupported`.
-- Every `unsupported` entry has empty `evidence` and a non-empty `reason`.
+- `blocking == true` iff any requirement is `partially_supported` **or** `unsupported`.
+- Every non-`supported` entry has a non-empty `missing` describing the functionality that cannot be
+  delivered, and a non-empty `reason`.
+- No materiality or scoring field is returned; blocking is a pure function of the three states.
 
 ---
 
@@ -59,15 +64,23 @@ Returns the fit evaluation for the **current** revision.
 {
   "revision_id": "…32 hex…",
   "revision_hash": "…64 hex…",
-  "unsupported_requirement_ids": ["req-3"],
+  "acknowledged": [
+    {"requirement_id": "req-2", "status": "partially_supported",
+     "missing": "No grading, marks or instructor feedback model is generated."},
+    {"requirement_id": "req-3", "status": "unsupported",
+     "missing": "All payment collection, checkout and settlement."}
+  ],
   "operation_key": "…8–128 chars…"
 }
 ```
 
 **Behavior**
 - Requires `revision_id` + `revision_hash` to match the current revision; otherwise `409`.
-- `unsupported_requirement_ids` MUST equal exactly the current unsupported set; a missing or extra id is
-  `422` (prevents blanket acknowledgement of requirements the owner did not review).
+- `acknowledged` MUST cover exactly the current blocking set — every `partially_supported` **and**
+  `unsupported` requirement. A missing or extra id is `422`, which prevents blanket acknowledgement of
+  requirements the owner did not review.
+- Each entry MUST carry the requirement's `missing` text and status, so the record proves *what* the
+  owner was told was undeliverable; an omitted or mismatched `missing` is `422`.
 - Writes one `fit_acknowledged` event bound to `content_hash`, idempotent on `operation_key`.
 - Editing the specification creates a new hash; the prior acknowledgment no longer matches, so
   generation is blocked again (no explicit invalidation logic needed).
@@ -77,7 +90,7 @@ Returns the fit evaluation for the **current** revision.
 
 ---
 
-## 3. Lifecycle state (read-only, derived) — M2
+## 3. Lifecycle state (read-only, derived) — **M2, not M1**
 
 `GET /api/v1/factory/jobs/{job_id}/lifecycle`
 
@@ -109,15 +122,15 @@ existing hash check:
 | Condition | Result |
 |---|---|
 | Revision/hash mismatch | `409` (unchanged) |
-| Any `unsupported` requirement AND no matching `fit_acknowledged` event for this hash | **`409` with `code: "fit_acknowledgement_required"`** |
+| Any `partially_supported` or `unsupported` requirement AND no matching `fit_acknowledged` event for this hash | **`409` with `code: "fit_acknowledgement_required"`** |
 | Acknowledgment matches current hash | proceeds (unchanged) |
-| No unsupported requirements | proceeds (unchanged) |
+| Every requirement `supported` | proceeds (unchanged) |
 
 This is the **single** generation gate; no parallel check is added elsewhere (research R4).
 
 ---
 
-## 5. AI labeling (response fields, not an endpoint) — M1
+## 5. AI labeling (response fields, not an endpoint) — **deferred, AI-generation reliability milestone**
 
 Wherever specification or draft content is returned, responses include:
 
@@ -136,6 +149,7 @@ AI-generated (FR-010, FR-011, SC-012).
 ## Backward compatibility
 
 - No existing request shape changes; no existing response field is removed.
-- The only new failure mode is `409 fit_acknowledgement_required`, which fires solely when unsupported
-  requirements exist — previously such a brief proceeded silently, which is the defect being fixed.
+- The only new failure mode is `409 fit_acknowledgement_required`, which fires when any requirement is
+  partially supported or unsupported — previously such a brief proceeded silently, which is the defect
+  being fixed.
 - Existing tests that generate from fully-supported specifications are unaffected.

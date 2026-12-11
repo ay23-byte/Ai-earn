@@ -1,6 +1,6 @@
 # Data Model — AI Product Factory Milestone
 
-Baseline schema **v36**. This milestone adds **one additive migration** and otherwise reuses existing
+Baseline schema **v36** at `main` `75892e3`. This milestone adds **one additive migration** and otherwise reuses existing
 tables. No column is dropped, renamed, or re-typed; no existing row is invalidated.
 
 ---
@@ -26,8 +26,11 @@ event_type TEXT NOT NULL CHECK(event_type IN (
 - **Reversible**: a downgrade path that removes the value is only sound if no rows use it; the migration
   must therefore refuse to downgrade when `fit_acknowledged` rows exist.
 - **No data rewrite**: existing rows are preserved byte-for-byte.
-- **SQLite note**: widening a CHECK requires table recreation (create-new, copy, swap) under the existing
-  backup-first migration pattern; PostgreSQL uses `ALTER TABLE ... DROP/ADD CONSTRAINT`.
+- **SQLite note**: widening a CHECK requires table recreation. The repository precedent is
+  `ai_earn/migrations/v35.py`, which renames the old table, recreates it with the new definition, copies
+  rows, then drops the old table. v37 follows that same pattern rather than inventing one.
+- **PostgreSQL note**: the parity path uses `ALTER TABLE ... DROP CONSTRAINT` / `ADD CONSTRAINT`; the
+  migration test suite asserts the two backends agree on the resulting constraint.
 
 **Acceptance**: fresh v1→v37 initialization passes; an existing v36 database upgrades with all
 specification rows intact; the new event type inserts; an unknown type is still rejected.
@@ -69,18 +72,48 @@ FitRequirement {
   text               : str
   status             : "supported" | "partially_supported" | "unsupported"
   reason             : str               # always present
-  evidence           : [str]             # routes/features/roles/records it maps to, empty if unsupported
+  missing            : str               # non-empty iff status != "supported":
+                                         # exactly which functionality cannot be delivered
+  evidence           : [str]             # routes/features/roles/records it maps to;
+                                         # empty iff status == "unsupported"
 }
 ```
 
 **Invariants**
 
-1. Every requirement in the approved specification appears exactly once (SC-002).
-2. `unsupported` requires an empty `evidence` list and a non-empty `reason` (SC-003).
-3. `blocking == true` iff at least one requirement is `unsupported` (decision 3: any unsupported blocks).
-4. Evaluation is read-only and cannot alter selection or generated output (determinism, FR-021).
+1. Every requirement in the approved specification appears exactly once, classified into exactly one of
+   the three states (SC-002).
+2. `missing` is non-empty for every `partially_supported` and `unsupported` requirement, and empty for
+   `supported` (FR-008, SC-003). It states the functionality that cannot be delivered, not a restatement
+   of `reason`.
+3. `unsupported` also requires an empty `evidence` list; `partially_supported` may carry partial evidence.
+4. `blocking == true` iff at least one requirement is `partially_supported` **or** `unsupported`
+   (**decision 1 as amended**: both block until acknowledged).
+5. No materiality, weighting or scoring field exists, and none may be introduced (FR-009).
+6. Evaluation is read-only and cannot alter selection or generated output (determinism, FR-020).
 
-## Derived (not persisted): Lifecycle State
+## Persisted: Fit Acknowledgment
+
+Stored as a `fit_acknowledged` row in `product_specification_events` (the reason migration v37 exists).
+
+| Field | Content |
+|---|---|
+| `event_type` | `fit_acknowledged` (new value from v37) |
+| `content_hash` | hash of the exact revision acknowledged — any edit changes it and voids the record |
+| `operation_key` | idempotency key, unique per owner |
+| `details_json` | the full list of blocking requirements: each id, its status, and its `missing` text |
+
+**Invariants**
+
+1. The acknowledged id set must equal the current blocking set exactly; a subset or superset is `422`
+   (FR-008).
+2. Each acknowledged id must carry its `missing` text; an acknowledgment that omits it is `422`.
+3. A new revision produces a new `content_hash`, so the prior acknowledgment cannot match — no explicit
+   invalidation logic is required (SC-011).
+4. The record is append-only and participates in owner deletion like other specification events
+   (FR-044).
+
+## Derived (not persisted): Lifecycle State — **M2, not M1**
 
 Mapping from existing state to one enumerated lifecycle state. **No new column** (decision 4).
 

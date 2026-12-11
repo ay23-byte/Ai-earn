@@ -1,106 +1,101 @@
-# Tasks: AI Product Factory Milestone
+# Tasks: AI Product Factory Milestone — M1
 
-**Baseline**: `main` `5e1c928`, schema v36 | **Spec**: [spec.md](./spec.md) | **Plan**: [plan.md](./plan.md)
+**Baseline**: `main` `75892e3` (PR #136 merged), schema v36 | **Spec**: [spec.md](./spec.md) | **Plan**: [plan.md](./plan.md)
 
-**Format**: `[ID] [P?] [Story] Description → FR/SC`
+**Format**: `[ID] [P?] [Story] Description → FR/SC`  · `[P]` = parallelizable (different files, no incomplete dependency)
 
-`[P]` = parallelizable (different files, no incomplete dependency).
+## M1 scope (fixed by decision)
 
-**Tests are not optional here.** This milestone's entire value is that the system stops making
-unverified claims, so every requirement ships with the test that proves it.
+M1 delivers **only**:
+
+1. Honest template-fit evaluation.
+2. Supported / partially supported / unsupported requirement reporting.
+3. Revision-bound fit acknowledgment covering **both** blocking states.
+4. Additive migration v37.
+5. Generation gating.
+6. Tests, auditability, compatibility.
+
+**Not in M1**: AI provider labeling (later AI-generation reliability milestone), unified lifecycle (M2),
+served preview, arbitrary synthesis, hosting, marketplace, payments.
+
+**Tests are not optional.** The milestone exists so the system stops making unverified claims; every
+requirement ships with the test that proves it.
 
 ## Path Conventions
 
-Single-project layout: `ai_earn/` for implementation, `tests/` for tests. No new packages or
-dependencies (NFR-008).
+`ai_earn/` for implementation, `tests/` for tests, `docs/` for the evidence record. No new packages
+(NFR-008).
 
 ---
 
 ## Phase 1: Setup
 
-- [ ] T001 Confirm baseline green: `python3 -m unittest tests.test_product_specifications` (20) and `tests.test_app_generator` (5) in `tests/` → NFR-007
-- [ ] T002 [P] Confirm `product_specification_events.event_type` CHECK constraint still blocks unknown types in `ai_earn/migrations/v34.py` → research R3
-- [ ] T003 [P] Record the archive hash of a fixed approved fixture spec, to prove generation stays byte-identical after M1, in `tests/test_product_fit.py` → FR-020
+- [ ] T001 Confirm baseline green before any change: `python3 -m unittest tests.test_product_specifications` (20) and `tests.test_app_generator` (5) in `tests/` → NFR-007
+- [ ] T002 [P] Confirm the `event_type` CHECK constraint enumerates allowed types and therefore rejects a new one, in `ai_earn/migrations/v34.py` → FR-008
+- [ ] T003 [P] Pin the archive hash of a fixed approved fixture specification, to prove generation output is unchanged by M1, in `tests/test_product_fit.py` → FR-020
 
 ---
 
-## Phase 2: Foundational (blocking prerequisites)
+## Phase 2: Foundational — migration v37 (blocking)
 
-- [ ] T004 Additive migration v37 widening the `event_type` CHECK to include `fit_acknowledged` in `ai_earn/migrations/v37.py` → FR-008
-- [ ] T005 Bump `LATEST_SCHEMA_VERSION` to 37 and register the migration in `ai_earn/state_storage.py` → FR-008
-- [ ] T006 [P] Migration test: fresh v1→v37 init, existing v36 upgrade preserves all specification rows, unknown event type still rejected in `tests/test_state_migration.py` → FR-008
-- [ ] T007 [P] Migration test: downgrade refused while `fit_acknowledged` rows exist in `tests/test_state_migration.py` → FR-008
-- [ ] T008 Derive the template capability table from emitted config (routes, features, roles, records) in `ai_earn/product_fit.py` (new) → FR-005
-
----
-
-## Phase 3: User Story 1 — Fit evaluation with disclosure (Priority: P1) 🎯 MVP
-
-**Goal**: the user is told exactly which requirements the chosen template can and cannot deliver.
-**Independent test**: a brief with an unsupported requirement yields a complete fit evaluation naming it.
-
-- [ ] T009 [P] [US1] Test: every requirement appears exactly once in output in `tests/test_product_fit.py` → FR-005, SC-002
-- [ ] T010 [P] [US1] Test: `unsupported` always has empty `evidence` and non-empty `reason` in `tests/test_product_fit.py` → FR-006, SC-003
-- [ ] T011 [P] [US1] Test: `blocking` is true iff any requirement is `unsupported` in `tests/test_product_fit.py` → FR-009
-- [ ] T012 [US1] Implement `evaluate_fit(specification, template_id)` returning the FitEvaluation shape in `ai_earn/product_fit.py` → FR-005, FR-007
-- [ ] T013 [US1] Emit `rationale` stating why the template was selected in `ai_earn/product_fit.py` (depends T012) → FR-004, FR-007
-- [ ] T014 [US1] Include `ai_assumptions` and `unresolved` drawn from specification provenance in `ai_earn/product_fit.py` (depends T012) → FR-002, FR-007
-- [ ] T015 [US1] Expose `GET /product-specifications/{id}/fit`, owner-scoped, per contracts/api.md §1 in `ai_earn/workspace_api.py` → FR-005, FR-040
-- [ ] T016 [US1] API test: a second owner receives 403 on the fit evaluation in `tests/test_product_specifications.py` → FR-039, FR-040
-- [ ] T017 [US1] Regression test: fit evaluation does not change the generated archive hash (T003 fixture) in `tests/test_product_fit.py` → FR-020, NFR-003
-
-**Checkpoint**: fit evaluation demonstrable on its own; nothing downstream altered yet.
+- [ ] T004 Add migration v37 widening `product_specification_events.event_type` to include `fit_acknowledged` in `ai_earn/migrations/v37.py`, following the existing rebuild convention demonstrated by `ai_earn/migrations/v35.py` (rename the old table, recreate with the widened CHECK, copy rows, drop the old table) → FR-008
+- [ ] T005 Register v37 and bump `LATEST_SCHEMA_VERSION` to 37 in `ai_earn/state_storage.py` → FR-008
+- [ ] T006 [P] Test: fresh v1→v37 database creation succeeds and is integrity-clean in `tests/test_state_migration.py` → FR-008
+- [ ] T007 [P] Test: upgrade from every supported previous schema version to v37 preserves all specification, revision and event rows in `tests/test_state_migration.py` → FR-008
+- [ ] T008 [P] Test: an unknown `event_type` is still rejected after v37 (the constraint is widened, not removed) in `tests/test_state_migration.py` → FR-008
+- [ ] T009 [P] Test: `fit_acknowledged` event persists and is retrievable with its `content_hash`, `operation_key` and `details_json` in `tests/test_state_migration.py` → FR-008, FR-042
+- [ ] T010 [P] Test: downgrade is refused while `fit_acknowledged` rows exist, and succeeds when none do, in `tests/test_state_migration.py` → FR-008
+- [ ] T011 [P] Test: backup-then-restore around the v37 upgrade leaves data intact (recovery consideration) in `tests/test_state_migration.py` → FR-008
 
 ---
 
-## Phase 4: User Story 2 — Generation gated on acknowledgement (Priority: P1)
+## Phase 3: User Story 1 — Fit evaluation with disclosure (Priority: P1) 🎯
 
-**Goal**: generation cannot proceed past unsupported requirements without a hash-bound acknowledgment.
-**Independent test**: approve a blocking spec, attempt generation, observe 409, acknowledge, observe success.
+**Goal**: the user is told exactly which requirements the template can deliver, partially deliver, or cannot deliver at all.
+**Independent test**: a brief with a partially supported requirement yields a fit evaluation naming the missing functionality.
 
-- [ ] T018 [P] [US2] Test: generation returns `409 fit_acknowledgement_required` when blocking and unacknowledged in `tests/test_product_specifications.py` → FR-008, FR-009
-- [ ] T019 [P] [US2] Test: acknowledgement with a subset or superset of unsupported ids returns 422 in `tests/test_product_specifications.py` → FR-008
-- [ ] T020 [US2] Implement `acknowledge_fit` writing a `fit_acknowledged` event bound to `content_hash`, idempotent on `operation_key`, in `ai_earn/product_specifications.py` → FR-008, FR-042
-- [ ] T021 [US2] Expose `POST /product-specifications/{id}/fit/acknowledge` per contracts/api.md §2 in `ai_earn/workspace_api.py` → FR-008
-- [ ] T022 [US2] Add the acknowledgement precondition *inside* the existing hash-verification gate, not as a parallel check, in `ai_earn/product_factory.py` → FR-008, FR-015
-- [ ] T023 [US2] Test: editing the specification after acknowledgement re-blocks generation because the hash no longer matches in `tests/test_product_specifications.py` → FR-008, FR-013, SC-011
-
-**Checkpoint**: SC-011 satisfied; US1 + US2 together form the complete MVP slice.
-
----
-
-## Phase 5: User Story 3 — Truthful AI labeling (Priority: P2)
-
-**Goal**: real provider assistance is distinguishable from deterministic generation everywhere.
-**Independent test**: with no provider, output reports `structured_template` + stub and is not described as AI-generated.
-
-- [ ] T024 [P] [US3] Test: stub provider yields `generation_method=structured_template` and stub provider info in `tests/test_product_specifications.py` → FR-011, SC-012
-- [ ] T025 [P] [US3] Test: a configured provider yields `model_structured` and non-stub provider info in `tests/test_product_specifications.py` → FR-010, SC-012
-- [ ] T026 [US3] Include `generation_method` and `provider` blocks in specification responses per contracts/api.md §5 in `ai_earn/workspace_api.py` → FR-010
-- [ ] T027 [US3] Carry the authoring mode through into the package/QA report in `ai_earn/product_factory.py` → FR-010, FR-019
+- [ ] T012 [P] [US1] Test: every requirement appears exactly once, classified into one of the three states, in `tests/test_product_fit.py` → FR-005, SC-002
+- [ ] T013 [P] [US1] Test: `partially_supported` and `unsupported` each carry a non-empty `missing` description of what cannot be delivered, in `tests/test_product_fit.py` → FR-005, FR-008, SC-003
+- [ ] T014 [P] [US1] Test: `blocking` is true iff at least one requirement is `partially_supported` or `unsupported`, in `tests/test_product_fit.py` → FR-009, SC-011
+- [ ] T015 [P] [US1] Test: no materiality heuristic can exempt a partially supported or unsupported requirement, in `tests/test_product_fit.py` → FR-009
+- [ ] T016 [US1] Derive the template capability table from each template's emitted config (routes, features, roles, record kinds) in `ai_earn/product_fit.py` (new) → FR-005
+- [ ] T017 [US1] Implement `evaluate_fit(specification, template_id)` returning the FitEvaluation shape per data-model.md in `ai_earn/product_fit.py` → FR-005, FR-007
+- [ ] T018 [US1] Emit `missing` text for each partially supported and unsupported requirement, in `ai_earn/product_fit.py` → FR-008
+- [ ] T019 [US1] Emit `rationale` explaining why the template was selected, in `ai_earn/product_fit.py` → FR-004, FR-007
+- [ ] T020 [US1] Include `ai_assumptions` and `unresolved` drawn from specification provenance, in `ai_earn/product_fit.py` → FR-002, FR-007
+- [ ] T021 [US1] Expose `GET /product-specifications/{id}/fit`, owner-scoped, per contracts/api.md §1 in `ai_earn/workspace_api.py` → FR-005, FR-040
+- [ ] T022 [US1] API test: a second owner receives 403 on the fit evaluation, in `tests/test_product_specifications.py` → FR-039, FR-040
+- [ ] T023 [US1] Regression test: fit evaluation does not change the generated archive hash (T003 fixture), in `tests/test_product_fit.py` → FR-020, NFR-003
 
 ---
 
-## Phase 6: User Story 4 — Derived product lifecycle (Priority: P2)
+## Phase 4: User Story 3 — Generation gated on acknowledgment (Priority: P1)
 
-**Goal**: one honest lifecycle state per product, derived without a schema change.
-**Independent test**: jobs at each pipeline stage report the expected single state.
+**Goal**: generation cannot proceed while any partially supported or unsupported requirement is unacknowledged.
+**Independent test**: approve a blocking spec, attempt generation (409), acknowledge, retry (success), edit, retry (409 again).
 
-- [ ] T028 [P] [US4] Test: exhaustive mapping over every value in `_STAGES` in `tests/test_product_lifecycle.py` → FR-036, SC-007
-- [ ] T029 [P] [US4] Test: an unknown stage returns a diagnostic instead of a default state in `tests/test_product_lifecycle.py` → FR-036
-- [ ] T030 [P] [US4] Test: `Published` is unreachable without package-bound approval in `tests/test_product_lifecycle.py` → FR-037
-- [ ] T031 [US4] Implement `derive_lifecycle(stage, approval, qa, package)` in `ai_earn/product_lifecycle.py` (new) → FR-036
-- [ ] T032 [US4] Expose `GET /factory/jobs/{id}/lifecycle`, owner-scoped, per contracts/api.md §3 in `ai_earn/workspace_api.py` → FR-036, FR-038
-- [ ] T033 [US4] Assert no new column or migration was required for lifecycle, per data-model.md in `tests/test_product_lifecycle.py` → SC-013
+- [ ] T024 [P] [US3] Test: generation returns `409 fit_acknowledgement_required` when any requirement is partially supported or unsupported and unacknowledged, in `tests/test_product_specifications.py` → FR-008, FR-009
+- [ ] T025 [P] [US3] Test: acknowledgment listing a subset or superset of the blocking ids returns 422, in `tests/test_product_specifications.py` → FR-008
+- [ ] T026 [P] [US3] Test: an acknowledgment that omits the `missing` functionality for any listed requirement returns 422, in `tests/test_product_specifications.py` → FR-008
+- [ ] T027 [US3] Implement `acknowledge_fit` writing a `fit_acknowledged` event bound to `content_hash`, recording every blocking requirement and its missing functionality, idempotent on `operation_key`, in `ai_earn/product_specifications.py` → FR-008, FR-042
+- [ ] T028 [US3] Expose `POST /product-specifications/{id}/fit/acknowledge` per contracts/api.md §2 in `ai_earn/workspace_api.py` → FR-008
+- [ ] T029 [US3] Add the acknowledgment precondition *inside* the existing hash-verification gate, never as a parallel check, in `ai_earn/product_factory.py` → FR-008, FR-015
+- [ ] T030 [US3] Test: editing the specification after acknowledgment re-blocks generation because the hash no longer matches, in `tests/test_product_specifications.py` → FR-008, FR-013, SC-011
+- [ ] T031 [US3] Test: a fully `supported` specification generates with no fit acknowledgment required, in `tests/test_product_specifications.py` → FR-009
+
+**Checkpoint**: Phases 3 and 4 together are the M1 vertical slice. They must merge together — a fit
+warning that blocks nothing would repeat the defect being fixed.
 
 ---
 
-## Phase 7: Polish & cross-cutting
+## Phase 5: Polish, auditability and compatibility
 
-- [ ] T034 [P] Update rows C6/C16/C17 with evidence and dates in `docs/FEATURE_MATRIX.md` → SC-010
-- [ ] T035 [P] Update `docs/AI_PRODUCT_FACTORY_ACCEPTANCE_REPORT.md` with new checks and their real status, keeping skips as skips in `docs/AI_PRODUCT_FACTORY_ACCEPTANCE_REPORT.md` → SC-004, SC-010
-- [ ] T036 Run `git diff --check`, `ruff`, `mypy`, `compileall`, `tools.security_check` for CI parity in `.github/workflows/tests.yml` → NFR-007
-- [ ] T037 Verify the preview contract is unchanged — no generated code executed, mode still reported — in `tests/test_product_specifications.py` → FR-029, FR-030, FR-031
+- [ ] T032 [P] Update rows C6/C17 with M1 evidence and dates in `docs/FEATURE_MATRIX.md` → SC-010
+- [ ] T033 [P] Record the new checks and their real status in `docs/AI_PRODUCT_FACTORY_ACCEPTANCE_REPORT.md`, keeping skips as skips, in `docs/AI_PRODUCT_FACTORY_ACCEPTANCE_REPORT.md` → SC-004, SC-010
+- [ ] T034 Verify backup/restore drill around v37 is documented as rehearsable in `docs/BACKUP_AND_RECOVERY.md` → FR-008
+- [ ] T035 Regression: the static preview still executes no generated code and still reports its mode, in `tests/test_product_specifications.py` → FR-029, FR-030, FR-031
+- [ ] T036 Run CI parity gates — `git diff --check`, `ruff`, `mypy`, `compileall`, `tools.security_check` — per `.github/workflows/tests.yml` → NFR-007
+- [ ] T037 Confirm no schema change beyond v37 and no new dependency, in `specs/002-ai-product-factory-milestone/data-model.md` → NFR-008
 - [ ] T038 Final consistency pass across `spec.md`, `plan.md`, `contracts/api.md`, `data-model.md` and `tasks.md` in `specs/002-ai-product-factory-milestone/` → SC-010
 
 ---
@@ -108,47 +103,49 @@ dependencies (NFR-008).
 ## Dependencies
 
 ```
-T001 → T004 → T005 → T006 / T007
-T008 → T012 → T013 → T014 → T015 → T016
-T012 → T017 (needs T003 fixture)
-T018 → T020 → T021 → T022 → T023   (T020 requires T004/T005)
-T024 / T025 → T026 → T027
-T028 / T029 / T030 → T031 → T032 → T033
+T001 → T002 → T004 → T005 → T006..T011
+T005 → T027 (acknowledgment needs the widened constraint)
+T016 → T017 → T018 → T019 → T020 → T021 → T022
+T017 → T023 (needs T003 fixture)
+T024 → T027 → T028 → T029 → T030 / T031
+T029 → T037
 ```
 
-**Critical path**: T004 (migration) blocks all of Phase 4. Phase 3 could technically ship alone as a
-read-only warning, but a warning that blocks nothing would repeat the very defect this milestone fixes —
-so **Phase 3 and Phase 4 merge together** as the M1 vertical slice.
-
-## Explicitly not tasked
-
-Served/live preview, arbitrary application synthesis, hosting, marketplace publishing, live payments.
-These have no tasks because they are not approved for this milestone; see the deferred table in
-[milestones.md](./milestones.md).
+**Critical path**: T004 (migration v37) blocks acknowledgment persistence, which blocks the generation
+gate. Nothing in M1 ships until v37 is correct, because the gate cannot store its own evidence.
 
 ---
 
-## Coverage of requirements with no implementation task
+## Requirement coverage
 
-22 of the 45 functional requirements need **no new task**, because they are already implemented and
-verified at `main` `5e1c928`. This milestone's job for them is to not regress them. Each is guarded by an
-existing test that must keep passing, and T001 plus T037 in Phase 7 re-confirm the pair of suites that
-cover them.
+M1 tasks implement or directly exercise the following: FR-002, FR-004, FR-005, FR-006, FR-007, FR-008,
+FR-009, FR-013, FR-015, FR-020, FR-029–FR-031 (regression), FR-039, FR-040, FR-042, plus SC-002, SC-003,
+SC-004, SC-010, SC-011.
 
-| Requirement | Already satisfied by | Guarding evidence |
+### Deferred with their owning milestone
+
+| Requirement / criterion | Deferred to | Reason |
 |---|---|---|
-| FR-001, FR-002, FR-003 | `product_specifications.py` create + provenance + completeness | `tests.test_product_specifications` |
-| FR-012, FR-013, FR-014, FR-015 | exact-revision approval, append-only revisions, hash verification | `test_factory_job_requires_exact_current_approved_revision`, stale-revision tests |
-| FR-016, FR-017, FR-018 | `app_generator/` eight templates; manifest + docs packaging | `tests.test_app_generator`, factory lifecycle test |
-| FR-021, FR-022 | declared limits; secret/placeholder scans | factory packaging tests |
-| FR-023, FR-024, FR-025, FR-026, FR-027, FR-028 | `product_qa.py` enumerated checks, `unverified` honesty, approval gate, safe repair | factory QA tests |
-| FR-032, FR-033 | exact-diff repair approval; version history | `test_allowlisted_repair_requires_approval_of_exact_diff_and_retests_package` |
-| FR-034, FR-035 | integrity-verified export; stale-approval refusal | factory lifecycle, deployment engine tests |
-| FR-041, FR-043, FR-044, FR-045 | no host execution; emergency stop; deletion purge; AI distrust | existing security and deletion tests |
+| FR-010, FR-011, SC-012 (AI provider + generation-mode labeling) | AI-generation reliability milestone | Depends on provider work, not on fit evaluation |
+| FR-036, FR-037, FR-038, SC-007, SC-013 (unified lifecycle) | M2 | Structural; independent of M1 |
+| FR-032, FR-033 (revision as reviewable change set) | M4 | Extends existing repair approval |
+| Served live preview, arbitrary synthesis, hosting, marketplace, payments | Not approved | See [milestones.md](./milestones.md) |
 
-**Success criteria with no dedicated task** (SC-001, SC-005, SC-006, SC-008, SC-009) are met by the
-combination of existing behaviour and this milestone's tasks; SC-001 in particular is the end-to-end
-outcome of M3 and cannot be task-scoped until M3 is approved.
+### Already implemented — no new task, must not regress
 
-If any guarding test fails during implementation, the fix belongs in that milestone's PR — silent
-removal of a guard is not an acceptable resolution.
+These 26 requirements are satisfied at `main` `75892e3` and are guarded by existing tests. T001 and T035
+re-confirm the suites that cover them. Silently deleting a guard is not an acceptable resolution for a
+failing test.
+
+| Requirement | Guarding evidence |
+|---|---|
+| FR-001, FR-002, FR-003 | `tests.test_product_specifications` |
+| FR-012, FR-013, FR-014, FR-015 | exact-revision approval and stale-revision tests |
+| FR-016, FR-017, FR-018 | `tests.test_app_generator`, factory lifecycle test |
+| FR-019, FR-021, FR-022 | factory packaging and secret-scan tests |
+| FR-023, FR-024, FR-025, FR-026, FR-027, FR-028 | factory QA tests, `test_allowlisted_repair_requires_approval_of_exact_diff_and_retests_package` |
+| FR-034, FR-035 | factory lifecycle, deployment engine tests |
+| FR-041, FR-043, FR-044, FR-045 | existing security, emergency-stop and deletion tests |
+
+SC-001, SC-005, SC-006, SC-008 and SC-009 are satisfied by a combination of existing behaviour and M1
+tasks; SC-001 is the end-to-end outcome and cannot be task-scoped until M3 is approved.
