@@ -75,11 +75,12 @@ requirement ships with the test that proves it.
 **Independent test**: approve a blocking spec, attempt generation (409), acknowledge, retry (success), edit, retry (409 again).
 
 - [ ] T024 [P] [US3] Test: generation returns `409 fit_acknowledgement_required` when any requirement is partially supported or unsupported and unacknowledged, in `tests/test_product_specifications.py` → FR-008, FR-009
-- [ ] T025 [P] [US3] Test: acknowledgment listing a subset or superset of the blocking ids returns 422, in `tests/test_product_specifications.py` → FR-008
-- [ ] T026 [P] [US3] Test: an acknowledgment that omits the `missing` functionality for any listed requirement returns 422, in `tests/test_product_specifications.py` → FR-008
-- [ ] T027 [US3] Implement `acknowledge_fit` writing a `fit_acknowledged` event bound to `content_hash`, recording every blocking requirement and its missing functionality, idempotent on `operation_key`, in `ai_earn/product_specifications.py` → FR-008, FR-042
+- [ ] T025 [P] [US3] Test: acknowledgment submitted with a stale `revision_id` or `revision_hash` returns 409 and writes nothing, in `tests/test_product_specifications.py` → FR-008
+- [ ] T026 [P] [US3] Test: field-by-field mismatch is rejected with 422 — altered `missing` text, altered `status`, extra or missing id, and an unknown extra field each return `422` naming the diverging field, in `tests/test_product_specifications.py` → FR-008a, SC-011
+- [ ] T026a [P] [US3] Test: a rejected acknowledgment is atomic — the event table and audit rows are byte-identical before and after the 422, and generation remains blocked, in `tests/test_product_specifications.py` → FR-008a, SC-011
+- [ ] T027 [US3] Implement `acknowledge_fit`: validate ids, statuses and `missing` text against the current fit evaluation inside the write transaction, roll back on any mismatch, then write a `fit_acknowledged` event bound to `content_hash`, idempotent on `operation_key`, in `ai_earn/product_specifications.py` → FR-008, FR-008a, FR-042
 - [ ] T028 [US3] Expose `POST /product-specifications/{id}/fit/acknowledge` per contracts/api.md §2 in `ai_earn/workspace_api.py` → FR-008
-- [ ] T029 [US3] Add the acknowledgment precondition *inside* the existing hash-verification gate, never as a parallel check, in `ai_earn/product_factory.py` → FR-008, FR-015
+- [ ] T029 [US3] Add the acknowledgment precondition *inside* the existing hash-verification gate, never as a parallel check, requiring a stored `fit_acknowledged` event whose `details_json` still matches the current fit evaluation, in `ai_earn/product_factory.py` → FR-008, FR-008a, FR-015
 - [ ] T030 [US3] Test: editing the specification after acknowledgment re-blocks generation because the hash no longer matches, in `tests/test_product_specifications.py` → FR-008, FR-013, SC-011
 - [ ] T031 [US3] Test: a fully `supported` specification generates with no fit acknowledgment required, in `tests/test_product_specifications.py` → FR-009
 
@@ -107,7 +108,8 @@ T001 → T002 → T004 → T005 → T006..T011
 T005 → T027 (acknowledgment needs the widened constraint)
 T016 → T017 → T018 → T019 → T020 → T021 → T022
 T017 → T023 (needs T003 fixture)
-T024 → T027 → T028 → T029 → T030 / T031
+T024 → T027 (strict validation, rollback on mismatch) → T028 → T029 → T030 / T031
+T026 / T026a guard T027
 T029 → T037
 ```
 
@@ -119,7 +121,7 @@ gate. Nothing in M1 ships until v37 is correct, because the gate cannot store it
 ## Requirement coverage
 
 M1 tasks implement or directly exercise the following: FR-002, FR-004, FR-005, FR-006, FR-007, FR-008,
-FR-009, FR-013, FR-015, FR-020, FR-029–FR-031 (regression), FR-039, FR-040, FR-042, plus SC-002, SC-003,
+FR-008a, FR-009, FR-013, FR-015, FR-020, FR-029–FR-031 (regression), FR-039, FR-040, FR-042, plus SC-002, SC-003,
 SC-004, SC-010, SC-011.
 
 ### Deferred with their owning milestone

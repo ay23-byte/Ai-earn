@@ -274,6 +274,13 @@ matches what actually happened, with history intact.
 - **Cancellation mid-generation**: terminal cancelled state; partial artifacts not downloadable.
 - **Revision changed during generation**: run fails closed.
 - **Duplicate/concurrent generation** with same operation key: no duplicate package or audit entry.
+- **Acknowledgment submitted with a stale revision hash**: rejected `409`, nothing persisted.
+- **Acknowledgment whose missing-functionality text was edited by the client**: rejected `422`, nothing
+  persisted, generation stays blocked.
+- **Acknowledgment covering only some blocking requirements**, or covering a requirement that is not
+  blocking: rejected `422`, nothing persisted.
+- **Fit evaluation changed between render and submit** (for example a requirement moved from
+  `partially_supported` to `unsupported`): rejected `422` because the status no longer matches.
 - **Oversized specification or package**: fails with the named limit.
 - **Preview of a package that changed after approval**: preview and download both refuse.
 - **Emergency stop active**: consequential execution blocked and reported.
@@ -315,6 +322,10 @@ matches what actually happened, with history intact.
   reliability milestone; unified lifecycle moves to M2.
 - Q: Should migration v37 be a separate PR? → A: No. It ships inside M1 with full fresh/upgrade tests and
   backup and recovery considerations.
+- Q: How should an acknowledgment whose submitted data differs from the current fit evaluation be handled?
+  → A: Strictly. Requirement IDs, fit statuses and missing-functionality details are compared against the
+  current fit evaluation; any difference in any field is rejected with HTTP 422, nothing is partially
+  persisted, and stale or modified acknowledgment data never unlocks generation.
 
 ## Requirements *(mandatory)*
 
@@ -342,6 +353,12 @@ matches what actually happened, with history intact.
   partially supported and unsupported requirement **together with the specific functionality that cannot
   be delivered**, and MUST bind to the exact revision identity and content hash. Any subsequent edit MUST
   void the acknowledgment.
+- **FR-008a — strict mismatch rejection**: Before persisting an acknowledgment, the system MUST compare
+  the submitted requirement identifiers, fit statuses and missing-functionality details against the
+  current fit evaluation, and MUST reject the acknowledgment with **HTTP 422** if any field differs by
+  omission, addition or alteration. A rejected acknowledgment MUST NOT be partially persisted, MUST leave
+  no partial event or audit row, and MUST NOT unlock generation. Stale or modified acknowledgment data
+  MUST never authorize generation.
 - **FR-009**: `partially_supported` and `unsupported` MUST both block generation. Only requirements
   classified `supported` require no fit acknowledgment. The system MUST NOT apply subjective materiality
   scoring to exempt a partially supported or unsupported requirement.
@@ -482,7 +499,10 @@ matches what actually happened, with history intact.
 - **SC-011**: Generation is impossible without an owner acknowledgment covering **every partially
   supported and unsupported requirement**, each naming the functionality that cannot be delivered, bound
   to the exact revision and content hash, in 100% of cases; any subsequent edit voids the acknowledgment
-  in 100% of cases, and 0% of such requirements are exempted by materiality scoring.
+  in 100% of cases, and 0% of such requirements are exempted by materiality scoring. Additionally, 100%
+  of acknowledgments whose requirement IDs, fit statuses or missing-functionality details differ from the
+  current fit evaluation are rejected with HTTP 422, with 0% partially persisted and 0% able to unlock
+  generation.
 - **SC-012** *(deferred — AI-generation reliability milestone)*: 100% of AI-derived content surfaces its
   provider and generation mode; 0% of deterministic or template-derived output is presented as real
   AI-generated work.

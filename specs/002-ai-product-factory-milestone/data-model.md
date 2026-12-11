@@ -103,14 +103,32 @@ Stored as a `fit_acknowledged` row in `product_specification_events` (the reason
 | `operation_key` | idempotency key, unique per owner |
 | `details_json` | the full list of blocking requirements: each id, its status, and its `missing` text |
 
+**Validation before insert (FR-008a — strict)**
+
+The row is written only if the submitted data matches the current fit evaluation on all three
+dimensions. Comparison happens inside the same transaction as the insert, under the same write lock, so
+the fit evaluation cannot change between check and write:
+
+| Dimension | Comparison | Failure |
+|---|---|---|
+| Requirement ids | set equality with the current blocking set | `422` |
+| Fit status per id | exact match (`partially_supported` ≠ `unsupported`) | `422` |
+| `missing` text per id | exact string equality, no normalisation | `422` |
+
+**Atomicity**: on any mismatch the transaction is rolled back before commit — no event row, no audit
+row, no `details_json` fragment. There is no intermediate state in which an acknowledgment is present but
+incomplete, so a rejected attempt can never satisfy the generation gate later.
+
 **Invariants**
 
 1. The acknowledged id set must equal the current blocking set exactly; a subset or superset is `422`
    (FR-008).
-2. Each acknowledged id must carry its `missing` text; an acknowledgment that omits it is `422`.
-3. A new revision produces a new `content_hash`, so the prior acknowledgment cannot match — no explicit
-   invalidation logic is required (SC-011).
-4. The record is append-only and participates in owner deletion like other specification events
+2. Each acknowledged id must carry its `missing` text; any difference from the current fit text is `422`
+   (FR-008a).
+3. No row is persisted when validation fails (SC-011 atomicity clause).
+4. A new revision produces a new `content_hash`, so a prior acknowledgment cannot match — an edit voids
+   it without explicit invalidation logic (SC-011).
+5. The record is append-only and participates in owner deletion like other specification events
    (FR-044).
 
 ## Derived (not persisted): Lifecycle State — **M2, not M1**

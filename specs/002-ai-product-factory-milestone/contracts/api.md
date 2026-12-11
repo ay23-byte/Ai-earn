@@ -76,17 +76,43 @@ Returns the fit evaluation for the **current** revision.
 
 **Behavior**
 - Requires `revision_id` + `revision_hash` to match the current revision; otherwise `409`.
-- `acknowledged` MUST cover exactly the current blocking set — every `partially_supported` **and**
-  `unsupported` requirement. A missing or extra id is `422`, which prevents blanket acknowledgement of
-  requirements the owner did not review.
-- Each entry MUST carry the requirement's `missing` text and status, so the record proves *what* the
-  owner was told was undeliverable; an omitted or mismatched `missing` is `422`.
+**Strict validation (FR-008a).** The request is compared field-by-field against the current fit
+evaluation before anything is written:
+
+| Field | Rule | On violation |
+|---|---|---|
+| `revision_id`, `revision_hash` | must equal the current revision | `409` |
+| requirement id set | must equal the current blocking set exactly | `422` |
+| `status` per entry | must equal the current fit status for that id | `422` |
+| `missing` per entry | must equal the current fit text **byte-for-byte** | `422` |
+| any extra field or entry | rejected | `422` |
+
+Any violation is atomic: **nothing is persisted** — no event row, no audit row, no partial write — and
+generation remains blocked. An acknowledgment can never be edited client-side into a different set of
+facts from the ones the fit evaluation presented.
 - Writes one `fit_acknowledged` event bound to `content_hash`, idempotent on `operation_key`.
 - Editing the specification creates a new hash; the prior acknowledgment no longer matches, so
   generation is blocked again (no explicit invalidation logic needed).
 
 **Status codes**: `201` created · `200` idempotent replay · `409` stale revision/hash ·
-`422` id set mismatch · `403` not owner.
+`422` any field mismatch (id set, status, or `missing` text) · `403` not owner.
+
+**Response body on `422`** names each diverging field so the caller can re-render the current fit rather
+than retry blindly:
+
+```json
+{"code": "fit_acknowledgement_mismatch",
+ "revision_hash": "…64 hex…",
+ "mismatches": [
+   {"requirement_id": "req-2", "field": "status",
+    "submitted": "unsupported", "current": "partially_supported"},
+   {"requirement_id": "req-3", "field": "missing",
+    "submitted": "No payments.", "current": "All payment collection, checkout and settlement."}
+ ]}
+```
+
+**Atomicity contract**: a `422` leaves the database unchanged. There is no partial acknowledgment state,
+so a failed attempt cannot later satisfy the generation gate.
 
 ---
 

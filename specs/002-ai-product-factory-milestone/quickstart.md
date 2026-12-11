@@ -50,7 +50,26 @@ Proves FR-008, FR-009, SC-011 — including that an edit voids the acknowledgmen
 
 ---
 
-## 3. The blocking set cannot be partially or over-acknowledged (M1)
+## 3. Strict 422 on any field mismatch (M1)
+
+Submit an acknowledgment that differs from the current fit evaluation in exactly one way, one case at a
+time:
+
+| Tampering | Expected |
+|---|---|
+| `missing` text shortened or reworded | `422 fit_acknowledgement_mismatch`, field `missing` |
+| `status` changed (`partially_supported` → `unsupported`) | `422`, field `status` |
+| one blocking requirement omitted | `422` |
+| an extra non-blocking requirement added | `422` |
+| unknown extra field in the payload | `422` |
+
+Then, for each case, confirm **nothing was written**: the event table and audit rows are unchanged, and
+`POST /factory/jobs` still returns `409`. A failed attempt must never become a usable acknowledgment
+later.
+
+Proves FR-008a and the SC-011 atomicity clause.
+
+## 4. The blocking set cannot be partially or over-acknowledged (M1)
 
 `POST …/fit/acknowledge` with a subset (or superset) of the blocking ids, or with one entry's `missing`
 text omitted.
@@ -62,7 +81,7 @@ told was undeliverable.
 
 ---
 
-## 4. Fully supported specifications are not gated (M1)
+## 5. Fully supported specifications are not gated (M1)
 
 1. Create a specification whose every requirement is deliverable by a template.
 2. Approve it and `POST /factory/jobs`.
@@ -76,7 +95,7 @@ verified by M1.)*
 
 ---
 
-## 5. Lifecycle (M2 — not part of M1)
+## 6. Lifecycle (M2 — not part of M1)
 
 Deferred. When M2 lands, for jobs at each pipeline stage `GET /factory/jobs/{id}/lifecycle` must return
 exactly one `state`, map every `_STAGES` value, and reject unknown stages with a diagnostic.
@@ -84,7 +103,7 @@ Proves FR-036–FR-038, SC-007, SC-013 — **not verifiable in M1.**
 
 ---
 
-## 6. Migration safety (M1)
+## 7. Migration safety (M1)
 
 ```bash
 # fresh
@@ -101,7 +120,7 @@ Proves the migration is additive and reversible-when-safe.
 
 ---
 
-## 7. Preview remains inert (regression)
+## 8. Preview remains inert (regression)
 
 `GET` the factory preview for a verified package.
 
@@ -110,7 +129,7 @@ spawned. Proves FR-029–FR-031 and that the milestone did not quietly add execu
 
 ---
 
-## 8. Security regressions
+## 9. Security regressions
 
 - Second owner cannot read the fit evaluation or acknowledge: `403`.
 - Client-supplied owner id in the payload is ignored.

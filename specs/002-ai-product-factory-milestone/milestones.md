@@ -35,6 +35,8 @@ package, no generated-code execution, no change to generation output.
 **Acceptance**
 - Every requirement appears exactly once, in one of three states (SC-002).
 - Every non-supported requirement names what cannot be delivered (SC-003).
+- Any acknowledgment whose ids, statuses or `missing` text differ from the current fit evaluation is
+  rejected with `422` and leaves nothing persisted (FR-008a).
 - Generation is impossible without an acknowledgment covering every blocking requirement (SC-011).
 - Editing the specification voids the acknowledgment (SC-011).
 - A fully supported specification generates with no acknowledgment (FR-009).

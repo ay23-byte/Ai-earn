@@ -59,6 +59,9 @@ patch / regenerate  ──► append-only revisions (content_hash)
   ▼
 approve(revision_id, content_hash)  ──► exact-revision binding
   │
+  ├──► acknowledge_fit  ──► strict compare vs current fit (ids, statuses, missing)
+  │                         any difference → 422, transaction rolled back, nothing stored
+  │
   ▼
 ProductFactory.queue_job / run_job   (verifies binding, fails closed)
   │
@@ -133,6 +136,7 @@ ai_earn/migrations/v37.py             # NEW: widen event_type CHECK
 | New lifecycle module rather than extending `_STAGES` | `_STAGES` is a job pipeline, not a product lifecycle; conflating them hides state | Renaming `_STAGES` (breaks existing bindings, no gain) |
 | Served preview deferred | Requires containerized runtime and a new operational dependency; contradicts NFR-008 | Building a preview server now (unsupported, unsafe) |
 | No new dependencies | Constitution and NFR-008 | Adding a runtime/browser stack for preview |
+| Strict field-level 422 with transactional rollback | A lenient comparison would let a client-edited acknowledgment assert facts the owner never saw, defeating the purpose of the record (FR-008a) | Accepting a subset/superset, or normalising `missing` text before comparison — both allow the stored facts to drift from what was displayed |
 
 ## Milestone order (detail in milestones.md)
 
