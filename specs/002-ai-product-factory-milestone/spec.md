@@ -276,6 +276,30 @@ matches what actually happened, with history intact.
 
 ---
 
+## Clarifications
+
+### Session 2026-12-11
+
+- Q: Should a brief that lacks an exact template match be refused, or matched to the closest template?
+  → A: Keep nearest-template matching **with disclosure** — select the closest supported template and
+  show an honest fit evaluation (matched template + rationale, supported, partially supported,
+  unsupported, AI assumptions, unresolved decisions).
+- Q: When a brief has requirements the chosen template cannot deliver, what exactly must the user
+  confirm before generation is allowed? → A: An acknowledgment naming each unsupported requirement,
+  bound to that exact revision and content hash; any later edit voids it.
+- Q: Which unsupported requirements should block generation until the user confirms? → A: Any
+  unsupported requirement, with no materiality judgement. If anything the user asked for cannot be
+  delivered, generation waits for explicit confirmation.
+- Q: How should the single product lifecycle relate to the pipeline stages the factory already stores?
+  → A: Derive lifecycle from existing stages via a documented mapping, with the mapping tested. No new
+  column, no replacement of the stage set, no data migration.
+- Q: How should real provider-backed AI assistance be distinguished from deterministic or simulated
+  output? → A: Require truthful provider and generation-mode labeling everywhere AI-derived content
+  appears; a deterministic fallback is permitted but must never be presented as real AI-generated work.
+- Q: How should preview be scoped for this milestone? → A: Keep the existing safe, script-free static
+  preview, label it accurately, and defer live preview until a properly isolated execution architecture
+  exists.
+
 ## Requirements *(mandatory)*
 
 ### Functional Requirements
@@ -290,81 +314,95 @@ matches what actually happened, with history intact.
   required field.
 - **FR-004**: The system MUST state which template, if any, was selected and why.
 - **FR-005**: The system MUST evaluate each requested capability against what the generator can
-  actually deliver, and MUST label every requirement it cannot satisfy as unsupported, with a reason.
+  actually deliver, and MUST classify every requirement as supported, partially supported, or
+  unsupported, with a reason for each.
 - **FR-006**: The system MUST NOT silently map an unsupported requirement onto a different, supported
-  capability.
+  capability, and MUST NOT discard a user requirement.
+- **FR-007**: Nearest-template matching MUST be permitted when accompanied by disclosure: the fit
+  evaluation MUST list the matched template, its selection rationale, supported requirements, partially
+  supported requirements, unsupported requirements, AI assumptions, and unresolved decisions.
+- **FR-008**: When any requirement is unsupported, the system MUST require an explicit owner
+  acknowledgment naming each unsupported requirement before generation may proceed. The acknowledgment
+  MUST bind to the exact revision identity and content hash, and any subsequent edit MUST void it.
+- **FR-009**: The system MUST treat any unsupported requirement as blocking, without exempting
+  requirements judged immaterial; there is no materiality threshold that silently permits generation.
+- **FR-010**: AI-derived content MUST be labeled with its provider and generation mode wherever it is
+  displayed, so that real provider-backed assistance is distinguishable from deterministic
+  template-based generation and from simulated or test output.
+- **FR-011**: A deterministic fallback MUST NOT be presented as real AI-generated work; its mode MUST
+  be shown as deterministic or template-based.
 
 **Approval**
 
-- **FR-007**: Approval MUST bind to one exact revision identity and content hash.
-- **FR-008**: Editing an approved specification MUST create a new immutable revision and MUST void the
+- **FR-012**: Approval MUST bind to one exact revision identity and content hash.
+- **FR-013**: Editing an approved specification MUST create a new immutable revision and MUST void the
   prior approval for generation purposes.
-- **FR-009**: Approval MUST be refused while required information is incomplete, naming each gap.
-- **FR-010**: Generation MUST verify the approved revision and content hash at run time and MUST fail
+- **FR-014**: Approval MUST be refused while required information is incomplete, naming each gap.
+- **FR-015**: Generation MUST verify the approved revision and content hash at run time and MUST fail
   closed on mismatch.
 
 **Generation**
 
-- **FR-011**: The system MUST reuse the existing application generator and its eight allow-listed
+- **FR-016**: The system MUST reuse the existing application generator and its eight allow-listed
   templates; it MUST NOT claim generation of applications outside that set.
-- **FR-012**: The system MUST document how generated frontend, backend/API, database, authentication,
+- **FR-017**: The system MUST document how generated frontend, backend/API, database, authentication,
   and configuration fit together for each delivered template.
-- **FR-013**: Generation MUST produce a package containing project files, a checksum manifest, and
+- **FR-018**: Generation MUST produce a package containing project files, a checksum manifest, and
   documentation with setup instructions.
-- **FR-014**: Generation MUST account for every approved requirement as implemented, approximated, or
+- **FR-019**: Generation MUST account for every approved requirement as implemented, approximated, or
   unsupported.
-- **FR-015**: Generation MUST be deterministic for identical approved revision and inputs.
-- **FR-016**: Generation MUST be bounded by declared limits and MUST fail naming the exceeded limit.
-- **FR-017**: Generation MUST NOT include secrets, credentials, or private environment values.
+- **FR-020**: Generation MUST be deterministic for identical approved revision and inputs.
+- **FR-021**: Generation MUST be bounded by declared limits and MUST fail naming the exceeded limit.
+- **FR-022**: Generation MUST NOT include secrets, credentials, or private environment values.
 
 **Quality assurance**
 
-- **FR-018**: The system MUST run an enumerated set of checks and report each individually with
+- **FR-023**: The system MUST run an enumerated set of checks and report each individually with
   identifier, status, severity, and, on failure, a corrective action.
-- **FR-019**: Status vocabulary MUST distinguish passed, failed, skipped, not-run, and unverified.
-- **FR-020**: A check that could not execute MUST NOT be reported or counted as passed.
-- **FR-021**: Approval and finished-product download MUST require a current passing report bound to the
+- **FR-024**: Status vocabulary MUST distinguish passed, failed, skipped, not-run, and unverified.
+- **FR-025**: A check that could not execute MUST NOT be reported or counted as passed.
+- **FR-026**: Approval and finished-product download MUST require a current passing report bound to the
   exact package.
-- **FR-022**: Where a check cannot pass because of an unavailable sandbox, the report MUST state the
+- **FR-027**: Where a check cannot pass because of an unavailable sandbox, the report MUST state the
   reason and the product MUST remain unapprovable on that basis alone.
-- **FR-023**: Safe automated repairs MUST be explicit recorded changes followed by re-running affected
+- **FR-028**: Safe automated repairs MUST be explicit recorded changes followed by re-running affected
   checks.
 
 **Preview and revision**
 
-- **FR-024**: Preview MUST NOT execute generated project code on the application host.
-- **FR-025**: Preview MUST be owner-scoped, MUST verify the archive before use, and MUST report its own
+- **FR-029**: Preview MUST NOT execute generated project code on the application host.
+- **FR-030**: Preview MUST be owner-scoped, MUST verify the archive before use, and MUST report its own
   mode and limitations.
-- **FR-026**: Where a richer preview is unavailable, the system MUST state the limitation rather than
+- **FR-031**: Where a richer preview is unavailable, the system MUST state the limitation rather than
   presenting an unrunnable surface as functional.
-- **FR-027**: A revision MUST be presented as an exact change set requiring explicit approval before
+- **FR-032**: A revision MUST be presented as an exact change set requiring explicit approval before
   application.
-- **FR-028**: Prior revisions, packages, and QA reports MUST remain retrievable after a revision.
+- **FR-033**: Prior revisions, packages, and QA reports MUST remain retrievable after a revision.
 
 **Export and lifecycle**
 
-- **FR-029**: The system MUST produce a downloadable archive whose integrity is verified at read time
+- **FR-034**: The system MUST produce a downloadable archive whose integrity is verified at read time
   and that carries the approved revision and package hashes.
-- **FR-030**: The system MUST refuse delivery of a package that changed after the approval authorizing
+- **FR-035**: The system MUST refuse delivery of a package that changed after the approval authorizing
   it.
-- **FR-031**: Each product MUST occupy exactly one lifecycle state from an enumerated set, and
+- **FR-036**: Each product MUST occupy exactly one lifecycle state from an enumerated set, and
   transitions outside the permitted set MUST be rejected and recorded.
-- **FR-032**: A prepared deployment or listing handoff MUST NOT change a product's state to anything
+- **FR-037**: A prepared deployment or listing handoff MUST NOT change a product's state to anything
   implying external publication.
-- **FR-033**: Product lifecycle history MUST survive restarts and be readable after reopening.
+- **FR-038**: Product lifecycle history MUST survive restarts and be readable after reopening.
 
 **Security, privacy, integrity**
 
-- **FR-034**: Every factory operation MUST be authorized server-side from the authenticated session;
+- **FR-039**: Every factory operation MUST be authorized server-side from the authenticated session;
   client-supplied identity MUST be ignored.
-- **FR-035**: Every product, specification, revision, package, and artifact MUST be owner-scoped.
-- **FR-036**: Generated code MUST NOT execute unrestricted on the host; execution MUST occur only in an
+- **FR-040**: Every product, specification, revision, package, and artifact MUST be owner-scoped.
+- **FR-041**: Generated code MUST NOT execute unrestricted on the host; execution MUST occur only in an
   isolated sandbox, and dependent checks MUST report unverified when isolation is unavailable.
-- **FR-037**: Consequential actions MUST be recorded in the audit trail with actor, timestamp, and
+- **FR-042**: Consequential actions MUST be recorded in the audit trail with actor, timestamp, and
   reason.
-- **FR-038**: Emergency stop MUST halt consequential execution and MUST be auditable.
-- **FR-039**: Account deletion MUST purge factory records and artifacts while retaining minimal audit.
-- **FR-040**: AI output MUST remain untrusted and MUST NOT advance a product to approved, packaged, or
+- **FR-043**: Emergency stop MUST halt consequential execution and MUST be auditable.
+- **FR-044**: Account deletion MUST purge factory records and artifacts while retaining minimal audit.
+- **FR-045**: AI output MUST remain untrusted and MUST NOT advance a product to approved, packaged, or
   published without explicit human acceptance.
 
 ### Non-Functional Requirements
@@ -416,10 +454,18 @@ matches what actually happened, with history intact.
 - **SC-007**: Every product reports exactly one lifecycle state, and every transition is recorded and
   reconstructible.
 - **SC-008**: 0% of previews execute generated project code on the application host.
-- **SC-009**: A brief with no template match produces an explicit unsupported-requirement report in
-  100% of cases rather than a near-match substitution.
+- **SC-009**: A brief with no exact template match produces an explicit, complete fit evaluation naming
+  the matched template, its rationale, and every supported, partially supported, and unsupported
+  requirement — in 100% of cases, with 0% silent substitution.
 - **SC-010**: `docs/FEATURE_MATRIX.md` and the capability matrix in this milestone remain consistent
   with observed test behavior at release, with zero known contradictions.
+- **SC-011**: Generation is impossible without an owner acknowledgment covering every unsupported
+  requirement, bound to the exact revision and content hash, in 100% of cases; any subsequent edit
+  voids the acknowledgment in 100% of cases.
+- **SC-012**: 100% of AI-derived content surfaces its provider and generation mode; 0% of
+  deterministic or template-derived output is presented as real AI-generated work.
+- **SC-013**: 0% of lifecycle states are persisted in a new column or require a data migration; the
+  derived mapping is covered by automated tests in 100% of its branches.
 
 ---
 
@@ -497,30 +543,37 @@ that actually exist.
 
 ## Assumptions and Open Questions
 
+Resolved in the 2026-12-11 clarification session (see **Clarifications** above); retained here so the
+reasoning and its evidence stay auditable.
+
 1. **Generation is template selection plus parameterization, not synthesis.** Verified at
    `app_generator/selection.py` (`build_application_config` → `select_template` over eight templates).
-   The acceptance report's B4 `PASS` shows a student-management brief is served by
-   `online_course_platform` with `/coursework` routes and coursework-specific tests. **Open question**:
-   is matching a brief onto the nearest template an acceptable product behavior when the mapping is
-   disclosed, or must any brief lacking an exact template be refused outright? This materially changes
-   FR-005/FR-006 strictness and is the most important decision in this milestone.
+   The acceptance report's B4 `PASS` shows a student-management brief served by `online_course_platform`
+   with `/coursework` routes and coursework-specific tests. **Resolved**: nearest-template matching is
+   kept *with disclosure*, governed by FR-005, FR-006 and FR-007.
 2. **"AI-assisted" is opt-in.** The default path is the deterministic stub; `AIWorkspaceAPI` wires an
-   optional provider whose JSON output is schema-validated. **Open question**: must any user-visible
-   "AI-generated" label require a configured real provider, or is clearly labeled fallback acceptable?
+   optional provider whose JSON output is schema-validated. **Resolved**: labeling is mandatory per
+   FR-010/FR-011 — provider and generation mode must be shown, and fallback must never be presented as
+   real AI-generated work.
 3. **Preview scope.** Current preview is a script-free snapshot that states it does not run generated
    code. A served preview would require containerized execution and a new operational dependency.
-   **Open question**: is the honest static preview sufficient for this milestone, with served preview
-   deferred to a separately justified milestone?
+   **Resolved**: the static preview is sufficient for this milestone (FR-029 to FR-031); live preview
+   is deferred until a properly isolated execution architecture exists.
 4. **Lifecycle ownership.** `_STAGES` and specification approval events exist; there is no single
-   enumerated product lifecycle. **Assumption**: introducing one is this milestone's core structural
-   change and belongs in planning.
+   enumerated product lifecycle. **Resolved**: the lifecycle is **derived** from existing stages through
+   a documented, tested mapping (FR-036 to FR-038) — no new column, no replacement of the stage set, and
+   no data migration, preserving database compatibility.
 5. **Acceptance-report conditions.** The report's passes are explicitly local/fake-integration passes
    with 5 skips (browser/visual, real PostgreSQL contention, live providers). **Assumption**: those
    skips remain skips and are not treated as evidence of production readiness.
-6. **No `[NEEDS CLARIFICATION]` markers are used**; each open question has a documented default, and
-   question 1 is the substantive scope decision raised for `/speckit.clarify`.
+6. **No `[NEEDS CLARIFICATION]` markers are used.** All three substantive decisions are now recorded
+   answers rather than defaults.
 
----
+**Remaining assumptions with no decision required yet:**
+
+- The eight allow-listed templates remain the supported generation set for this milestone; expanding it
+  is not in scope.
+- Generated applications continue to contain no payment, email, or third-party integration.
 
 ## Out of Scope
 

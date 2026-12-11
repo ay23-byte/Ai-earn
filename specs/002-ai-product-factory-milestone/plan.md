@@ -16,8 +16,10 @@ else — specification model, approval binding, generator, QA, packaging, export
 ## Technical Context
 
 - **Language/runtime**: Python 3, stdlib-only; no new runtime dependency proposed (NFR-008).
-- **Storage**: existing `StateStorage`, schema **v36**; 36 migrations present. Any change is an additive
-  migration, planned separately from this specification.
+- **Storage**: existing `StateStorage`, schema **v36**. **One additive migration (v37) is required** and
+  was identified during Phase 0 research: `product_specification_events.event_type` carries an enumerated
+  `CHECK` constraint (`ai_earn/migrations/v34.py`), so a new `fit_acknowledged` event type is rejected
+  until the constraint is widened. This is the milestone's only schema dependency (research R3).
 - **Interfaces**: `workspace_api.py` resource dispatch (`product-specifications`, `product-research`,
   `factory`, `deployments`, `marketplace`), `local_server.py` loopback server, dashboard SPA.
 - **Generation**: `app_generator/` — 8 allow-listed templates, deterministic ZIP, stdlib WSGI runtime.
@@ -119,7 +121,9 @@ ai_earn/product_lifecycle.py          # NEW: enumerated states + transitions
 ai_earn/product_factory.py            # emit fit report into package/QA
 ai_earn/workspace_api.py              # expose fit + lifecycle resources
 dashboard/                            # surface fit report and lifecycle
-ai_earn/state_storage.py              # additive migration if needed
+ai_earn/product_lifecycle.py          # NEW: derived lifecycle (no schema change)
+ai_earn/state_storage.py              # v37 migration registration
+ai_earn/migrations/v37.py             # NEW: widen event_type CHECK
 ```
 
 ## Complexity Tracking
@@ -133,8 +137,9 @@ ai_earn/state_storage.py              # additive migration if needed
 
 ## Milestone order (detail in milestones.md)
 
-1. **Fit evaluation + honest reporting** — highest value, no schema risk, independently testable.
-2. **Product lifecycle** — additive state + transitions + history.
+1. **Fit evaluation + honest reporting + acknowledgment gate** — highest value, independently
+   testable; carries the one additive migration (v37).
+2. **Product lifecycle** — derived mapping, tested, with no schema change.
 3. **Coherent single journey** — API/UI binding the existing steps.
 4. **Revision path** — general user-requested revision as reviewable change set.
 5. **Deferred** — served preview, arbitrary synthesis, live deployment/marketplace.

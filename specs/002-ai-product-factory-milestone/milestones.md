@@ -5,7 +5,7 @@ any structural change. **None assume unsupported capabilities.**
 
 ---
 
-## M1 — Honest fit evaluation (highest value, lowest risk)
+## M1 — Honest fit evaluation + acknowledgement gate (first vertical slice)
 
 **Goal**: tell the user what the generator can actually deliver for their brief.
 
@@ -16,7 +16,10 @@ response and QA/package report.
 **Touches**: `product_fit.py` (new), `product_specifications.py` (read-only call), `product_factory.py`
 (include in report), `workspace_api.py` (return field), tests.
 
-**No schema change. No dependency. No generated-code execution.**
+**Dependencies**: one additive migration (v37) widening `product_specification_events.event_type` to
+allow `fit_acknowledged` — the event table enumerates allowed types, so the acknowledgment cannot be
+persisted without it (research R3). No new package, no generated-code execution, no change to generation
+output.
 
 **Acceptance**:
 - A requirement with no template support is labeled `unsupported` with a reason (SC-003, SC-009).
@@ -27,8 +30,9 @@ response and QA/package report.
 **Tests**: unit tests per requirement kind; a regression test asserting no requirement is silently
 dropped; a test asserting no near-match substitution occurs without a stated rationale.
 
-**Risk**: mislabeling a supported requirement as unsupported (over-refusal). Mitigate with a
-capability table derived from each template's emitted routes/features, not hand-written guesses.
+**Risk**: mislabeling a supported requirement as unsupported (over-refusal). Mitigate with a capability
+table derived from each template's emitted routes/features, not hand-written guesses, and default to
+`partially_supported` when the signal is ambiguous — only a clear absence is `unsupported`.
 
 ---
 
@@ -92,7 +96,10 @@ generated files by the existing generator, never arbitrary patching.
 
 ## Sequencing rationale
 
-M1 first because it is pure value: it makes an existing generator honest, requires no migration, no new
-dependency, and no execution surface — the cheapest place to earn user trust. M2 second because the
+M1 first because it converts an existing generator from silently approximate to explicitly honest, and
+because a fit warning that blocks nothing would repeat the defect being fixed — so the read-only
+evaluation (Phase 3) and the acknowledgement gate (Phase 4) ship together. Its only structural cost is
+one additive migration; it adds no package, no execution surface, and does not change generated output
+(a regression test pins the archive hash). M2 second because the
 lifecycle is what makes M3 possible. M3 then delivers the end-to-end story. M4 expands revision only
 after the rest is stable. Deferred items are gated on decisions this milestone does not make.
