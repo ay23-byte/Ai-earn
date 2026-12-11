@@ -165,6 +165,14 @@ class WorkspaceAPI:
         except (TypeError, ValueError) as exc:
             raise WorkspaceAPIError(f"Invalid {name}.") from exc
 
+    @staticmethod
+    def _bool_value(values: dict, name: str, default: bool) -> bool:
+        """Accept JSON booleans only; strings such as \"false\" must not become truthy."""
+        value = values.get(name, default)
+        if type(value) is not bool:
+            raise WorkspaceAPIError(f"{name} must be a boolean.")
+        return value
+
     def invoice_pdf(self, token: str, invoice_id: str) -> tuple[int, bytes | dict, str]:
         """Return (status, pdf_bytes_or_error_dict, safe_filename)."""
         try:
@@ -576,7 +584,7 @@ class WorkspaceAPI:
                         deadline_at=values.get("deadline_at", 0),
                         risk_level=values.get("risk_level", "unknown"),
                         skill_tags=values.get("skill_tags", ""),
-                        allow_title_duplicate=bool(values.get("allow_title_duplicate", False)),
+                        allow_title_duplicate=self._bool_value(values, "allow_title_duplicate", False),
                     )
                     return (200 if res.get("deduplicated") else 201), self._ok(res)
                 if len(parts) == 5 and parts[4] == "duplicates" and method == "GET":
@@ -623,7 +631,7 @@ class WorkspaceAPI:
                             service_id=values.get("service_id"),
                             customer_id=values.get("customer_id"),
                             operation_key=key,
-                            allow_multiple=bool(values.get("allow_multiple", False)),
+                            allow_multiple=self._bool_value(values, "allow_multiple", False),
                         )
                     )
                 return 404, self._error("not_found", "Opportunity agent route not found.")
@@ -705,7 +713,7 @@ class WorkspaceAPI:
                             parts[4],
                             revision_id=values.get("revision_id"),
                             content_hash=values.get("content_hash"),
-                            confirmed=values.get("confirmed"),
+                            confirmed=self._bool_value(values, "confirmed", False),
                             operation_key=key,
                         )
                         return 200, self._ok({"specification": result})
@@ -716,7 +724,7 @@ class WorkspaceAPI:
                             parts[4],
                             revision_id=values.get("revision_id"),
                             content_hash=values.get("content_hash"),
-                            confirmed=values.get("confirmed"),
+                            confirmed=self._bool_value(values, "confirmed", False),
                             reason=values.get("reason", ""),
                             operation_key=key,
                         )
@@ -769,11 +777,11 @@ class WorkspaceAPI:
                         demand_indicators=values.get("demand_indicators", "Pending evidence check"),
                         evidence_urls=values.get("evidence_urls"),
                         competitor_query=str(values.get("competitor_query") or ""),
-                        verify_evidence=bool(values.get("verify_evidence", True)),
+                        verify_evidence=self._bool_value(values, "verify_evidence", True),
                         effort_hours=values.get("effort_hours", 16),
                         cost_paise=values.get("cost_paise", 0),
                         factors=values.get("factors"),
-                        use_ai_summary=bool(values.get("use_ai_summary", False)),
+                        use_ai_summary=self._bool_value(values, "use_ai_summary", False),
                     )
                     return 201, self._ok({"report": rep, "id": rep["id"]})
                 if len(parts) == 6 and parts[5] == "verify" and method == "POST":
@@ -878,7 +886,7 @@ class WorkspaceAPI:
                     if action == "approve":
                         values = self._only(payload, {"confirmed"})
                         release = deployments.approve_release(
-                            token, release_id, confirmed=values.get("confirmed", False), operation_key=key
+                            token, release_id, confirmed=self._bool_value(values, "confirmed", False), operation_key=key
                         )
                         return 200, self._ok({"release": release})
                     if action == "health-check":
@@ -951,8 +959,8 @@ class WorkspaceAPI:
                             "listing": mp.approve_and_publish(
                                 token,
                                 lid,
-                                confirm_publish=values.get("confirm_publish", False),
-                                publish_active=values.get("publish_active", False),
+                                confirm_publish=self._bool_value(values, "confirm_publish", False),
+                                publish_active=self._bool_value(values, "publish_active", False),
                                 operation_key=key,
                             )
                         })
@@ -964,7 +972,7 @@ class WorkspaceAPI:
                                 lid,
                                 external_url=values.get("external_url", ""),
                                 external_id=values.get("external_id", ""),
-                                verify_url=values.get("verify_url", False),
+                                verify_url=self._bool_value(values, "verify_url", False),
                                 operation_key=key,
                             )
                         })
@@ -1008,12 +1016,12 @@ class WorkspaceAPI:
                             include_details=True,
                             tolerance_paise=values.get("tolerance_paise", 0),
                             tolerance_bps=values.get("tolerance_bps", 0),
-                            allow_fx_adjustment=values.get("allow_fx_adjustment", False),
+                            allow_fx_adjustment=self._bool_value(values, "allow_fx_adjustment", False),
                         )
                     )
                 if len(parts) == 6 and parts[5] == "confirm" and method == "POST":
                     values = self._only(payload, {"confirmed"})
-                    pid = stl.confirm_verified(token, parts[4], confirmed=bool(values.get("confirmed", False)), operation_key=key)
+                    pid = stl.confirm_verified(token, parts[4], confirmed=self._bool_value(values, "confirmed", False), operation_key=key)
                     return 200, self._ok({"payment_id": pid, "verified": True})
                 if len(parts) == 6 and parts[5] == "evidence" and method == "GET":
                     return 200, self._ok({"evidence": stl.evidence(token, parts[4])})
@@ -1080,8 +1088,8 @@ class WorkspaceAPI:
                     return 200, self._ok(
                         orch.run_scheduled_cycle(
                             token,
-                            sync_sources=bool(values.get("sync_sources", True)),
-                            force_sync=bool(values.get("force_sync", False)),
+                            sync_sources=self._bool_value(values, "sync_sources", True),
+                            force_sync=self._bool_value(values, "force_sync", False),
                             max_scout_items=int(values.get("max_scout_items", 10)),
                             cycle_timeout_seconds=float(values.get("cycle_timeout_seconds", 30.0)),
                         )
@@ -1091,7 +1099,7 @@ class WorkspaceAPI:
                     return 200, self._ok(orch.recover_stale_runs(token, stale_seconds=int(values.get("stale_seconds", 300))))
                 if len(parts) == 5 and parts[4] == "emergency-stop" and method == "POST":
                     values = self._only(payload, {"paused"})
-                    return 200, self._ok(orch.set_emergency_stop(token, paused=bool(values.get("paused", True))))
+                    return 200, self._ok(orch.set_emergency_stop(token, paused=self._bool_value(values, "paused", True)))
                 if len(parts) == 7 and parts[4] == "runs" and parts[6] == "approve" and method == "POST":
                     values = self._only(payload, {"approval_token"})
                     return 200, self._ok({"run": orch.approve_run(token, parts[5], approval_token=str(values.get("approval_token") or ""))})
@@ -1103,7 +1111,7 @@ class WorkspaceAPI:
                     if "max_retries" in values:
                         kwargs["max_retries"] = values["max_retries"]
                     if "allow_permanent" in values:
-                        kwargs["allow_permanent"] = values["allow_permanent"]
+                        kwargs["allow_permanent"] = self._bool_value(values, "allow_permanent", False)
                     return 200, self._ok({"run": orch.retry_run(token, parts[5], **kwargs)})
                 if len(parts) == 7 and parts[4] == "runs" and parts[6] == "classification" and method == "GET":
                     return 200, self._ok({"classification": orch.classify_run_failure(token, parts[5])})

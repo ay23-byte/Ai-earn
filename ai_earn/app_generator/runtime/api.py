@@ -206,7 +206,9 @@ def handle_api(
             with database.connect() as connection:
                 if authenticated_user["role"] == "admin":
                     rows = connection.execute(
-                        "SELECT id,kind,name,description,is_sample,created_at FROM app_records WHERE kind=? ORDER BY created_at DESC,id LIMIT 100",
+                        "SELECT r.id,r.kind,r.name,r.description,r.is_sample,r.created_at,u.display_name AS owner_display_name "
+                        "FROM app_records AS r LEFT JOIN users AS u ON u.id=r.owner_id "
+                        "WHERE r.kind=? ORDER BY r.created_at DESC,r.id LIMIT 100",
                         (kind,),
                     ).fetchall()
                 else:
