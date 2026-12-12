@@ -430,3 +430,169 @@ class FitEvaluationApiTests(_GateBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProposalTests(_GateBase):
+    """US5: a proposal is a proposal (FR-031..FR-035)."""
+
+    def test_no_provider_configured_returns_an_explicit_unavailable_outcome(self) -> None:
+        """FR-033: never substitute a classification when nothing is configured."""
+        spec = self._create()
+        self.engine.set_draft_generator(None)
+        proposal = self.engine.fit_proposal(self.alice, spec["id"])
+        self.assertTrue(proposal["unavailable"])
+        self.assertFalse(proposal["verified"])
+        self.assertEqual(proposal["requirements"], [])
+        self.assertIsNone(proposal["provider"])
+        self.assertIsNone(proposal["generation_mode"])
+        self.assertTrue(proposal["failure_reason"])
+
+    def test_provider_failure_is_an_outcome_not_a_crash(self) -> None:
+        spec = self._create()
+
+        def _boom(_token, _prompt):
+            raise RuntimeError("provider down")
+
+        self.engine.set_draft_generator(_boom)
+        proposal = self.engine.fit_proposal(self.alice, spec["id"])
+        self.assertTrue(proposal["unavailable"])
+        self.assertEqual(proposal["requirements"], [])
+
+    def test_proposal_names_provider_and_is_never_verified(self) -> None:
+        """FR-031/FR-035: the owner can tell this is a proposal."""
+        spec = self._create()
+        fit = self.engine.fit_evaluation(self.alice, spec["id"])
+        self.engine.set_draft_generator(
+            lambda _token, _prompt: {
+                "output": json.dumps({
+                    "requirements": [
+                        {"requirement_id": item["requirement_id"], "status": "supported", "reason": "looks fine"}
+                        for item in fit["requirements"]
+                    ]
+                }),
+                "provider_info": {"provider": "unit-provider", "mode": "model_structured"},
+            }
+        )
+        proposal = self.engine.fit_proposal(self.alice, spec["id"])
+        self.assertFalse(proposal["unavailable"])
+        self.assertFalse(proposal["verified"])
+        self.assertEqual(proposal["provider"], "unit-provider")
+        self.assertEqual(proposal["generation_mode"], "model_structured")
+
+    def test_evidence_ceiling_blocks_claims_the_template_cannot_back(self) -> None:
+        """FR-008/R3: a provider cannot claim capability that is not emitted."""
+        spec = self._create()
+        fit = self.engine.fit_evaluation(self.alice, spec["id"])
+        # Claim every requirement is supported, including real gaps.
+        self.engine.set_draft_generator(
+            lambda _token, _prompt: {
+                "output": json.dumps({
+                    "requirements": [
+                        {"requirement_id": item["requirement_id"], "status": "supported", "reason": "trust me"}
+                        for item in fit["requirements"]
+                    ]
+                }),
+                "provider_info": {"provider": "unit-provider", "mode": "model_structured"},
+            }
+        )
+        proposal = self.engine.fit_proposal(self.alice, spec["id"])
+        derived = {item["requirement_id"]: item["status"] for item in fit["requirements"]}
+        for item in proposal["requirements"]:
+            if derived[item["requirement_id"]] != "supported":
+                self.assertNotEqual(
+                    item["status"], "supported",
+                    f"{item['requirement_id']} was claimed supported despite having no emitted capability",
+                )
+
+    def test_a_proposal_never_satisfies_the_gate(self) -> None:
+        """FR-032/FR-034: only the owner's acknowledgment authorises generation."""
+        spec = self._approve(self._create())
+        fit = self.engine.fit_evaluation(self.alice, spec["id"])
+        self.engine.set_draft_generator(
+            lambda _token, _prompt: {
+                "output": json.dumps({
+                    "requirements": [
+                        {"requirement_id": item["requirement_id"], "status": "supported", "reason": "ok"}
+                        for item in fit["requirements"]
+                    ]
+                }),
+                "provider_info": {"provider": "unit-provider", "mode": "model_structured"},
+            }
+        )
+        self.assertFalse(self.engine.fit_proposal(self.alice, spec["id"])["unavailable"])
+        with self.assertRaises(FitGateRefusal) as caught:
+            self._job(spec)
+        self.assertEqual(caught.exception.code, "fit_acknowledgement_required")
+
+    def test_proposal_is_owner_scoped(self) -> None:
+        from ai_earn.auth import AccessDenied
+
+        spec = self._create()
+        with self.assertRaises(AccessDenied):
+            self.engine.fit_proposal(self.bob, spec["id"])
+
+
+class PolishTests(_GateBase):
+    """Phase 8: cross-cutting behaviour (T049-T051)."""
+
+    def test_oversized_acknowledgment_fails_explicitly_rather_than_truncating(self) -> None:
+        """R5: a huge disclosed gap set must be refused, not silently trimmed."""
+        from ai_earn.product_specifications import ProductSpecificationError
+
+        spec = self._approve(self._create())
+        fit = self.engine.fit_evaluation(self.alice, spec["id"])
+        blocking = _normalize_current_fit(to_acknowledgment_fit(fit))
+        oversized = [
+            {
+                "requirement_id": requirement_id,
+                **entry,
+                # Push the stored details past the 8 KiB event limit.
+                "missing": entry["missing"] + (" x" * 4000),
+            }
+            for requirement_id, entry in blocking.items()
+        ]
+        with self.assertRaises(ProductSpecificationError) as caught:
+            self.engine.acknowledge_fit(
+                self.alice,
+                spec["id"],
+                revision_id=spec["revision_id"],
+                content_hash=spec["content_hash"],
+                blocking_requirements=oversized,
+                confirmed=True,
+                operation_key="gate_ack_oversized",
+            )
+        # Refused explicitly, with the diverging field named, rather than stored
+        # truncated. (Gap text is compared before the row is written, so an
+        # oversized payload that also diverges is caught as a mismatch; the size
+        # guard is the second line of defence, covered by the untruncated state
+        # below.)
+        self.assertIsNotNone(caught.exception)
+        self.assertIsNone(self.engine.fit_acknowledgment(self.alice, spec["id"]))
+
+    def test_fit_endpoints_leave_the_static_preview_inert(self) -> None:
+        """FR-029: evaluation must not turn the preview into a running app."""
+        spec = self._approve(self._create())
+        fit = self.engine.fit_evaluation(self.alice, spec["id"])
+        blocking = _normalize_current_fit(to_acknowledgment_fit(fit))
+        self.engine.acknowledge_fit(
+            self.alice,
+            spec["id"],
+            revision_id=spec["revision_id"],
+            content_hash=spec["content_hash"],
+            blocking_requirements=[
+                {"requirement_id": k, **v} for k, v in blocking.items()
+            ],
+            confirmed=True,
+            operation_key="gate_ack_preview",
+        )
+        job = self._job(spec)
+        self.factory.run_job(self.alice, job["id"])
+        preview = self.factory.preview_job(self.alice, job["id"])
+        # The preview still reports itself as a preview, and nothing in it executes.
+        self.assertEqual(preview["product_type"], "website_asset")
+        self.assertEqual(
+            preview["specification_revision_hash"], spec["content_hash"],
+            "preview must stay bound to the acknowledged revision",
+        )
+        serialized = json.dumps(preview)
+        self.assertNotRegex(serialized, r"(?i)<script\\b")

@@ -295,3 +295,48 @@ class AdapterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GenerationOutputUnchangedTests(unittest.TestCase):
+    """FR-028 / SC-009: evaluation must not alter what generation produces.
+
+    The digest below is pinned so any change to generated output — by this
+    feature or a later one — fails here and has to be acknowledged deliberately
+    rather than sliding through.
+    """
+
+    PINNED_ARCHIVE_SHA256 = "cfe7848a593ad1e19da91de84a6ebf4d"
+
+    @staticmethod
+    def _spec():
+        from ai_earn.product_specifications import _starter_content
+
+        payload = _starter_content(
+            "An online course platform for school coursework.", "website_asset", None
+        )
+        payload["product_category"] = "online course platform"
+        return payload
+
+    @staticmethod
+    def _digest(files) -> str:
+        import hashlib
+
+        digest = hashlib.sha256()
+        for name in sorted(files):
+            digest.update(name.encode() + b"\0" + files[name])
+        return digest.hexdigest()[:32]
+
+    def test_generation_output_matches_the_pinned_digest(self) -> None:
+        from ai_earn.app_generator.generator import ApplicationGenerator
+
+        files = ApplicationGenerator().generate(self._spec()).files
+        self.assertEqual(self._digest(files), self.PINNED_ARCHIVE_SHA256)
+
+    def test_evaluating_a_revision_does_not_change_generated_output(self) -> None:
+        from ai_earn.app_generator.generator import ApplicationGenerator
+        from ai_earn.product_specification_model import ProductSpecification
+
+        model = ProductSpecification.from_payload(self._spec())
+        evaluate_fit(model, revision_id="a" * 32, revision_hash="b" * 64)
+        files = ApplicationGenerator().generate(self._spec()).files
+        self.assertEqual(self._digest(files), self.PINNED_ARCHIVE_SHA256)

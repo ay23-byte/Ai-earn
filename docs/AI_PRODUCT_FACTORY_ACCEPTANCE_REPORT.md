@@ -168,3 +168,39 @@ A **Pass** is limited to the behavior and evidence stated in its row; it does no
 At the 2026-12-10 15:15 UTC CI snapshot, PR [#132](https://github.com/ay23-byte/Ai-earn/pull/132) was open at the code-under-test commit and its Python 3.13 Windows job was pending. It later merged into `main` at 2026-12-10 16:03:22 UTC (merge commit `88b6245c4e4d1008437fd1e7d8eb0e2b2b7e8dc0`). A follow-up check showed all listed jobs passed except the main-only staging deploy hook, which was skipped. This Prompt 8 report does not change the Prompt 7 PR's implementation.
 
 All acceptance inputs were synthetic. No customer data, provider credentials, live payments, or external publish/deploy actions were used. No provider integration, provisioning, remote deployment, DNS/TLS/public-health check, or production Windows ACL relaxation was introduced by this assessment.
+
+## Addendum — fit disclosure and generation gate (Feature 003)
+
+Recorded on branch `feature/003-fit-evaluation-generation-gate`. Nothing in the rows above is rewritten; this
+addendum states what the gate now enforces and what remains unproven.
+
+**What is enforced (verified by running the tests, not asserted):**
+
+| Behaviour | Evidence |
+|---|---|
+| Every requirement of a revision is classified `supported` / `partially_supported` / `unsupported` against the template that selection actually picks, with gap text naming absent functionality | `tests/test_product_fit.py` (22 tests) |
+| Capability and evidence are read from the emitted `ApplicationTemplate` and built configuration, not a hand-maintained list | `tests/test_product_fit.py` capability tests; `docs/FEATURE_MATRIX.md` row |
+| Generation of an approved revision is refused while a blocking revision is unacknowledged, and permitted once the exact disclosed set is acknowledged | `tests/test_product_fit_gate.py` refusal + acknowledgment tests |
+| Editing a specification re-blocks generation (acknowledgment bound to revision id and content hash) | `test_editing_after_acknowledgment_reblocks_generation` |
+| A rejected acknowledgment writes nothing and generation stays refused | `test_altered_missing_text_is_refused_and_writes_nothing` |
+| A second owner cannot read, acknowledge, or propose for another owner's revision | `test_second_owner_cannot_read_or_acknowledge`, `test_proposal_is_owner_scoped` |
+| Refusals carry distinct codes (`fit_acknowledgement_required` / `_stale` / `fit_evaluation_unavailable` / `fit_evaluation_malformed`) rather than a generic 503 | `test_http_maps_mismatch_to_422_and_stale_to_409`, `test_refusal_code_is_distinct_from_generic_factory_validation` |
+| A fully supported revision generates with no acknowledgment | `test_fully_supported_revision_generates_without_acknowledgment` |
+| A proposal is never verified and never satisfies the gate | `ProposalTests` |
+| Full regression green | `python3 -m unittest discover -s tests -t .` → `Ran 1413 tests in 848.998s`, `OK (skipped=50)` |
+
+**What is deliberately not done, and must not be read as done:**
+
+- **Disclosure and acknowledgement UI — SKIP.** Out of scope by decision (Clarify Q2, `api_only`). The gate is
+  enforced server-side, but there is no screen showing the owner the gaps; an owner using only the dashboard
+  would hit a refusal they cannot see the reason for in the UI.
+- **Classification is keyword-derived — bounded.** It is conservative by construction and is checked against
+  the generated artifact, but it cannot judge a novel requirement semantically. It can therefore understate
+  support (blocking where a human would say "supported") and that remains the intended failure direction.
+- **AI proposal path — unverified by design.** With no provider configured the route returns an explicit
+  unavailable outcome with empty requirements; it never substitutes a classification. No live provider call
+  was made in this work and none is claimed.
+- **Browser-driven verification — SKIP, unchanged.** The gate was exercised over HTTP (including the
+  acknowledge route in the eight-format lifecycle test), but no real browser journey was run.
+- No schema migration was added; `LATEST_SCHEMA_VERSION` remains 37 and the v37 event vocabulary from PR #140
+  supplies `fit_acknowledged`.

@@ -36,6 +36,38 @@ blocking rather than being rounded up to the nearest page type.
 **Rejected**: a hand-written capability table per template — directly forbidden by FR-008 and SC-003, and the
 mechanism by which the current silent mapping drifts.
 
+**Correction found during implementation (2026-12-11)**: R1 as written is incomplete, and implementing it
+literally produced false gaps. Two surfaces are emitted for *every* template and are not visible in the
+per-template capability data above:
+
+- **A JSON API layer.** `ai_earn/app_generator/api.py` always emits `app/api.py` and `app/security.py`, and
+  `runtime/api.py` serves `/api/health`, `/api/me`, `/api/contact`, `/api/auth/*`, `/api/catalog` and
+  `/api/records`. Requirements asking for authenticated endpoints are therefore deliverable.
+- **Accessible page markup.** `ai_earn/app_generator/runtime/frontend.py` and `components.py` emit labelled
+  inputs, `role="status"` / `aria-live` regions, `role="alert"` notices and labelled navigation.
+
+A first implementation listed "API" and "accessibility" as never-delivered families and claimed
+`unsupported` for both, which would have marked *every* approvable specification as blocking even when its
+requirements were genuinely met. That is the opposite failure from overstating support, but it still gives the
+owner a false statement about their product, and it would have made FR-026/SC-006 (a fully supported revision
+generates with no acknowledgment) unreachable.
+
+`emitted_surfaces()` in `ai_earn/product_fit.py` therefore derives these two surfaces by building a throwaway
+package with `ApplicationGenerator` and inspecting the emitted files, so the claim stays anchored to what the
+generator really produces rather than to an assertion in this document. Verified at implementation time:
+`api_layer=True`, `accessible_markup=True`. The same check showed explicit **empty-state screens are not
+emitted**, so a requirement asking for both success/failure *and* empty states classifies
+`partially_supported` rather than `supported`.
+
+**Second correction: the selection probe must carry the fields selection reads.** The first implementation
+resolved the template by passing a stripped dict (`product_name`, `description`, `features=[]`) to
+`build_application_config`. `select_template` reads `product_category`, `user_roles`, `acceptance_criteria`,
+`user_journeys`, `page_navigation` and `features`, so with those absent every specification fell through to
+the fallback `business_website` — and every requirement then classified `unsupported` for a template the
+generator would never have chosen. `_selection_probe()` now passes exactly those fields, converted the way the
+selector expects to read them. Consequence for review: a fit evaluation is only meaningful if it names the
+template the real generator would select, so the probe is part of the contract, not an implementation detail.
+
 ---
 
 ## R2. Where exactly does the gate belong?

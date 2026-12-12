@@ -548,3 +548,90 @@ def to_acknowledgment_fit(evaluation: Any) -> list[dict[str, Any]]:
         projected.append({"requirement_id": requirement_id, "status": status, "missing": missing})
     # Declaration order is preserved deliberately: it is the order the owner saw.
     return projected
+
+
+def _bounded(text: str, maximum: int = 400) -> str:
+    """Bound provider-supplied text so a proposal cannot bloat storage (R5)."""
+    return " ".join(text.split())[:maximum]
+
+
+def to_proposal(
+    evaluation: Mapping[str, Any],
+    provider_output: Any,
+    *,
+    provider: str | None,
+    generation_mode: str | None,
+) -> dict[str, Any]:
+    """Turn a provider's classification suggestion into a bounded proposal.
+
+    The proposal is advisory only: ``verified`` is always false, and anything the
+    provider claims that the emitted configuration cannot back is reduced to
+    ``partially_supported``/``unsupported`` with the derivation's own gap text
+    (the evidence ceiling). A proposal can never authorise generation — only the
+    owner's acknowledgment does that.
+    """
+    requirements = evaluation.get("requirements") or []
+    by_id = {
+        item["requirement_id"]: item
+        for item in requirements
+        if isinstance(item, Mapping) and isinstance(item.get("requirement_id"), str)
+    }
+    proposed: list[dict[str, Any]] = []
+    entries = provider_output if isinstance(provider_output, list) else []
+    for entry in entries[:200]:
+        if not isinstance(entry, Mapping):
+            continue
+        requirement_id = entry.get("requirement_id")
+        if not isinstance(requirement_id, str) or requirement_id not in by_id:
+            continue
+        derived = by_id[requirement_id]
+        claimed = entry.get("status")
+        if claimed not in FIT_STATUSES:
+            claimed = derived["status"]
+        # Evidence ceiling: never let a claim exceed what derivation proved.
+        if claimed == "supported" and derived["status"] != "supported":
+            claimed = derived["status"]
+        status = derived["status"] if derived["status"] == "unsupported" else claimed
+        # Reuse the derivation's own gap text: it already names the absent
+        # functionality, and a proposal must not invent a different gap.
+        missing = "" if status == "supported" else derived["missing"]
+        proposed.append(
+            {
+                "requirement_id": requirement_id,
+                "text": derived["text"],
+                "status": status,
+                "reason": _bounded(str(entry.get("reason") or derived["reason"])),
+                "missing": _bounded(missing),
+                "evidence": list(derived["evidence"]) if status != "unsupported" else [],
+            }
+        )
+    return {
+        "revision_id": evaluation.get("revision_id", ""),
+        "revision_hash": evaluation.get("revision_hash", ""),
+        "provider": provider,
+        "generation_mode": generation_mode,
+        "verified": False,
+        "unavailable": False,
+        "requirements": proposed,
+    }
+
+
+def unavailable_proposal(
+    evaluation: Mapping[str, Any], failure_reason: str
+) -> dict[str, Any]:
+    """An explicit "no proposal exists" outcome.
+
+    Returned instead of inventing a classification when no provider is
+    configured or the provider fails. ``requirements`` is empty on purpose: an
+    empty list here is honest, unlike an empty blocking set.
+    """
+    return {
+        "revision_id": evaluation.get("revision_id", ""),
+        "revision_hash": evaluation.get("revision_hash", ""),
+        "provider": None,
+        "generation_mode": None,
+        "verified": False,
+        "unavailable": True,
+        "failure_reason": _bounded(failure_reason, 300),
+        "requirements": [],
+    }

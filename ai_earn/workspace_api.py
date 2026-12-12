@@ -668,6 +668,13 @@ class WorkspaceAPI:
                 if len(parts) == 6 and parts[5] == "fit" and method == "GET":
                     revision_id = params["revision_id"][0] if "revision_id" in params else None
                     return 200, self._ok({"fit": engine.fit_evaluation(token, parts[4], revision_id=revision_id)})
+                if len(parts) == 7 and parts[5] == "fit" and parts[6] == "proposal" and method == "POST":
+                    values = self._only(payload, {"revision_id"})
+                    return 200, self._ok({
+                        "proposal": engine.fit_proposal(
+                            token, parts[4], revision_id=values.get("revision_id")
+                        )
+                    })
                 if len(parts) == 7 and parts[5] == "fit" and parts[6] == "acknowledge" and method == "POST":
                     values = self._only(
                         payload,

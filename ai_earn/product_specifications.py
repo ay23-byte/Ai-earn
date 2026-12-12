@@ -1298,6 +1298,61 @@ class ProductSpecificationEngine:
         evaluation["specification_id"] = ident
         return evaluation
 
+    def fit_proposal(
+        self, token: str, specification_id: str, *, revision_id: str | None = None
+    ) -> dict[str, Any]:
+        """Return an AI *proposal* for the fit of a revision (FR-031).
+
+        Advisory only. The deterministic evaluation is computed first and the
+        proposal is bounded by it, so a proposal can never widen what the product
+        can deliver, and it is never verified. With no provider configured the
+        result is an explicit unavailable outcome rather than a substitute
+        classification (FR-033).
+        """
+        from .product_fit import to_proposal, unavailable_proposal
+
+        evaluation = self.fit_evaluation(token, specification_id, revision_id=revision_id)
+        if self._draft_generator is None:
+            return unavailable_proposal(evaluation, "No AI provider is configured.")
+        schema_hint = '{"requirements": [{"requirement_id": "...", "status": "...", "reason": "..."}]}'
+        prompt = (
+            "Classify each requirement of this product specification against what the selected "
+            "template can deliver. Reply with JSON matching " + schema_hint + ". "
+            "Only claim 'supported' when the template demonstrates it.\n"
+            + json.dumps(
+                {
+                    "template_id": evaluation["template_id"],
+                    "requirements": [
+                        {"requirement_id": item["requirement_id"], "text": item["text"]}
+                        for item in evaluation["requirements"]
+                    ],
+                }
+            )
+        )
+        try:
+            result = self._draft_generator(token, prompt)
+        except Exception as exc:  # provider failure is an outcome, not a crash
+            return unavailable_proposal(evaluation, f"The AI provider failed: {type(exc).__name__}.")
+        provider_info = result.get("provider_info", {}) if isinstance(result, Mapping) else {}
+        if not isinstance(provider_info, Mapping):
+            provider_info = {}
+        output = _parse_model_output(result)
+        if output is None:
+            return unavailable_proposal(
+                evaluation, "The AI provider returned no structured proposal."
+            )
+        entries = output.get("requirements")
+        if not isinstance(entries, list):
+            return unavailable_proposal(
+                evaluation, "The AI provider proposal did not contain a requirement list."
+            )
+        return to_proposal(
+            evaluation,
+            entries,
+            provider=str(provider_info.get("provider") or "unknown_provider")[:64],
+            generation_mode=str(provider_info.get("mode") or "model_structured")[:64],
+        )
+
     def set_fit_evaluator_from_module(self) -> None:
         """Install this module's evaluator as the engine's fit source.
 
