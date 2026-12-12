@@ -175,6 +175,8 @@ from .migrations.v35 import (
 )
 from .migrations import v36 as _migration_v36
 from .migrations import v37 as _migration_v37
+from .migrations import v38 as _migration_v38
+from .migrations.v38 import _V38_SCHEMA
 from .migrations.v37 import _V37_EVENTS_SCHEMA
 from .migrations.v36 import (
     _V36_APPROVAL_INDEX,
@@ -234,10 +236,11 @@ _apply_v34 = _migration_v34.apply
 _apply_v35 = _migration_v35.apply
 _apply_v36 = _migration_v36.apply
 _apply_v37 = _migration_v37.apply
+_apply_v38 = _migration_v38.apply
 
 APPLICATION_ID = 0x41494533  # AIE3, distinct from the auth-only database.
 SCHEMA_VERSION = 1  # New files still bootstrap as version 1; upgrades are explicit.
-LATEST_SCHEMA_VERSION = 37
+LATEST_SCHEMA_VERSION = 38
 SUPPORTED_STATE_VERSIONS = frozenset(range(1, LATEST_SCHEMA_VERSION + 1))
 
 
@@ -779,6 +782,22 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
             ("operation_key", "TEXT", 1, 0), ("status", "TEXT", 1, 0), ("created_at", "INTEGER", 1, 0),
             ("expires_at", "INTEGER", 1, 0), ("decided_at", "INTEGER", 1, 0), ("consumed_at", "INTEGER", 0, 0),
         ]
+        if version >= 38:
+            expected_columns["product_generations"] = [
+                ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0), ("specification_id", "TEXT", 1, 0),
+                ("revision_id", "TEXT", 1, 0), ("revision_hash", "TEXT", 1, 0), ("operation_key", "TEXT", 1, 0),
+                ("request_hash", "BLOB", 1, 0), ("job_id", "TEXT", 0, 0), ("status", "TEXT", 1, 0),
+                ("mode", "TEXT", 1, 0), ("provider", "TEXT", 1, 0), ("model", "TEXT", 0, 0),
+                ("generation_mode", "TEXT", 1, 0), ("verified", "INTEGER", 1, 0),
+                ("max_repair_attempts", "INTEGER", 1, 0), ("cancellation_requested_at", "INTEGER", 0, 0),
+                ("created_at", "INTEGER", 1, 0), ("updated_at", "INTEGER", 1, 0),
+            ]
+            expected_columns["product_generation_attempts"] = [
+                ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0), ("generation_id", "TEXT", 1, 0),
+                ("attempt_number", "INTEGER", 1, 0), ("kind", "TEXT", 1, 0), ("outcome", "TEXT", 1, 0),
+                ("error_class", "TEXT", 1, 0), ("duration_ms", "INTEGER", 1, 0), ("detail", "TEXT", 1, 0),
+                ("created_at", "INTEGER", 1, 0),
+            ]
         expected_columns["deployment_releases"] = [
             ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0), ("product_id", "TEXT", 1, 0),
             ("factory_job_id", "TEXT", 1, 0), ("action", "TEXT", 1, 0), ("target", "TEXT", 1, 0),
@@ -950,6 +969,12 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
             ("index", "deployment_releases_product_idx"),
             ("index", "deployment_events_history_idx"),
         ])
+    if version >= 38:
+        # The table itself is already enumerated from _V38_SCHEMA (see the schemas
+        # loop); only the index needs adding here.
+        expected_objects.append(("index", "product_generation_attempts_generation_idx"))
+        expected_objects.append(("index", "product_generations_owner_idx"))
+        expected_objects.append(("index", "product_generations_spec_idx"))
     if version >= 29:
         expected_objects.append(("index", "ai_provider_configs_owner_idx"))
         expected_objects.append(("index", "ai_token_usage_owner_idx"))
@@ -1284,6 +1309,8 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
         schemas.append(_V35_SCHEMA)
     if version >= 36:
         schemas.append(_V36_SCHEMA)
+    if version >= 38:
+        schemas.append(_V38_SCHEMA)
     for schema in schemas:
         for name, statement in schema.items():
             # v24 alters project_tasks via ALTER TABLE; sql formatting differs from CREATE literal, so rely on PRAGMA table_info instead
@@ -2799,6 +2826,24 @@ class StateStorage:
             self.backup_to(backup, confirmed=True)
             _apply_v37(conn)
             if _validate_schema(conn) != 37:
+                raise StateStorageError("Migration produced an incompatible schema.")
+            _check_integrity(conn)
+
+    def migrate_to_v38(self, backup: Path, *, confirmed: bool = False) -> None:
+        """Upgrade version 37 only after a checked non-overwriting backup.
+
+        v38 is create-only (one new table, no existing row touched), so a failed
+        upgrade rolls back cleanly and the pre-migration backup restores the exact
+        prior state.
+        """
+        if confirmed is not True:
+            raise StateStorageError("Explicit confirmation is required to migrate state.")
+        with self.transaction() as conn:
+            if _validate_schema(conn) != 37:
+                raise StateStorageError("Only version 37 can be upgraded to version 38.")
+            self.backup_to(backup, confirmed=True)
+            _apply_v38(conn)
+            if _validate_schema(conn) != 38:
                 raise StateStorageError("Migration produced an incompatible schema.")
             _check_integrity(conn)
 

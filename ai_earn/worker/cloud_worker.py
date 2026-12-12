@@ -27,6 +27,9 @@ SUPPORTED_JOB_TYPES = frozenset(
         "financial_reconciliation",
         "product_build",
         "scheduled_cycle",
+        # Feature 004 (PR A): AI-authored project generation. Dispatched by
+        # _run_job_action; the generation record owns status and cancellation.
+        "product_generation",
     }
 )
 # CloudWorker has no direct external-publish action. Product builds already

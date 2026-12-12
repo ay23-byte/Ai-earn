@@ -530,10 +530,13 @@ class Phase9SchemaParityAndBackupDRTests(unittest.TestCase):
         schema = build_postgres_schema()
         self.assertEqual(schema.state_version, LATEST_SCHEMA_VERSION)
         self.assertEqual(schema.auth_version, 1)
-        self.assertEqual(len(schema.all_state_tables), 86)
-        self.assertEqual(len(schema.tenant_tables), 84)
+        # v38: product_generations + product_generation_attempts.
+        # all_state_tables 86 -> 88; both new tables carry owner_id, so the
+        # RLS-scoped tenant set moves 84 -> 86 as well.
+        self.assertEqual(len(schema.all_state_tables), 88)
+        self.assertEqual(len(schema.tenant_tables), 86)
         self.assertEqual(len(schema.auth_tables), 4)
-        self.assertEqual(len(schema.all_state_tables) + len(schema.auth_tables), 90)
+        self.assertEqual(len(schema.all_state_tables) + len(schema.auth_tables), 92)
 
         rls_sql = "\n".join(schema.rls_statements)
         for tbl in schema.tenant_tables:

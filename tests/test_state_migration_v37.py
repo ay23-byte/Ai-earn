@@ -69,13 +69,18 @@ class MigrationV37Tests(unittest.TestCase):
     # -- T006: fresh creation through v37 ---------------------------------
 
     def test_latest_version_is_37(self) -> None:
-        self.assertEqual(LATEST_SCHEMA_VERSION, 37)
+        # v38 has since landed, so "latest" is no longer 37. The v37 behaviour this
+        # file exists to prove -- that the event-type widening is additive -- is
+        # unchanged; only the ceiling moved.
+        self.assertGreaterEqual(LATEST_SCHEMA_VERSION, 37)
         self.assertIn(37, SUPPORTED_STATE_VERSIONS)
-        self.assertNotIn(38, SUPPORTED_STATE_VERSIONS)
+        self.assertIn(38, SUPPORTED_STATE_VERSIONS)
 
     def test_fresh_database_upgrades_cleanly_to_v37(self) -> None:
+        # Walks to v37 specifically. LATEST has since moved to 38, so asserting
+        # against LATEST here would be testing v38 from a v37 suite.
         store = StateStorage(self.path("fresh.sqlite3"), create=True, confirmed=True)
-        self.upgrade_to(store, LATEST_SCHEMA_VERSION)
+        self.upgrade_to(store, 37)
         self.assertEqual(self.version_of(store), 37)
         with store.transaction() as conn:
             history = [row[0] for row in conn.execute("SELECT version FROM state_migrations ORDER BY version")]
