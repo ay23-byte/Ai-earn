@@ -34,7 +34,7 @@ __all__ = [
     "DEFAULT_TIMEOUT_SECONDS",
     "MAX_TIMEOUT_SECONDS",
     "build_project",
-    "host_supports_sandbox",
+    "sandbox_prerequisites_met",
     "map_qa_status",
 ]
 
@@ -88,17 +88,22 @@ class BuildResult:
         return self.outcome is BuildOutcome.PASSED
 
 
-def host_supports_sandbox() -> bool:
-    """Whether this host can actually provide the namespace sandbox.
+def sandbox_prerequisites_met() -> bool:
+    """Whether the *preconditions* for the namespace sandbox are present.
 
-    Mirrors exactly the preconditions ``product_qa._test_suite`` checks before it
-    runs anything (``resource`` module, ``unshare`` on disk, POSIX/Linux). This
-    reads those preconditions; it never probes by executing generated code.
+    This checks what ``product_qa._test_suite`` checks before it tries: the
+    ``resource`` module, ``unshare`` on disk, POSIX/Linux. It does **not** mean the
+    sandbox will actually run.
 
-    ``product_qa`` exposes no ``_sandbox_available`` helper -- an earlier revision
-    of this module called one, and the fallback below silently absorbed the
-    AttributeError. The preconditions are mirrored here so the behaviour is the
-    same whether or not such a helper is ever added.
+    That distinction is not academic. GitHub's ubuntu-latest has ``unshare``
+    installed but the runner refuses the namespace at runtime ("operation not
+    permitted"), which ``_test_suite`` correctly reports as ``unverified`` ->
+    ``not_executed``. So this predicate returning True does not imply execution,
+    and no caller may treat it as a promise that code will run. It is named for
+    what it actually observes so that assumption cannot be made by accident.
+
+    There is no ``product_qa._sandbox_available`` helper; an earlier revision
+    called one and the ``except AttributeError`` silently absorbed it.
     """
     return bool(
         os.name == "posix"
@@ -185,7 +190,7 @@ def build_project(
         )
 
     # Step 2: can we actually isolate execution?
-    if not host_supports_sandbox():
+    if not sandbox_prerequisites_met():
         return BuildResult(
             outcome=BuildOutcome.NOT_EXECUTED,
             detail=(

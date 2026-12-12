@@ -19,7 +19,7 @@ from ai_earn.generation.build import (
     BuildResult,
     MAX_TIMEOUT_SECONDS,
     build_project,
-    host_supports_sandbox,
+    sandbox_prerequisites_met,
 )
 
 
@@ -64,7 +64,7 @@ class SandboxHonestyTests(unittest.TestCase):
     """T014 — forced unavailability must never yield 'passed'."""
 
     def test_unavailable_sandbox_yields_not_executed(self) -> None:
-        with mock.patch("ai_earn.generation.build.host_supports_sandbox", return_value=False):
+        with mock.patch("ai_earn.generation.build.sandbox_prerequisites_met", return_value=False):
             result = build_project(_project(_GOOD))
         self.assertEqual(result.outcome, BuildOutcome.NOT_EXECUTED)
         self.assertFalse(result.executed)
@@ -73,15 +73,32 @@ class SandboxHonestyTests(unittest.TestCase):
     def test_unverified_from_qa_maps_to_not_executed_not_passed(self) -> None:
         # Direct mapping test: if _test_suite says unverified, the engine may not
         # upgrade that to passed.
-        with mock.patch("ai_earn.generation.build.host_supports_sandbox", return_value=True), mock.patch(
+        with mock.patch("ai_earn.generation.build.sandbox_prerequisites_met", return_value=True), mock.patch(
             "ai_earn.generation.build._run_suite",
             return_value=("unverified", "no namespace", "not run"),
         ):
             result = build_project(_project(_GOOD))
         self.assertEqual(result.outcome, BuildOutcome.NOT_EXECUTED)
 
+    def test_failed_from_qa_maps_to_failed_without_needing_a_sandbox(self) -> None:
+        # The two sandbox-executing tests above skip on hosts that have no usable
+        # namespace (GitHub's ubuntu-latest among them). Without this, the
+        # "failed -> FAILED" direction would be asserted only on machines where
+        # code actually runs. Mocking the runner keeps the mapping verified
+        # everywhere, and keeps the assertion about the vocabulary rather than
+        # about this host's kernel settings.
+        with mock.patch(
+            "ai_earn.generation.build.sandbox_prerequisites_met", return_value=True
+        ), mock.patch(
+            "ai_earn.generation.build._run_suite",
+            return_value=("failed", "1 test failed", "AssertionError: 1 != 2"),
+        ):
+            result = build_project(_project(_GOOD))
+        self.assertEqual(result.outcome, BuildOutcome.FAILED)
+        self.assertTrue(result.executed)
+
     def test_real_sandbox_passes_for_a_correct_project(self) -> None:
-        if not host_supports_sandbox():
+        if not sandbox_prerequisites_met():
             self.skipTest("no usable namespace sandbox on this host")
         result = build_project(_project(_GOOD))
         self.assertIn(result.outcome, {BuildOutcome.PASSED, BuildOutcome.NOT_EXECUTED})
@@ -93,7 +110,7 @@ class SandboxHonestyTests(unittest.TestCase):
             self.assertFalse(result.executed)
 
     def test_failing_project_is_failed_when_sandbox_runs(self) -> None:
-        if not host_supports_sandbox():
+        if not sandbox_prerequisites_met():
             self.skipTest("no usable namespace sandbox on this host")
         bad = _project(_GOOD)
         bad["tests/test_generated_application.py"] = (
@@ -105,6 +122,11 @@ class SandboxHonestyTests(unittest.TestCase):
             "    unittest.main()\n"
         ).encode()
         result = build_project(bad)
+        if result.outcome is BuildOutcome.NOT_EXECUTED:
+            # Prerequisites present but the runner refused the namespace (GitHub's
+            # ubuntu-latest does exactly this). Refusing to run is correct.
+            self.assertFalse(result.executed)
+            self.skipTest(f"sandbox prerequisites present but execution was refused: {result.detail[:120]}")
         self.assertEqual(result.outcome, BuildOutcome.FAILED)
         self.assertTrue(result.executed)
 
@@ -113,7 +135,7 @@ class TimeoutTests(unittest.TestCase):
     """T016 — a hanging project must terminate, not wedge the worker."""
 
     def test_infinite_loop_is_bounded(self) -> None:
-        if not host_supports_sandbox():
+        if not sandbox_prerequisites_met():
             self.skipTest("no usable namespace sandbox on this host")
         hang = _project(_GOOD)
         hang["tests/test_generated_application.py"] = (
@@ -126,6 +148,12 @@ class TimeoutTests(unittest.TestCase):
             "    unittest.main()\n"
         ).encode()
         result = build_project(hang, timeout_seconds=5)
+        if result.outcome is BuildOutcome.NOT_EXECUTED:
+            # Nothing ran, so there is no hang to bound. The duration bound still
+            # has to hold: the engine must not wedge while discovering this.
+            self.assertFalse(result.executed)
+            self.assertLess(result.duration_ms, 120_000)
+            self.skipTest(f"execution refused, so no loop could be bounded: {result.detail[:120]}")
         self.assertEqual(result.outcome, BuildOutcome.FAILED)
         self.assertLess(result.duration_ms, 120_000)
 
