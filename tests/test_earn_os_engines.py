@@ -499,6 +499,29 @@ class EarnOSEnginesTests(unittest.TestCase):
             csrf,
         )
         self.assertTrue(json.loads(approval_raw)["data"]["specification"]["approved"])
+        # Generation is gated on the owner confirming the disclosed fit.
+        _, _, fit_raw = req(
+            "GET", f"/api/v1/workspace/product-specifications/{specification['id']}/fit"
+        )
+        fit = json.loads(fit_raw)["data"]["fit"]
+        blocking = [
+            {"requirement_id": i["requirement_id"], "status": i["status"], "missing": i["missing"]}
+            for i in fit["requirements"]
+            if i["status"] in ("partially_supported", "unsupported")
+        ]
+        if blocking:
+            status, _, ack_raw = req(
+                "POST",
+                f"/api/v1/workspace/product-specifications/{specification['id']}/fit/acknowledge",
+                {
+                    "revision_id": fit["revision_id"],
+                    "content_hash": fit["revision_hash"],
+                    "blocking_requirements": blocking,
+                    "confirmed": True,
+                },
+                csrf,
+            )
+            self.assertEqual(status, 201, ack_raw)
         _, _, job_raw = req(
             "POST",
             f"/api/v1/workspace/product-specifications/{specification['id']}/factory-job",

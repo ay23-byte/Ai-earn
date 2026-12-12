@@ -26,7 +26,11 @@ from ai_earn.product_research import ProductResearchEngine, ProductResearchError
 from ai_earn.product_specifications import ProductSpecificationEngine
 from ai_earn.product_workspace import ProductIdeas
 from ai_earn.products import Products
-from tests.product_spec_test_utils import approved_factory_job, approved_specification
+from tests.product_spec_test_utils import (
+    acknowledge_disclosed_fit,
+    approved_factory_job,
+    approved_specification,
+)
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage, _check_integrity
 
 
@@ -246,6 +250,38 @@ class PR3ProductFactoryTests(unittest.TestCase):
                     csrf=c1,
                 )
                 self.assertEqual(st, 200, approval_res)
+                # Generation is gated on the owner confirming the disclosed fit.
+                st, fit_res = self._http(
+                    "GET",
+                    f"/api/v1/workspace/product-specifications/{specification['id']}/fit",
+                    None,
+                    session=s1,
+                    csrf=c1,
+                )
+                self.assertEqual(st, 200, fit_res)
+                blocking = [
+                    {
+                        "requirement_id": item["requirement_id"],
+                        "status": item["status"],
+                        "missing": item["missing"],
+                    }
+                    for item in fit_res["data"]["fit"]["requirements"]
+                    if item["status"] in ("partially_supported", "unsupported")
+                ]
+                if blocking:
+                    st, ack_res = self._http(
+                        "POST",
+                        f"/api/v1/workspace/product-specifications/{specification['id']}/fit/acknowledge",
+                        {
+                            "revision_id": fit_res["data"]["fit"]["revision_id"],
+                            "content_hash": fit_res["data"]["fit"]["revision_hash"],
+                            "blocking_requirements": blocking,
+                            "confirmed": True,
+                        },
+                        session=s1,
+                        csrf=c1,
+                    )
+                    self.assertEqual(st, 201, ack_res)
                 st, job_res = self._http(
                     "POST",
                     f"/api/v1/workspace/product-specifications/{specification['id']}/factory-job",
@@ -588,6 +624,7 @@ class PR3ProductFactoryTests(unittest.TestCase):
         )
         factory = ProductFactory(self.auth, self.state)
         engine = ProductSpecificationEngine(self.auth, self.state, product_factory=factory)
+        engine.set_fit_evaluator_from_module()
         engine.set_draft_generator(lambda _token, _prompt: {
             "output": json.dumps({"description": "AI-assisted planning draft; verify each factual statement before use."}),
             "provider_info": {"provider": "unit-test-provider", "model": "unit-test-model"},
@@ -606,6 +643,10 @@ class PR3ProductFactoryTests(unittest.TestCase):
             content_hash=spec["content_hash"],
             confirmed=True,
             operation_key="pr3_retry_metadata_approve",
+        )
+        # The gate requires the disclosed fit to be acknowledged before generating.
+        approved = acknowledge_disclosed_fit(
+            engine, token, approved, operation_prefix="pr3_retry_metadata"
         )
         job = engine.queue_factory_job(
             token,

@@ -95,6 +95,10 @@ class WorkspaceAPI:
             research_engine=self.product_research,
             product_factory=self.product_factory,
         )
+        # Install the deterministic fit evaluator. Without this the engine has no
+        # fit source and every acknowledgment is reported unavailable rather than
+        # being checked.
+        self.product_specifications.set_fit_evaluator_from_module()
         self.marketplace = MarketplaceEngine(auth, state, artifact_store=artifact_store)
         self.deployments = DeploymentEngine(
             auth,
@@ -661,6 +665,37 @@ class WorkspaceAPI:
                         return 201, self._ok({"id": result["id"], "specification": result})
                 if len(parts) == 5 and method == "GET":
                     return 200, self._ok({"specification": engine.get(token, parts[4])})
+                if len(parts) == 6 and parts[5] == "fit" and method == "GET":
+                    revision_id = params["revision_id"][0] if "revision_id" in params else None
+                    return 200, self._ok({"fit": engine.fit_evaluation(token, parts[4], revision_id=revision_id)})
+                if len(parts) == 7 and parts[5] == "fit" and parts[6] == "acknowledge" and method == "POST":
+                    values = self._only(
+                        payload,
+                        {"revision_id", "content_hash", "blocking_requirements", "confirmed"},
+                    )
+                    blocking = values.get("blocking_requirements")
+                    if not isinstance(blocking, list):
+                        raise WorkspaceAPIError("blocking_requirements is required.")
+                    for entry in blocking:
+                        if not isinstance(entry, dict):
+                            raise WorkspaceAPIError("blocking_requirements entries must be objects.")
+                        # Unknown extra fields are rejected rather than ignored (contracts §3).
+                        if set(entry) - {"requirement_id", "status", "missing"}:
+                            raise WorkspaceAPIError("blocking_requirements entries accept only requirement_id, status and missing.")
+                    result = engine.acknowledge_fit(
+                        token,
+                        parts[4],
+                        revision_id=values.get("revision_id"),
+                        content_hash=values.get("content_hash"),
+                        blocking_requirements=blocking,
+                        confirmed=self._bool_value(values, "confirmed", False),
+                        operation_key=key,
+                    )
+                    return 201, self._ok({
+                        "id": result["id"],
+                        "specification": result,
+                        "fit_acknowledgment": engine.fit_acknowledgment(token, parts[4]),
+                    })
                 if len(parts) == 6 and parts[5] == "revisions" and method == "GET":
                     limit = self._int_param(params, "limit", 50)
                     return 200, self._ok({"items": engine.revisions(token, parts[4], limit=limit)})
@@ -1180,9 +1215,52 @@ class WorkspaceAPI:
                 "OrchestratorError", "SettlementError", "ReportingReconciliationError",
             }:
                 return 400, self._error("domain_validation", str(exc))
+            # Fit-specific outcomes are mapped before the generic domain branch so
+            # an owner learns which corrective action applies: reload and
+            # re-acknowledge (422) versus reload stale state (409) versus fix a
+            # malformed request (400). Contracts §5; no existing mapping changes.
+            fit_status = self._fit_error_mapping(exc)
+            if fit_status is not None:
+                return fit_status
+            if type(exc).__name__ == "FitGateRefusal":
+                # The generation gate's own refusal. Distinct code so the owner is
+                # told to acknowledge the disclosed fit, not that the workspace is
+                # down (contracts §4).
+                return 409, self._error(
+                    getattr(exc, "code", "fit_acknowledgement_required"), str(exc)
+                )
             if type(exc).__name__ == "AccessDenied":
                 return 404, self._error("not_found", "Record not found.")
             return 503, self._error("workspace_unavailable", "Workspace operation is temporarily unavailable.")
+
+    def _fit_error_mapping(self, exc: Exception) -> tuple[int, dict] | None:
+        """Map a fit error to its documented status, or ``None`` if unrelated.
+
+        Matched by class name for the same reason the surrounding classifier is:
+        importing every domain type into this module is not done anywhere else.
+        """
+        name = type(exc).__name__
+        if name == "FitAcknowledgmentMismatch":
+            body = self._error("fit_acknowledgement_mismatch", str(exc))
+            mismatches = [
+                {str(k): str(v) for k, v in item.items()}
+                for item in getattr(exc, "mismatches", [])
+                if isinstance(item, dict)
+            ]
+            if mismatches:
+                body["error"]["mismatches"] = mismatches
+            revision_hash = getattr(exc, "revision_hash", "")
+            if revision_hash:
+                body["error"]["revision_hash"] = revision_hash
+            return 422, body
+        if name in {"FitEvaluationUnavailable", "FitEvaluationMalformed", "FitRevisionStale"}:
+            codes = {
+                "FitEvaluationUnavailable": "fit_evaluation_unavailable",
+                "FitEvaluationMalformed": "fit_evaluation_malformed",
+                "FitRevisionStale": "fit_revision_stale",
+            }
+            return 409, self._error(codes[name], str(exc))
+        return None
 
     def _project_action(self, action: str, token: str, task_id: str, payload: dict, key: str) -> str:
         actions = {

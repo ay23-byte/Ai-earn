@@ -116,6 +116,7 @@ def run_harness(
                 operation_key="harness_prod_1",
             )
             specification_engine = ProductSpecificationEngine(auth, state, product_factory=factory)
+            specification_engine.set_fit_evaluator_from_module()
             specification = specification_engine.create(
                 tok,
                 idea="A concise marketplace QA guide for reviewing consistent verification results.",
@@ -131,6 +132,28 @@ def run_harness(
                 confirmed=True,
                 operation_key="harness_spec_approve",
             )
+            # Generation is gated on the owner confirming the disclosed fit.
+            from ai_earn.product_fit import to_acknowledgment_fit
+            from ai_earn.product_specifications import _normalize_current_fit
+
+            blocking = _normalize_current_fit(
+                to_acknowledgment_fit(
+                    specification_engine.fit_evaluation(tok, specification["id"])
+                )
+            )
+            if blocking:
+                specification_engine.acknowledge_fit(
+                    tok,
+                    specification["id"],
+                    revision_id=specification["revision_id"],
+                    content_hash=specification["content_hash"],
+                    blocking_requirements=[
+                        {"requirement_id": requirement_id, **entry}
+                        for requirement_id, entry in blocking.items()
+                    ],
+                    confirmed=True,
+                    operation_key="harness_spec_fit_ack",
+                )
             job = specification_engine.queue_factory_job(
                 tok,
                 specification["id"],

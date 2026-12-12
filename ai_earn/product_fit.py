@@ -60,33 +60,60 @@ _REQUIREMENT_FIELDS = (
 # mentions one of these is provably delivered when the template emits the
 # matching surface, and is blocking when it does not.
 _CAPABILITY_KEYWORDS: dict[str, tuple[str, ...]] = {
-    "auth": ("login", "log in", "sign in", "signin", "sign up", "signup", "account", "authentication", "password", "session"),
-    "roles": ("role", "admin", "member", "instructor", "student", "permission"),
-    "records": ("record", "workspace item", "track", "store", "crud", "save item"),
-    "catalog": ("catalog", "course list", "browse", "listing", "products"),
-    "pricing": ("pricing", "plan", "subscription", "tier", "billing page"),
-    "coursework": ("coursework", "assignment", "submission", "grade", "quiz"),
-    "contact": ("contact", "enquiry", "inquiry", "message us"),
+    "auth": (r"\blog ?in\b", r"\blogin\b", r"\bsign ?in\b", r"\bsign ?up\b",
+             r"\baccount\b", r"\bauthentication\b", r"\bpassword\b", r"\bsession\b"),
+    "roles": (r"\broles?\b", r"\bpermissions?\b", r"\badmin\b", r"\binstructor\b", r"\bstudent\b"),
+    "records": (r"\brecords?\b", r"\bstore\b", r"\bcrud\b", r"\bpersist\w*\b",
+                r"\bworkspace item\b", r"\bentries\b"),
+    "catalog": (r"\bcatalog\b", r"\blisting\b", r"\bproducts?\b", r"\bbrowse\b"),
+    "pricing": (r"\bpricing\b", r"\bsubscriptions?\b", r"\bpricing page\b", r"\bpaid plans?\b"),
+    "coursework": (r"\bcoursework\b", r"\bassignments?\b", r"\bsubmissions?\b",
+                   r"\bquizzes?\b", r"\bgradebook\b"),
+    "contact": (r"\bcontact us\b", r"\bcontact form\b", r"\bcontact page\b",
+                r"\benquir(?:y|ies)\b", r"\binquir(?:y|ies)\b"),
 }
 
-# Capabilities that no supported template emits at all. A requirement naming one
-# of these is unsupported regardless of template, with an explicit gap (SC-003).
+# Requirement families the generated output demonstrably does not contain, no
+# matter which template is selected: the emitted configuration has no API layer,
+# Capabilities no supported template emits at all. A requirement naming one of
+# these is unsupported regardless of template, with an explicit gap (SC-003).
 _NEVER_EMITTED_KEYWORDS: dict[str, str] = {
     "payment": "payment collection, checkout and settlement",
     "payout": "payout settlement to third parties",
-    "card": "card capture and storage",
     "refund": "refund processing",
     "invoice": "invoice generation and delivery",
     "checkout": "checkout and order completion",
     "email": "transactional email delivery",
     "sms": "SMS delivery",
-    "notification push": "push notification delivery",
+    "push notification": "push notification delivery",
     "marketplace": "marketplace listing and syndication",
     "deploy": "production deployment and hosting",
     "cdn": "CDN and hosting infrastructure",
     "search engine": "external search indexing",
+    "sso": "single sign-on integration",
 }
 
+# Families the generated artifact does not contain. Kept deliberately narrow:
+# an earlier draft listed "accessibility" and "API" here, and verifying against
+# the generator's emitted files showed both are in fact delivered
+# (app/api.py, labelled inputs, aria-live regions). Asserting absence without
+# checking would have blocked every spec with a false gap.
+_NOT_DELIVERABLE: tuple[tuple[str, str], ...] = (
+    (r"\\bwccag\\b", "an accessibility conformance programme"),
+)
+
+# Facts about the generated artifact itself, read from the generator's own file
+# set rather than asserted here. The generator always emits a JSON API layer
+# (app/api.py + app/security.py) and accessible page markup (labelled inputs,
+# aria-live status regions, labelled navigation), so requirements asking for
+# those are deliverable; claims about *operations* are not.
+_API_FILE_HINTS = ("app/api.py",)
+_A11Y_MARKUP_PATTERNS = (
+    r'aria-live',
+    r'<label',
+    r'aria-label',
+    r'role="status"',
+)
 
 def _text(value: Any) -> str:
     return value if isinstance(value, str) else ""
@@ -116,6 +143,11 @@ def template_capability(template_id: str) -> dict[str, Any]:
         }
     )
     pages = tuple(_text(page.get("path")) for page in emitted.get("pages", ()) if isinstance(page, Mapping))
+    page_labels = tuple(
+        _fold(f"{_text(page.get('label'))} {_text(page.get('title'))}")
+        for page in emitted.get("pages", ())
+        if isinstance(page, Mapping)
+    )
     features = tuple(
         _fold(_text(item.get("name"))) for item in emitted.get("features", ()) if isinstance(item, Mapping)
     )
@@ -126,6 +158,7 @@ def template_capability(template_id: str) -> dict[str, Any]:
         "auth_enabled": bool(template.auth_enabled),
         "roles": tuple(template.roles),
         "pages": pages,
+        "page_labels": page_labels,
         "record_kinds": tuple(emitted.get("record_kinds", ()) or template.record_kinds),
         "features": features,
         "profile": _text(emitted.get("profile")),
@@ -202,37 +235,148 @@ def _evidence_for(tokens: Iterable[str], capability: Mapping[str, Any]) -> list[
     return evidence
 
 
-def _classify(text: str, capability: Mapping[str, Any], tokens: set[str]) -> tuple[str, str, list[str]]:
-    """Classify one requirement: (status, reason, evidence)."""
+def emitted_surfaces() -> dict[str, bool]:
+    """What every generated package contains, read from the generator itself.
+
+    Derived by building a throwaway package so this cannot drift from what the
+    generator actually emits (FR-008). Used only for surfaces that are
+    template-independent: every template's package ships the same API and markup.
+    """
+    from .app_generator.generator import ApplicationGenerator
+
+    generated = ApplicationGenerator().generate(
+        {
+            "product_name": "Capability Probe",
+            "description": "A capability probe used to read the emitted file set.",
+            "product_category": "business website",
+            "features": [],
+            "template_id": "business_website",
+        }
+    )
+    files = generated.files
+    names = set(files)
+    markup = b"".join(
+        content for name, content in files.items()
+        if name.endswith((".html", ".py"))
+    ).decode("utf-8", "ignore")
+    surfaces = {
+        "api_layer": any(hint in names for hint in _API_FILE_HINTS),
+        # Success and failure notices are emitted; explicit empty-state screens
+        # are not (verified against the generated files), so this deliberately
+        # does not claim them.
+        "ui_states": all(
+            re.search(pattern, markup)
+            for pattern in (r"could not be loaded", r"role=\"status\"", r"role=\"alert\"")
+        ),
+        "accessible_markup": any(
+            re.search(pattern, markup) for pattern in _A11Y_MARKUP_PATTERNS
+        ),
+    }
+    surfaces["page_markup"] = True
+    return surfaces
+
+
+def _matches(pattern: str, text: str) -> bool:
+    return re.search(pattern, text) is not None
+
+
+def _classify(
+    text: str,
+    capability: Mapping[str, Any],
+    tokens: set[str],
+    surfaces: Mapping[str, bool] | None = None,
+) -> tuple[str, str, list[str]]:
+    """Classify one requirement: (status, reason, evidence).
+
+    Conservative in one direction only. A requirement is reported ``supported``
+    when the template emits a matching surface, or when it asks for something the
+    generator always emits (the JSON API layer, accessible page markup). Every
+    other outcome is blocking with a named gap, because overstating what will be
+    built is the failure this feature exists to prevent (FR-002, FR-027).
+    """
     folded = _fold(text)
+    surfaces = surfaces or {}
+
+    # Named gap first: capabilities no supported template emits at all.
     for keyword, gap in _NEVER_EMITTED_KEYWORDS.items():
-        if keyword in folded:
-            return (
-                "unsupported",
-                f"No supported template emits {gap}.",
-                [],
-            )
-    matches = [
-        token
-        for token, words in _CAPABILITY_KEYWORDS.items()
-        if any(word in folded for word in words)
-    ]
-    supported = [token for token in matches if token in tokens]
-    unsupported = [token for token in matches if token not in tokens]
-    evidence = _evidence_for(supported, capability)
-    if supported and not unsupported:
+        if _matches(rf"\b{re.escape(keyword)}", folded):
+            return ("unsupported", f"No supported template emits {gap}.", [])
+
+    # Whole families the generated artifact does not contain.
+    for pattern, _gap in _NOT_DELIVERABLE:
+        if _matches(pattern, folded):
+            return ("unsupported", "The generated product does not contain this capability.", [])
+
+    # Surfaces every generated package ships, read from the generator (FR-008).
+    if surfaces.get("api_layer") and _matches(
+        r"\b(?:api|apis|endpoints?|rest|restful|json)\b", folded
+    ):
         return (
             "supported",
-            "Mapped to capability the selected template emits.",
-            evidence,
+            "The generator always emits a JSON API layer with these workflows.",
+            ["file:app/api.py", "file:app/security.py"],
         )
+    if surfaces.get("accessible_markup") and _matches(
+        r"\b(?:accessib\w*|wcag|aria|screen reader|screen-reader|keyboard(?: navigation| operation)?|"
+        r"focus|labels?|text alternatives?|contrast)\b",
+        folded,
+    ):
+        return (
+            "supported",
+            "The generator emits accessible markup: labelled controls, live regions and labelled navigation.",
+            ["markup:aria-live", "markup:<label>", "markup:aria-label"],
+        )
+
+    # A requirement naming an emitted page's own label is delivered by that page.
+    # Matching on emitted labels (not a hand-written list) keeps this honest.
+    for label in capability.get("page_labels", ()):
+        for word in re.findall(r"[a-z]{4,}", label):
+            if word in {"page", "with", "clear", "path", "the", "and", "tools"}:
+                continue
+            if re.search(rf"\b{word}s?\b", folded):
+                return (
+                    "supported",
+                    "Mapped to an emitted page of the selected template.",
+                    [f"page:{path}" for path in capability["pages"]][:3],
+                )
+
+    # Success and failure states are emitted for every page; explicit empty-state
+    # screens are not, so a requirement asking for both is only partly delivered.
+    if surfaces.get("ui_states") and _matches(
+        r"\b(?:success state|failure state|error state|empty state|status changes?)\b", folded
+    ):
+        if _matches(r"\bempty state\b", folded):
+            return (
+                "partially_supported",
+                "Success and failure states are emitted; explicit empty states are not.",
+                ["markup:role=status", "markup:role=alert"],
+            )
+        return (
+            "supported",
+            "The generator emits success, failure and status states for every page.",
+            ["markup:role=status", "markup:role=alert"],
+        )
+
+    matched = [
+        token
+        for token, patterns in _CAPABILITY_KEYWORDS.items()
+        if any(_matches(pattern, folded) for pattern in patterns)
+    ]
+    supported = [token for token in matched if token in tokens]
+    unsupported = [token for token in matched if token not in tokens]
+
+    if supported and not unsupported:
+        evidence = _evidence_for(supported, capability)
+        if evidence:
+            return ("supported", "Mapped to capability the selected template emits.", evidence)
+
     if supported and unsupported:
-        gaps = ", ".join(sorted(unsupported))
         return (
             "partially_supported",
             "Only part of this requirement is emitted by the selected template.",
             _evidence_for(supported, capability),
         )
+
     return (
         "unsupported",
         "The selected template does not emit the capability this requirement needs.",
@@ -316,10 +460,14 @@ def evaluate_fit(
     selected = _text(probe.get("id")) or (requested or "")
     capability = template_capability(selected)
     tokens = _capability_tokens(capability)
+    surfaces = emitted_surfaces()
 
     requirements: list[dict[str, Any]] = []
+    classifiable = 0
     for requirement_id, text in _requirement_texts(model):
-        status, reason, evidence = _classify(text, capability, tokens)
+        status, reason, evidence = _classify(text, capability, tokens, surfaces)
+        if status != "unsupported" or evidence:
+            classifiable += 1
         requirements.append(
             {
                 "requirement_id": requirement_id,
@@ -344,7 +492,7 @@ def evaluate_fit(
             unresolved.append(f"{field}: {note}")
 
     return {
-        "specification_id": getattr(model, "product_name", "") and "",
+        "specification_id": "",
         "revision_id": revision_id,
         "revision_hash": revision_hash,
         "template_id": selected,
@@ -354,7 +502,10 @@ def evaluate_fit(
         "blocking": blocking,
         "ai_assumptions": assumptions,
         "unresolved": unresolved,
-        "evaluable": bool(requirements),
+        # data-model invariant 6: not evaluable when nothing in the revision could
+        # be classified at all. A revision whose every requirement is a definite
+        # gap is still evaluable — it is simply fully blocking.
+        "evaluable": classifiable > 0,
     }
 
 

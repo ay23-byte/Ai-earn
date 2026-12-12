@@ -47,9 +47,17 @@ class FitAcknowledgmentMismatch(ProductSpecificationError):
     persisted. ``mismatches`` names each diverging field (FR-008a).
     """
 
-    def __init__(self, message: str, mismatches: list[dict[str, str]]) -> None:
+    def __init__(
+        self,
+        message: str,
+        mismatches: list[dict[str, str]],
+        revision_hash: str = "",
+    ) -> None:
         super().__init__(message)
         self.mismatches = mismatches
+        # Published in the 422 body so the caller can re-render the current fit
+        # without a second round trip (contracts §3).
+        self.revision_hash = revision_hash
 
 
 def _id(value: Any, name: str) -> str:
@@ -1413,6 +1421,7 @@ class ProductSpecificationEngine:
                 raise FitAcknowledgmentMismatch(
                     "The acknowledged fit no longer matches the current fit evaluation.",
                     mismatches,
+                    revision_hash=current["content_hash"],
                 )
             self._insert_event(
                 conn,
