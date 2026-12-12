@@ -58,7 +58,13 @@ curl -s "$BASE/api/v1/workspace/generation/$GID/files/app/api.py" -H "Authorizat
 # 4. see it run (sandboxed, loopback-only) — or get an explicit unavailability, never a host fallback
 curl -s "$BASE/api/v1/workspace/generation/$GID/preview" -H "Authorization: Bearer $TOKEN"
 
-# 5. compare revisions
+# 5. cancel — owner-facing, idempotent, never reports a cancelled run as ready
+curl -s -X POST "$BASE/api/v1/workspace/generation/$GID/cancel" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"operation_key":"demo-cancel-01"}'
+# → 200 {status: "cancelling" | "cancelled", previous_status, artifacts_retained: true}
+
+# 6. compare revisions
 curl -s "$BASE/api/v1/workspace/product-specifications/$SPEC/generations" -H "Authorization: Bearer $TOKEN"
 curl -s "$BASE/api/v1/workspace/product-specifications/$SPEC/generations/$A/diff/$B" -H "Authorization: Bearer $TOKEN"
 ```
@@ -86,10 +92,13 @@ owner-approved flows.
 | Symptom | Cause | Action |
 |---|---|---|
 | `409 generation_revision_not_acknowledged` | current revision moved past the acknowledged one | re-run fit evaluation and re-acknowledge (Feature 003) |
+| `503 generation_enqueue_failed` | the request could not be durably queued | nothing was created; retry — this is not a partial success |
+| `409 operation_key_conflict` | same `operation_key`, different payload | use a new key per distinct request |
+| `409 generation_not_cancellable` | terminal-success state cannot be withdrawn | use the existing approval flow, not cancellation |
 | `409 generation_provider_unavailable` | no usable provider | configure a provider, or expect `simulated` with stub |
 | `422 generation_invalid` | authored plan/source broke a structural rule (traversal, third-party import, oversize) | read `error.message`; it names the rule |
 | `503 preview_unavailable` | no isolation on this host | expected on such hosts; preview is not faked |
-| `429 preview_limit` | a preview is already live for this owner | wait for expiry (default 60 s) |
+| `429 preview_limit` | a preview is already live for this owner | wait for expiry (default 300 s, D4) |
 | build `not_executed` | sandbox absent | install `unshare` capability; do **not** disable the check |
 
 Never resolve any of these by weakening the validator, the sandbox, or a test.

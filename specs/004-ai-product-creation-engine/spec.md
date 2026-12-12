@@ -237,9 +237,19 @@ As an owner, I want AI never to release anything on its own, so that "AI built i
 - **FR-018**: The owner MUST be able to list generated files with real paths and sizes, and read a single file's
   content, bounded by size.
 - **FR-019**: A running preview MUST boot the generated app inside the sandbox, bound to loopback, with a hard
-  lifetime, and MUST be reachable only through an authenticated owner-scoped route.
+  lifetime, and MUST be reachable only through an authenticated owner-scoped route. The default hard lifetime
+  is **300 seconds** (resolved decision D4).
+- **FR-019a**: At most **one live preview per owner** MAY exist at a time. A second request while one is live
+  MUST be rejected with `429 preview_limit` rather than silently replacing the running session.
+- **FR-019b**: A preview MUST be cleaned up — process terminated, port released, session removed — on
+  **expiration, explicit cancellation, and abnormal process failure**. Cleanup MUST leave no orphaned child
+  process and no listening socket.
+- **FR-019c**: An expired or cancelled preview MUST NOT be reused. A request after expiry MUST start a new
+  isolated session with a new session id and a new port.
+- **FR-019d**: A process restart MUST invalidate all preview sessions; no session survives restart, and no
+  previously used port MAY be reused for a different generation.
 - **FR-020**: Where the sandbox or preview cannot run, the route MUST report unavailability explicitly; it MUST
-  NOT serve generated code on the host as a fallback.
+  NOT serve generated code on the host as a fallback, and MUST NOT retry with host execution.
 - **FR-021**: The owner MUST be able to diff generated output between two revisions, per file, with additions
   and deletions bounded.
 - **FR-022**: Generation history MUST be readable: when, by which provider/mode, and with which QA outcome.
@@ -253,6 +263,30 @@ As an owner, I want AI never to release anything on its own, so that "AI built i
 - **FR-025**: Approval MUST remain bound to the exact artifact revision; a change after approval MUST invalidate
   it and fail release closed (existing behaviour, reasserted as a regression requirement).
 - **FR-026**: The feature MUST reuse the existing approval gate rather than introducing a second one.
+
+### Durable acceptance and cancellation (resolved decisions D3, and correction 2)
+
+- **FR-032**: A generation request MUST be accepted only after **both** the generation record and its durable
+  worker job are committed. If enqueue fails, the route MUST fail with `503 generation_enqueue_failed` and MUST
+  NOT return `202`. A `queued` status may never be observed for a job that was not durably enqueued.
+- **FR-033**: A generation MUST have a stable `generation_id` that is returned on the initial `202` and on every
+  identical replay, and MUST be usable to read status before the worker has started.
+- **FR-034**: `operation_key` MUST make acceptance idempotent: an identical replay (same key, same request hash)
+  MUST NOT create a second generation or a second worker job, and MUST return `200` with the original
+  `generation_id`. A replay with the same `operation_key` but a differing request payload MUST be rejected as a
+  conflict rather than silently accepted.
+- **FR-035**: The `202` body's status MUST be a **persisted** value read back after commit, not a literal
+  echoed to the caller. Actual progress MUST be exposed by the generation status endpoint.
+- **FR-036**: Generation MUST be cancellable. Cancellation semantics are defined in §12 and follow the existing
+  `agent_hub.cancel_job` precedent: `queued` → terminal `cancelled` immediately; `leased`/running →
+  `cancelling`, settled by the worker at either a heartbeat or the fenced completion write, so a fenced
+  completion can never resurrect a cancelled generation.
+- **FR-037**: Cancellation MUST be owner-scoped and audited (who, what, when), MUST be idempotent, and MUST NOT
+  delete artifacts already produced — it marks them unusable for approval rather than erasing evidence.
+- **FR-038**: Cancellation MUST NOT require a schema change to `worker_jobs`. That table is provisioned outside
+  the migration chain by `ensure_worker_schema()` (`cloud_worker.py:234`) and is shared with four unrelated job
+  types, so cancellation is represented in the generation record and enforced by the existing lease-fencing
+  predicate (`AND status='leased'`), not by adding a status value to a shared, unmigrated table.
 
 ### Integration
 
@@ -268,6 +302,9 @@ As an owner, I want AI never to release anything on its own, so that "AI built i
 
 - **FR-031**: The lifecycle state machine of §9 is **deferred to M2**. M1 MUST NOT claim it exists and MUST
   leave the seams (§9.3) for it.
+- **FR-039**: M1 MUST NOT be reported complete on the strength of one merged PR. M1 is complete only when
+  **both** PR A (Phases A–D) and PR B (Phases E–H) are merged **and** the end-to-end acceptance scenarios
+  (§11) pass against the merged result.
 
 ---
 
@@ -357,3 +394,195 @@ artifact revision identity on every record.
 **Highest-severity risk** is the preview fallback path (FR-020): a well-meaning "if the sandbox fails, just
 serve it directly" would convert an availability problem into arbitrary code execution. The specification
 forbids it explicitly and requires a test that forces sandbox unavailability.
+
+---
+
+## 11. Concurrency: the atomic repair-attempt cap (resolved decision D1)
+
+Decision D1 approved migration v38 with `product_generation_attempts`. "Bounded repair" is only a guarantee if
+the bound holds under concurrency, so it is specified as a database invariant rather than a Python check.
+
+### 11.1 The invariant
+
+> For any `generation_id`, at most `max_repair_attempts` non-cancelled attempt rows may exist, irrespective of
+> the number of concurrent writers, backends, or retried transactions.
+
+Attempt numbers are allocated **by the database inside the writing transaction**, never by the caller. A caller
+that computes `next = max(attempt_number) + 1` in Python and then inserts has already lost the race — that
+pattern is explicitly rejected.
+
+### 11.2 Schema-level enforcement
+
+```sql
+CREATE TABLE product_generation_attempts (
+    id             TEXT    NOT NULL PRIMARY KEY,
+    generation_id  TEXT    NOT NULL,
+    attempt_number INTEGER NOT NULL CHECK(attempt_number BETWEEN 1 AND 10),
+    kind           TEXT    NOT NULL CHECK(kind IN ('initial','repair')),
+    outcome        TEXT    NOT NULL CHECK(outcome IN ('passed','failed','not_executed','cancelled')),
+    error_class    TEXT,
+    duration_ms    INTEGER,
+    detail         TEXT,
+    created_at     INTEGER NOT NULL,
+    UNIQUE(generation_id, attempt_number)
+);
+```
+
+- `UNIQUE(generation_id, attempt_number)` makes two writers allocating the same number a **constraint
+  violation**, not a silent double-insert. This is the primary defence and it works on both backends.
+- `CHECK(attempt_number <= 10)` bounds the row itself even if a caller passes a nonsense limit.
+- The configured `max_repair_attempts` (default 3, ≤10) is enforced per generation by the allocation statement
+  in §11.3, not by the CHECK, because the cap is per-generation configuration.
+
+### 11.3 Allocation statement (both backends)
+
+SQLite and PostgreSQL do not share one syntax for an atomic "insert if under cap" statement, so the allocation
+is expressed once per backend, each inside a single transaction:
+
+**PostgreSQL** — conditional insert, atomic on its own:
+
+```sql
+INSERT INTO product_generation_attempts
+       (id, generation_id, attempt_number, kind, outcome, error_class, duration_ms, detail, created_at)
+SELECT %(id)s, %(gid)s, COALESCE(MAX(attempt_number), 0) + 1, %(kind)s, 'failed', NULL, NULL, NULL, %(ts)s
+  FROM product_generation_attempts
+ WHERE generation_id = %(gid)s
+HAVING COALESCE(MAX(attempt_number), 0) < %(cap)s;
+```
+
+Zero rows affected ⇒ the cap is reached ⇒ the caller returns "cap reached" and performs no build. Because
+`INSERT … SELECT` takes its snapshot under the transaction and the `UNIQUE` constraint arbitrates any tie, a
+concurrent writer can only produce a constraint violation (retried or surfaced), never an extra row. For
+read-then-write paths that must be strictly serialized, the implementation additionally takes
+`SELECT pg_advisory_xact_lock(hash)`, the same mechanism already used at `postgres_backend.py:301`.
+
+**SQLite** — `BEGIN IMMEDIATE` (already the transaction mode for state writes, `auth_storage.py:141`) takes the
+write lock *before* reading, so the max-and-insert below is serialized by the database, not by Python:
+
+```sql
+INSERT INTO product_generation_attempts (...)
+SELECT ?, ?, COALESCE(MAX(attempt_number), 0) + 1, ?, ...
+  FROM product_generation_attempts WHERE generation_id = ?
+HAVING COALESCE(MAX(attempt_number), 0) < ?;
+```
+
+`BEGIN IMMEDIATE` is what makes this correct: under SQLite's default deferred transaction the read would take a
+shared lock and a concurrent writer could invalidate it (`SQLITE_BUSY` on upgrade). The existing
+`transaction()` path already begins immediate, so v38 inherits that behaviour rather than needing to add it.
+
+### 11.4 Proven bound under concurrency
+
+The claim "concurrent attempts cannot exceed the cap" is **not** asserted from reading the SQL. It requires
+tests that actually race writers on both backends:
+
+| Test | Backend | Method | Pass criterion |
+|---|---|---|---|
+| Cap under concurrent threads | SQLite | N threads insert as fast as possible against one generation, cap 3 | exactly 3 rows; the rest observe "cap reached" or a handled constraint error; **no** 4th row, no unhandled exception |
+| Cap under concurrent connections | PostgreSQL | N connections in parallel | identical, asserted against `SELECT COUNT(*)` |
+| Cap under transaction retry | PostgreSQL | inject a serialization failure and retry | retry re-runs allocation; total still ≤ cap |
+| Duplicate number rejected | both | force two writers to the same `attempt_number` | `UNIQUE` violation raised and handled; no partial row |
+| Cap is per-generation | both | concurrent writes across two generations, cap 3 each | 3 rows each, proving the bound is not global |
+
+Where PostgreSQL is unavailable in a given environment, the SQLite test still must pass and the PostgreSQL test
+must **skip explicitly and report as skipped** — it must never be reported as passing (consistent with the
+standing rule that local `OK (skipped=N)` is not evidence for DSN-gated tests).
+
+### 11.5 Migration, backup and recovery (D1 requirement)
+
+v38 follows the established chain exactly, as implemented for v37 at `state_storage.py:2792`:
+
+1. `migrate_to_v38(backup, confirmed=True)` refuses without explicit confirmation.
+2. Inside `self.transaction()` (write lock held from validation through commit): validate current version is
+   **37**; if not, raise and migrate nothing.
+3. `self.backup_to(backup, confirmed=True)` — a verified, non-overwriting copy **before** any write. This is
+   SQLite-only: PostgreSQL has no application-level backup step in this repository
+   (`backup_to` lives on `StateStorage`; `postgres_backend.py` contains no backup call). §11.6 states that gap
+   plainly rather than implying parity.
+4. `_apply_v38(conn)` → create table + index. Additive only: **no** `ALTER` of an existing table, no data
+   rewrite, no constraint widening of existing tables.
+5. Re-validate version is 38, then `_check_integrity(conn)` before the commit is allowed to stand.
+6. `LATEST_SCHEMA_VERSION` becomes 38 and `postgres_schema.py` / `build_postgres_schema()` must gain the table.
+
+**Recovery**: if any step fails, the transaction rolls back and the backup remains for inspection — the
+v2–v37 behaviour, inherited rather than re-implemented. Recovery is exercised by a test that forces a failure
+mid-migration and asserts the database is still at 37 and still readable.
+
+### 11.6 Known asymmetry, stated rather than hidden
+
+`tests/test_pr105_postgres_persistence.py:173` asserts exactly **86** state tables, and `:174` asserts the
+Postgres schema version equals `LATEST_SCHEMA_VERSION`. Adding v38 therefore requires updating the compiled
+Postgres schema **and** that count in the same commit, or the parity gate fails. That is a real, expected
+consequence — not a test to be relaxed.
+
+The asymmetry that remains: migration backup-before-apply is a SQLite-only guarantee today. For PostgreSQL the
+mitigation is that v38 is purely additive (one new table), so the rollback risk is contained: dropping the new
+table restores the prior state, and no existing row is touched. This is recorded as a **residual gap** in the
+risk register rather than smoothed over.
+
+---
+
+## 12. Cancellation semantics (correction 2 — externally available, contract-tested)
+
+Cancellation is **owner-facing**, not internal-only. The justification for adding it rather than hiding it:
+a generation can consume a provider quota and a 60 s sandbox CPU budget, so an owner who cannot stop it cannot
+be said to control their own spend. Reusing the existing precedent also means no new concurrency model.
+
+### 12.1 Precedent reused
+
+`agent_hub.cancel_job` (`ai_earn/agent/agent_hub.py:620`) already implements exactly this shape:
+`queued` → `cancelled`; `leased` → `cancelling`, with `complete_job` computing
+`final_status = "cancelled" if cur_status == "cancelling" else status` under a status-fenced `UPDATE`. Generation
+cancellation mirrors it rather than inventing a variant.
+
+### 12.2 State rules
+
+| Current | Cancel request | Result | Worker behaviour |
+|---|---|---|---|
+| `queued` | accepted | → `cancelled` (terminal) | never leased; the durable job is marked so `claim_next_job` skips it |
+| `planning`/`generating`/`validating`/`building`/`repairing` | accepted | → `cancelling` | observes at heartbeat; aborts before the next attempt; the **fenced** completion write (`WHERE … AND status='leased'`, `cloud_worker.py:724`) cannot resurrect it |
+| `ready` | accepted | → `cancelled`; artifacts retained but unusable for approval | nothing running |
+| `failed`/`not_executed` | idempotent no-op | unchanged | nothing running |
+| `cancelled` | idempotent | unchanged, `200` | nothing running |
+
+### 12.3 Rules
+
+- Cancellation is **idempotent**: cancelling an already-cancelled generation returns `200` and changes nothing.
+- Cancellation is **owner-scoped**; a non-owner receives `404`, identical to a nonexistent id.
+- Cancellation is **audited**: actor, generation id, prior status, timestamp.
+- Cancellation **does not delete** produced artifacts. Deleting evidence of a cancelled run would make the
+  history unusable for review; artifacts are retained and marked non-approvable.
+- Cancellation **does not** modify `worker_jobs` schema (FR-038). The durable job is neutered by the generation
+  record the worker re-reads before each side effect.
+- A cancelled generation MUST NOT become `ready` afterwards; a late worker completion is discarded and recorded
+  as a superseded finish.
+
+### 12.4 Race that must be tested
+
+The dangerous interleaving is: worker finishes successfully **at the same moment** the owner cancels. Required
+test: with the completion write and the cancel request racing, the final state is deterministic —
+`cancelled` — and no `ready` artifact is published as approvable. This exercises the fenced update directly and
+is the cancellation analogue of the sandbox-unavailable preview test: it targets the one transition that would
+silently defeat the owner's intent.
+
+---
+
+## 13. End-to-end acceptance scenarios (gate for declaring M1 complete — FR-039)
+
+M1 is not complete until both PRs are merged **and** these pass end to end:
+
+1. **A1 — Authoring**: a specification that no template family can express, acknowledged under Feature 003,
+   generates a project whose files are real source, listed and readable through the API.
+2. **A2 — Execution truth**: the same project's build outcome is `passed` with real sandbox output, or the run
+   reports `failed`/`not_executed` — never `passed` without execution (forced-unavailability variant included).
+3. **A3 — Durable acceptance**: killing the process immediately after `202` leaves a generation that a restarted
+   worker still completes; an enqueue failure returns `503` and never a `queued` ghost.
+4. **A4 — Idempotency**: replaying the same `operation_key` yields one generation and one job.
+5. **A5 — Cancellation**: cancelling at each status produces the §12.2 result, including the completion race.
+6. **A6 — Bounded repair**: a permanently failing project stops at the cap with every attempt recorded, and the
+   cap holds under concurrent writers (SQLite; PostgreSQL where configured).
+7. **A7 — Inspection**: files, history and diffs reflect actual content, and a second owner sees `404`
+   everywhere.
+8. **A8 — Preview**: the app boots in the sandbox, is relayed loopback-only, expires at 300 s, cleans up on
+   expiry/cancel/failure, and reports explicit unavailability instead of falling back to host execution.
+9. **A9 — No regression**: deterministic template output stays byte-identical; the full matrix is green with
+   skips reported as skips.

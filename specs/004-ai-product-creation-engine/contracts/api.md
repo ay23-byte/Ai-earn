@@ -7,8 +7,10 @@ Additive routes on the existing workspace API, under the existing prefix `/api/v
 **Envelope** (verified in `workspace_api.py:1293`, not assumed):
 
 ```json
-{"ok": true,  "data": {…}, "error": null}
-{"ok": false, "data": null, "error": {"code": "…", "message": "…"}}
+{"ok": true,  "data": {"<resource>": "<payload>"}, "error": null}
+```
+```json
+{"ok": false, "data": null, "error": {"code": "<code>", "message": "<message>"}}
 ```
 
 Auth: the existing session-bound authorized transaction. Ownership is resolved server-side; **no
@@ -29,23 +31,57 @@ Request AI-authored generation for the **acknowledged** revision.
 `mode` is `ai` (M1). `template` is **not** accepted here — it remains the existing factory path, and adding a
 second way to request it would create two paths to the same artifact.
 
+**Durability precondition (D3, FR-032).** `202` is returned only after **both** the generation record and its
+durable worker job are committed in the same store. The status in the body is **read back from the persisted
+row**, never a literal echoed by the handler.
+
 **202 Accepted**
 
 ```json
 {"ok": true,
  "data": {"generation_id": "…32 hex…",
           "status": "queued",
+          "job": {"job_type": "product_generation", "enqueued": true},
           "specification_id": "…", "revision_id": "…", "revision_hash": "…64 hex…",
-          "mode": "local", "provider": "ollama", "model": "…", "verified": false},
+          "mode": "local", "provider": "ollama", "model": "…", "verified": false,
+          "replayed": false},
  "error": null}
 ```
 
-`202` reflects that generation is queued work, not synchronous. It is a **new status for this surface** (§6).
+`202` reflects that generation is durably queued work, not synchronous. It is a **new status for this surface**
+(§9). A caller MUST be able to `GET /generation/{generation_id}` immediately after the `202` and see `queued`
+before any worker has started (FR-033).
 
-**Status codes**: `202` queued · `200` idempotent replay for the same `operation_key` · `400` malformed
-request · `404` not found / not owner · `409` `generation_revision_not_acknowledged` (the acknowledged revision
-is not the current one) · `409` `generation_provider_unavailable` · `422` `generation_mode_unsupported` (e.g.
-`template`) · `503` workspace unavailable.
+**Idempotent replay** — identical `operation_key` *and* identical request hash:
+
+```json
+{"ok": true,
+ "data": {"generation_id": "…the original id…", "status": "generating",
+          "replayed": true, "job": {"job_type": "product_generation", "enqueued": false}},
+ "error": null}
+```
+
+Returns **200**, the **original** `generation_id`, the current persisted status, and creates neither a second
+generation nor a second job (FR-034). A replay with the same `operation_key` but a **different** request hash is
+a conflict, not an accept.
+
+**Enqueue failure** — nothing is committed:
+
+```json
+{"ok": false, "data": null,
+ "error": {"code": "generation_enqueue_failed",
+           "message": "The generation request could not be durably queued; no generation was created."}}
+```
+
+**Status codes**: `202` accepted · `200` idempotent replay · `400` malformed request · `404` not found / not
+owner · `409` `generation_revision_not_acknowledged` · `409` `generation_provider_unavailable` ·
+`409` `operation_key_conflict` (same key, different payload) · `422` `generation_mode_unsupported` ·
+`503` `generation_enqueue_failed` · `503` workspace unavailable.
+
+**Contract rules**
+- A `queued` status MUST NEVER be observable without a durable job. If enqueue fails, the response is `503` and
+  no generation row exists.
+- `202` does not imply work started, only that work is durably accepted.
 
 ---
 
@@ -69,9 +105,12 @@ Failure variant — the two are **distinct and must not be conflated**:
 
 ```json
 {"ok": true,
- "data": {"generation_id": "…", "status": "not_executed", "build": {"outcome": "not_executed", …},
+ "data": {"generation_id": "…", "status": "not_executed",
+          "build": {"outcome": "not_executed", "attempts": 0, "duration_ms": null,
+                    "sandbox": "unavailable"},
           "failure": {"code": "sandbox_unavailable",
-                      "message": "Execution isolation is not available on this host; the project was validated but not executed."}},
+                      "message": "Execution isolation is not available on this host; the project was validated but not executed."},
+          "files": {"count": 18, "total_bytes": 61234}},
  "error": null}
 ```
 
@@ -177,7 +216,54 @@ true`. Both generations must belong to the caller and to the same specification.
 
 ---
 
-## 7. Status-code novelty (verified, not assumed)
+## 7. `POST /generation/{generation_id}/cancel`
+
+Owner-facing cancellation (FR-036..FR-038). Externally available, not internal-only: a generation consumes
+provider quota and a sandbox CPU budget, so being unable to stop it means being unable to control spend.
+
+**Request**
+
+```json
+{"operation_key": "…8-128 chars…"}
+```
+
+**200**
+
+```json
+{"ok": true,
+ "data": {"generation_id": "…", "status": "cancelling", "previous_status": "building",
+          "cancelled": true, "artifacts_retained": true},
+ "error": null}
+```
+
+**State rules** (mirrors `agent_hub.cancel_job`, `agent_hub.py:620`)
+
+| Previous status | Returned status | Meaning |
+|---|---|---|
+| `queued` | `cancelled` | terminal immediately; the durable job is never meaningfully started |
+| `planning` / `generating` / `validating` / `building` / `repairing` | `cancelling` | worker observes at heartbeat and aborts before its next side effect |
+| `ready` | `cancelled` | artifacts retained, marked non-approvable |
+| `failed` / `not_executed` | unchanged | idempotent no-op |
+| `cancelled` | `cancelled` | idempotent replay, `200` |
+
+**Status codes**: `200` cancelled or idempotent replay · `400` malformed request · `404` not found / not owner ·
+`409` `generation_not_cancellable` (a terminal-success state that cannot be withdrawn under the approval rules).
+
+**Contract rules**
+- Owner-scoped and audited (actor, generation id, prior status, timestamp).
+- Idempotent: cancelling twice changes nothing and still returns `200`.
+- **Does not delete artifacts.** Cancelling destroys nothing that was produced; those artifacts simply cannot be
+  approved. Deleting them would erase review evidence.
+- A cancelled generation MUST NOT later become `ready`. A late worker completion is discarded and recorded as a
+  superseded finish. This is enforced by the existing fenced completion predicate
+  (`WHERE … AND status='leased'`) plus a re-read of the generation record before each side effect.
+- No `worker_jobs` schema change is made (FR-038).
+- **Race requirement**: cancelling while a successful completion is in flight resolves deterministically to
+  `cancelled` (test in `spec.md` §12.4).
+
+---
+
+## 8. Status-code novelty (verified, not assumed)
 
 | Status | Prior usage on this surface | Introduced here? |
 |---|---|---|
@@ -191,7 +277,7 @@ No existing status code, message, or error `code` string changes.
 
 ---
 
-## 8. Error-type surface — the dispatch trap
+## 9. Error-type surface — the dispatch trap
 
 The workspace API classifies by **name**, not MRO:
 
@@ -217,17 +303,21 @@ Required narrow types, each added to the dispatch set in the same commit:
 | `PreviewUnavailable` | `ProductFactoryError`* | isolation unavailable for preview | 503 | `preview_unavailable` |
 | `PreviewLimit` | `ProductFactoryError`* | owner already has a live preview | 429 | `preview_limit` |
 | `DiffGenerationMismatch` | `ProductSpecificationError` | generations from different specs | 409 | `diff_generation_mismatch` |
+| `GenerationEnqueueFailed` | `ProductFactoryError`* | durable enqueue failed inside acceptance | 503 | `generation_enqueue_failed` |
+| `OperationKeyConflict` | `ProductSpecificationError` | same `operation_key`, different request hash | 409 | `operation_key_conflict` |
+| `GenerationNotCancellable` | `ProductSpecificationError` | terminal-success state cannot be withdrawn | 409 | `generation_not_cancellable` |
 
-\* `PreviewUnavailable`/`PreviewLimit` subclass `ProductFactoryError` because preview is a factory-adjacent
-capability; both must still be listed by name, since the existing `{"ProductFactoryError", "ArtifactStoreError"}`
-branch maps to `400` and would otherwise misclassify `503`/`429` as `400`.
+\* `PreviewUnavailable`, `PreviewLimit` and `GenerationEnqueueFailed` subclass `ProductFactoryError` because
+they are factory-adjacent; all three must still be listed by name, since the existing
+`{"ProductFactoryError", "ArtifactStoreError"}` branch maps to `400` and would otherwise misclassify a `503` or
+`429` as `400`.
 
 **Verification requirement**: a test asserts every type above maps to its documented status through
 `workspace_api`, so a future rename or an omitted set entry fails CI rather than silently degrading to `503`.
 
 ---
 
-## 9. Contract-level guarantees
+## 10. Contract-level guarantees
 
 1. **No route here publishes, deploys, or charges.** Approval and publication remain on existing paths.
 2. `verified` is `false` on every AI generation; no request field can set it.
@@ -236,3 +326,26 @@ branch maps to `400` and would otherwise misclassify `503`/`429` as `400`.
 5. File routes never render generated content as HTML on this origin.
 6. Preview never falls back to host execution.
 7. Non-owner access returns `404` identically to nonexistent.
+8. `202` is never returned unless the generation **and** its durable job are committed; enqueue failure is `503`.
+9. Cancellation never deletes produced artifacts and never later yields `ready`.
+
+---
+
+## 11. Route inventory (authoritative count)
+
+The plan's first revision listed the routes in a table of seven while `tasks.md` said "six" — an inconsistency
+worth fixing at the source rather than restating a number in prose.
+
+| # | Method | Route | Section | PR |
+|---|---|---|---|---|
+| 1 | POST | `/product-specifications/{id}/generation` | §1 | B |
+| 2 | GET | `/generation/{id}` | §2 | B |
+| 3 | GET | `/generation/{id}/files` | §3 | B |
+| 4 | GET | `/generation/{id}/files/{path}` | §4 | B |
+| 5 | GET | `/generation/{id}/preview` | §5 | B |
+| 6 | GET | `/product-specifications/{id}/generations` | §6 | B |
+| 7 | GET | `/product-specifications/{id}/generations/{a}/diff/{b}` | §6 | B |
+| 8 | POST | `/generation/{id}/cancel` | §7 | B |
+
+**Eight routes total** (seven read/create plus cancellation). All eight belong to PR B; PR A exposes none,
+which is what makes its review about execution safety rather than surface area.

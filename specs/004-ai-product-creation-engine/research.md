@@ -162,3 +162,79 @@ justification rather than concealment for schema changes.
 - `simulated` output must never be described as production-ready.
 - Passing CI means the checks pass; it does not mean the generated products are commercially viable.
 - The unified lifecycle (request Phase 2) is M2 and will be `NOT_IMPLEMENTED` in the matrix for M1.
+
+---
+
+## R9. Is there a durable worker to accept a generation? (D3, correction 1)
+
+**Question**: `202 Accepted` is only honest if a restart does not lose the request. Is there a durable job store?
+
+**Observed** (`ai_earn/worker/cloud_worker.py`):
+- `enqueue_job` (`:403`) inserts into `worker_jobs` inside one transaction, validates `job_type` against
+  `SUPPORTED_JOB_TYPES` (`:24`, four values), rejects generic consent records as authorization, and audits the
+  enqueue.
+- `claim_next_job` (`:550`) leases with `FOR UPDATE … SKIP LOCKED` on PostgreSQL and an `IMMEDIATE` transaction
+  on SQLite, and recovers expired leases up to `max_attempts`.
+- `_finish_job_fenced` (`:724`) completes with `WHERE id=? AND owner_id=? AND lease_id=? AND status='leased'`,
+  returning `False` when the fence no longer holds.
+- `_run_job_action` (`:671`) already dispatches `product_build` to `ProductFactory.run_job` — a synchronous,
+  API-called path today.
+
+**Conclusions that changed the design**:
+1. A durable queue exists and is reusable, so `202` is legitimate — but only if the generation record **and** the
+   job are committed before the response. Hence FR-032 and the `503 generation_enqueue_failed` path.
+2. `product_generation` is **not** in `SUPPORTED_JOB_TYPES`, so the worker needs one added type and one branch.
+   That is an edit to shared code with four other tenants, so it is called out as a risk and bounded: no schema
+   change to `worker_jobs`, existing job-type tests must stay green.
+3. The fenced completion is the mechanism that makes cancellation safe without a schema change (§R10).
+
+---
+
+## R10. Can cancellation be expressed without altering `worker_jobs`? (correction 2)
+
+**Observed**:
+- `worker_jobs` is created by `ensure_worker_schema()` (`:234`) with `CREATE TABLE IF NOT EXISTS` on a
+  **companion** SQLite file (`<state>.worker.sqlite3`) or the shared PostgreSQL database — it is **outside** the
+  migration chain entirely.
+- Its status `CHECK` lists six values and contains no `cancelled`.
+- `agent_hub.py` already implements cancellation for `local_agent_jobs` with a `cancelling` → `cancelled`
+  shape: `cancel_job` (`:620`) flips `queued`→`cancelled` and `leased`→`cancelling`; `heartbeat_job` (`:735`)
+  reports `cancelled: True`; `complete_job` (`:792`) computes
+  `final_status = "cancelled" if cur_status == "cancelling" else status`.
+
+**Conclusion**: adding `cancelled` to `worker_jobs` would require a table rebuild that the migration chain does
+not manage, on a table shared by four unrelated job types — a constitution I violation and a stability risk.
+Instead, cancellation is recorded on the **generation record** and enforced by (a) the worker re-reading it
+before each side effect and (b) the existing lease fence. This satisfies FR-036..FR-038 with no change to the
+shared table. The `agent_hub` implementation is reused as the *pattern*, not by sharing the table.
+
+**Chosen answer to correction 2**: cancellation is **externally available** (`POST /generation/{id}/cancel`),
+not internal-only. The justification for exposing it is that a generation spends provider quota and a sandbox
+CPU budget; hiding cancellation would leave the owner unable to control their own spend. It is one extra route,
+fully specified and tested, rather than an undocumented internal escape hatch.
+
+---
+
+## R11. Where is the atomic attempt cap actually enforced? (D1)
+
+**Question**: can "bounded repair" be proven under concurrency, on both backends?
+
+**Observed**:
+- SQLite state writes begin with `BEGIN IMMEDIATE` (`auth_storage.py:141`), so the write lock is taken before
+  the read — a conditional insert is serialised by the engine, not by Python.
+- PostgreSQL exposes `pg_advisory_xact_lock` already in use (`postgres_backend.py:301`) for the pilot
+  registration path, giving a precedent for transaction-scoped serialisation.
+- `worker_jobs` models `attempts`/`max_attempts` as columns protected by the claim predicate — the established
+  repository pattern is to enforce bounds in the database, not in Python.
+- PostgreSQL schema is compiled by `build_postgres_schema()` with `state_version=LATEST_SCHEMA_VERSION`, and
+  `tests/test_pr105_postgres_persistence.py:173` asserts **exactly 86** state tables.
+
+**Conclusions**:
+1. The cap must be a `UNIQUE(generation_id, attempt_number)` constraint plus a conditional insert, not a Python
+   `max()+1`. Otherwise a race produces an extra attempt and "bounded" is unproven.
+2. v38 costs more than one file: `LATEST_SCHEMA_VERSION`, `migrate_to_v38`, `postgres_schema.py`, and the 86→87
+   table count. Recording the exact line numbers now prevents a late CI failure being "fixed" by relaxing the
+   parity assertion.
+3. **Asymmetry found and not smoothed over**: `backup_to` is a `StateStorage` method; `postgres_backend.py`
+   contains no application-level backup. So backup-before-migration is a SQLite guarantee only. For PostgreSQL
+   the mitigating fact is that v38 is create-only, bounding rollback to `DROP TABLE`.
