@@ -109,6 +109,21 @@ _PLACEHOLDER_LEAK_RE = re.compile(r"\b(?:TODO|FIXME|TBD|XXX|LOREM\s+IPSUM|PLACEH
 
 
 class ProductFactoryError(Exception):
+    """A factory operation was refused or could not proceed."""
+
+
+class FitGateRefusal(ProductFactoryError):
+    """Generation refused because the disclosed fit is not validly acknowledged.
+
+    Carries a stable ``code`` so the refusal is distinguishable from any generic
+    factory validation error (FR-023), and so the API can surface it without
+    matching on message text.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
     """Invalid specification, QA failure, or unsafe path."""
 
 
@@ -1155,6 +1170,105 @@ def _factory_payload_from_specification(
     return payload
 
 
+_FIT_ACKNOWLEDGED = "fit_acknowledged"
+
+
+def _current_blocking_fit(model: Any) -> dict[str, dict[str, str]]:
+    """Return the blocking set for ``model`` or refuse the generation.
+
+    Fails closed: any error, or an evaluation that is not evaluable, refuses
+    rather than defaulting to "fully supported" (FR-027). Nothing here can
+    invent a fit — a missing evaluator is a refusal, not an empty blocking set.
+    """
+    from .product_fit import (
+        FitEvaluationMalformed,
+        FitEvaluationUnavailable,
+        evaluate_fit,
+        to_acknowledgment_fit,
+    )
+    from .product_specifications import _normalize_current_fit
+
+    try:
+        evaluation = evaluate_fit(model)
+        if evaluation.get("evaluable") is not True:
+            raise FitGateRefusal(
+                "fit_evaluation_unavailable",
+                "Fit evaluation is unavailable for this revision, so generation cannot proceed.",
+            )
+        return _normalize_current_fit(to_acknowledgment_fit(evaluation))
+    except FitGateRefusal:
+        raise
+    except FitEvaluationUnavailable as exc:
+        raise FitGateRefusal("fit_evaluation_unavailable", str(exc)) from exc
+    except FitEvaluationMalformed as exc:
+        raise FitGateRefusal("fit_evaluation_malformed", str(exc)) from exc
+    except Exception as exc:  # fail closed on anything unexpected
+        raise FitGateRefusal(
+            "fit_evaluation_malformed",
+            "The fit evaluation could not be determined, so generation is refused.",
+        ) from exc
+
+
+def _require_acknowledged_fit(
+    conn: Any,
+    owner: str,
+    *,
+    specification_id: str,
+    revision_id: str,
+    content_hash: str,
+    model: Any,
+) -> None:
+    """Enforce the generation gate for this exact revision.
+
+    A fully supported revision needs no acknowledgment. A blocking revision needs
+    a stored acknowledgment whose confirmed details still equal the current
+    blocking set for the same revision and hash, so editing the specification
+    re-blocks generation (FR-021, FR-024).
+    """
+    blocking = _current_blocking_fit(model)
+    if not blocking:
+        return
+    row = conn.execute(
+        "SELECT content_hash, details_json FROM product_specification_events "
+        "WHERE owner_id=? AND specification_id=? AND revision_id=? AND event_type=? "
+        "ORDER BY id DESC LIMIT 1",
+        (owner, specification_id, revision_id, _FIT_ACKNOWLEDGED),
+    ).fetchone()
+    if row is None:
+        raise FitGateRefusal(
+            "fit_acknowledgement_required",
+            "This revision has disclosed fit gaps that the owner has not acknowledged.",
+        )
+    if not hmac.compare_digest(str(row["content_hash"]), content_hash):
+        raise FitGateRefusal(
+            "fit_acknowledgement_stale",
+            "The acknowledgment does not cover the current specification revision.",
+        )
+    try:
+        details = json.loads(row["details_json"])
+        acknowledged = details["acknowledged"]
+    except (TypeError, ValueError, KeyError) as exc:
+        raise FitGateRefusal(
+            "fit_acknowledgement_stale",
+            "The stored fit acknowledgment is unreadable, so generation is refused.",
+        ) from exc
+    if details.get("confirmed") is not True:
+        raise FitGateRefusal(
+            "fit_acknowledgement_stale",
+            "The stored fit acknowledgment was not owner-confirmed.",
+        )
+    submitted = {
+        entry["requirement_id"]: {"status": entry["status"], "missing": entry["missing"]}
+        for entry in acknowledged
+        if isinstance(entry, dict) and set(entry) >= {"requirement_id", "status", "missing"}
+    }
+    if submitted != blocking:
+        raise FitGateRefusal(
+            "fit_acknowledgement_stale",
+            "The acknowledged fit no longer matches the current fit evaluation; re-acknowledge before generating.",
+        )
+
+
 class ProductFactory:
     """Deterministic artifact factory gated by an owner-approved specification revision."""
 
@@ -1240,6 +1354,14 @@ class ProductFactory:
         ).fetchone()
         if approval is None or approval["event_type"] != "revision_approved" or not hmac.compare_digest(approval["content_hash"], expected_hash):
             raise ProductFactoryError("Explicit owner approval of this exact specification revision is required.")
+        _require_acknowledged_fit(
+            conn,
+            owner,
+            specification_id=specification_id,
+            revision_id=revision_id,
+            content_hash=revision["content_hash"],
+            model=model,
+        )
         return root, revision, model
 
     def create_job(

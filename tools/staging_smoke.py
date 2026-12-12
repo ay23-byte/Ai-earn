@@ -150,6 +150,43 @@ def run_smoke(base_url: str, *, origin: str | None = None) -> dict[str, Any]:
         headers={**headers_a, "Idempotency-Key": f"sspec-approve-{suffix}"},
     )
     assert st == 200, f"Approve product specification failed: {st} {approval_response}"
+
+    # Generation is gated on the owner confirming the disclosed fit. Read the
+    # disclosure, then acknowledge exactly what it reports. The smoke must drive
+    # the real control rather than skip it, otherwise it would prove nothing
+    # about the gate it exercises.
+    st, fit_response = _request_json(
+        opener_a,
+        "GET",
+        f"{base}/api/v1/workspace/product-specifications/{specification['id']}/fit",
+        headers=headers_a,
+    )
+    assert st == 200, f"Read fit evaluation failed: {st} {fit_response}"
+    disclosed = fit_response["data"]["fit"]
+    blocking = [
+        {
+            "requirement_id": item["requirement_id"],
+            "status": item["status"],
+            "missing": item["missing"],
+        }
+        for item in disclosed["requirements"]
+        if item["status"] in ("partially_supported", "unsupported")
+    ]
+    if blocking:
+        st, ack_response = _request_json(
+            opener_a,
+            "POST",
+            f"{base}/api/v1/workspace/product-specifications/{specification['id']}/fit/acknowledge",
+            payload={
+                "revision_id": disclosed["revision_id"],
+                "content_hash": disclosed["revision_hash"],
+                "blocking_requirements": blocking,
+                "confirmed": True,
+            },
+            headers={**headers_a, "Idempotency-Key": f"sspec-fit-ack-{suffix}"},
+        )
+        assert st == 201, f"Acknowledge disclosed fit failed: {st} {ack_response}"
+
     st, fjob = _request_json(
         opener_a,
         "POST",

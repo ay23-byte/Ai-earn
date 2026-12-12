@@ -47,9 +47,17 @@ class FitAcknowledgmentMismatch(ProductSpecificationError):
     persisted. ``mismatches`` names each diverging field (FR-008a).
     """
 
-    def __init__(self, message: str, mismatches: list[dict[str, str]]) -> None:
+    def __init__(
+        self,
+        message: str,
+        mismatches: list[dict[str, str]],
+        revision_hash: str = "",
+    ) -> None:
         super().__init__(message)
         self.mismatches = mismatches
+        # Published in the 422 body so the caller can re-render the current fit
+        # without a second round trip (contracts §3).
+        self.revision_hash = revision_hash
 
 
 def _id(value: Any, name: str) -> str:
@@ -1255,6 +1263,107 @@ class ProductSpecificationEngine:
             self._audit(conn, now, owner, "product_specification_rejected", ident)
         return self.get(token, ident)
 
+    def fit_evaluation(
+        self, token: str, specification_id: str, *, revision_id: str | None = None
+    ) -> dict[str, Any]:
+        """Return the deterministic fit evaluation for a revision (FR-011).
+
+        Owner-scoped: the revision is loaded inside the authorized transaction,
+        so a caller cannot evaluate another owner's specification. Pure and
+        read-only — nothing is written and selection is untouched (FR-009).
+        """
+        from .product_fit import evaluate_fit
+
+        ident = _id(specification_id, "specification_id")
+        rev_id = _id(revision_id, "revision_id") if revision_id is not None else None
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            self._version(conn)
+            root = self._root(conn, owner, ident)
+            if rev_id is None:
+                current = self._current_revision(conn, owner, ident, root["current_revision_number"])
+            else:
+                current = conn.execute(
+                    "SELECT * FROM product_specification_revisions "
+                    "WHERE id=? AND owner_id=? AND specification_id=?",
+                    (rev_id, owner, ident),
+                ).fetchone()
+                if current is None:
+                    raise AccessDenied("Access denied.")
+            model, _generation, _legacy = self._load_revision_snapshot(current)
+            evaluation = evaluate_fit(
+                model,
+                revision_id=current["id"],
+                revision_hash=current["content_hash"],
+            )
+        evaluation["specification_id"] = ident
+        return evaluation
+
+    def fit_proposal(
+        self, token: str, specification_id: str, *, revision_id: str | None = None
+    ) -> dict[str, Any]:
+        """Return an AI *proposal* for the fit of a revision (FR-031).
+
+        Advisory only. The deterministic evaluation is computed first and the
+        proposal is bounded by it, so a proposal can never widen what the product
+        can deliver, and it is never verified. With no provider configured the
+        result is an explicit unavailable outcome rather than a substitute
+        classification (FR-033).
+        """
+        from .product_fit import to_proposal, unavailable_proposal
+
+        evaluation = self.fit_evaluation(token, specification_id, revision_id=revision_id)
+        if self._draft_generator is None:
+            return unavailable_proposal(evaluation, "No AI provider is configured.")
+        schema_hint = '{"requirements": [{"requirement_id": "...", "status": "...", "reason": "..."}]}'
+        prompt = (
+            "Classify each requirement of this product specification against what the selected "
+            "template can deliver. Reply with JSON matching " + schema_hint + ". "
+            "Only claim 'supported' when the template demonstrates it.\n"
+            + json.dumps(
+                {
+                    "template_id": evaluation["template_id"],
+                    "requirements": [
+                        {"requirement_id": item["requirement_id"], "text": item["text"]}
+                        for item in evaluation["requirements"]
+                    ],
+                }
+            )
+        )
+        try:
+            result = self._draft_generator(token, prompt)
+        except Exception as exc:  # provider failure is an outcome, not a crash
+            return unavailable_proposal(evaluation, f"The AI provider failed: {type(exc).__name__}.")
+        provider_info = result.get("provider_info", {}) if isinstance(result, Mapping) else {}
+        if not isinstance(provider_info, Mapping):
+            provider_info = {}
+        output = _parse_model_output(result)
+        if output is None:
+            return unavailable_proposal(
+                evaluation, "The AI provider returned no structured proposal."
+            )
+        entries = output.get("requirements")
+        if not isinstance(entries, list):
+            return unavailable_proposal(
+                evaluation, "The AI provider proposal did not contain a requirement list."
+            )
+        return to_proposal(
+            evaluation,
+            entries,
+            provider=str(provider_info.get("provider") or "unknown_provider")[:64],
+            generation_mode=str(provider_info.get("mode") or "model_structured")[:64],
+        )
+
+    def set_fit_evaluator_from_module(self) -> None:
+        """Install this module's evaluator as the engine's fit source.
+
+        Uses the seam PR #140 introduced. The adapter produces the shape
+        ``_normalize_current_fit`` accepts; the raw evaluation is never handed
+        to it directly.
+        """
+        from .product_fit import evaluate_fit, to_acknowledgment_fit
+
+        self.set_fit_evaluator(lambda model: to_acknowledgment_fit(evaluate_fit(model)))
+
     def fit_acknowledgment(
         self, token: str, specification_id: str, *, revision_id: str | None = None
     ) -> dict[str, Any] | None:
@@ -1338,6 +1447,8 @@ class ProductSpecificationEngine:
                 "blocking_requirements": expected,
             },
         )
+        from .product_fit import FitEvaluationUnavailable, FitRevisionStale
+
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             self._version(conn)
             existing = _operation_event(conn, owner, key, digest)
@@ -1351,11 +1462,11 @@ class ProductSpecificationEngine:
             current = self._current_revision(conn, owner, ident, root["current_revision_number"])
             # Stale revision is a distinct, non-retryable-until-reload failure.
             if current["id"] != rev_id or not hmac.compare_digest(current["content_hash"], content_hash):
-                raise ProductSpecificationError(
+                raise FitRevisionStale(
                     "The specification changed; reload and review the current revision before acknowledging."
                 )
             if self._fit_evaluator is None:
-                raise ProductSpecificationError(
+                raise FitEvaluationUnavailable(
                     "Fit evaluation is unavailable, so no fit can be acknowledged."
                 )
             model, _generation, _legacy = self._load_revision_snapshot(current)
@@ -1365,6 +1476,7 @@ class ProductSpecificationEngine:
                 raise FitAcknowledgmentMismatch(
                     "The acknowledged fit no longer matches the current fit evaluation.",
                     mismatches,
+                    revision_hash=current["content_hash"],
                 )
             self._insert_event(
                 conn,

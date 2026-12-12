@@ -404,6 +404,41 @@ def run_phase5_rehearsal(
         headers={**headers_a, "Idempotency-Key": f"p5-spec-approve-{suffix}"},
     )
     assert st == 200, f"Specification approval failed: {st} {spec_approval}"
+
+    # Generation is gated on the owner confirming the disclosed fit, so the
+    # rehearsal acknowledges what the disclosure reports rather than bypassing it.
+    st, fit_response = _request_json(
+        opener_a,
+        "GET",
+        f"{base}/api/v1/workspace/product-specifications/{specification['id']}/fit",
+        headers=headers_a,
+    )
+    assert st == 200, f"Fit evaluation failed: {st} {fit_response}"
+    disclosed = fit_response["data"]["fit"]
+    blocking = [
+        {
+            "requirement_id": item["requirement_id"],
+            "status": item["status"],
+            "missing": item["missing"],
+        }
+        for item in disclosed["requirements"]
+        if item["status"] in ("partially_supported", "unsupported")
+    ]
+    if blocking:
+        st, ack_response = _request_json(
+            opener_a,
+            "POST",
+            f"{base}/api/v1/workspace/product-specifications/{specification['id']}/fit/acknowledge",
+            payload={
+                "revision_id": disclosed["revision_id"],
+                "content_hash": disclosed["revision_hash"],
+                "blocking_requirements": blocking,
+                "confirmed": True,
+            },
+            headers={**headers_a, "Idempotency-Key": f"p5-spec-fit-ack-{suffix}"},
+        )
+        assert st == 201, f"Fit acknowledgment failed: {st} {ack_response}"
+
     st, fjob = _request_json(
         opener_a,
         "POST",

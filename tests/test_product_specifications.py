@@ -35,7 +35,12 @@ from ai_earn.product_specification_model import (
     legacy_revision_hash,
     ProductSpecificationValidationError,
 )
-from ai_earn.product_specifications import ProductSpecificationEngine, ProductSpecificationError
+from ai_earn.product_fit import to_acknowledgment_fit
+from ai_earn.product_specifications import (
+    ProductSpecificationEngine,
+    ProductSpecificationError,
+    _normalize_current_fit,
+)
 from ai_earn.products import Products
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage, StateStorageError, _check_integrity
 from ai_earn.storage.artifact_store import InMemoryArtifactStore
@@ -215,6 +220,7 @@ class ProductSpecificationTests(unittest.TestCase):
             research_engine=self.research,
             product_factory=self.factory,
         )
+        self.engine.set_fit_evaluator_from_module()
 
     def _create(self, *, product_type: str = "website_asset", key: str = "spec_create_case", product_id: str | None = None) -> dict:
         return self.engine.create(
@@ -222,6 +228,34 @@ class ProductSpecificationTests(unittest.TestCase):
             idea="Create a practical study planner for high-school students with quizzes and weekly progress tracking.",
             product_type=product_type,
             product_id=self.product_id if product_id is None else product_id,
+            operation_key=key,
+        )
+
+    def _acknowledge(self, specification: dict, *, key: str) -> dict:
+        """Confirm the disclosed fit for this revision.
+
+        Generation now requires this for any blocking revision, so tests that
+        exercise the generation path acknowledge first rather than the control
+        being bypassed. A fully supported revision needs no acknowledgment and is
+        returned unchanged.
+        """
+        from ai_earn.product_fit import to_acknowledgment_fit
+        from ai_earn.product_specifications import _normalize_current_fit
+
+        fit = self.engine.fit_evaluation(self.alice, specification["id"])
+        blocking = _normalize_current_fit(to_acknowledgment_fit(fit))
+        if not blocking:
+            return specification
+        return self.engine.acknowledge_fit(
+            self.alice,
+            specification["id"],
+            revision_id=specification["revision_id"],
+            content_hash=specification["content_hash"],
+            blocking_requirements=[
+                {"requirement_id": requirement_id, **entry}
+                for requirement_id, entry in blocking.items()
+            ],
+            confirmed=True,
             operation_key=key,
         )
 
@@ -576,6 +610,7 @@ class ProductSpecificationTests(unittest.TestCase):
         legacy_factory_spec = self.engine.get(self.alice, approved_spec["id"])
         self.assertEqual(legacy_factory_spec["content_hash"], legacy_factory_hash)
         approved = self._approve(legacy_factory_spec, key="spec_legacy_hash_factory_approve")
+        approved = self._acknowledge(approved, key="spec_legacy_hash_factory_ack")
         queued = self.engine.queue_factory_job(
             self.alice,
             approved["id"],
@@ -766,6 +801,28 @@ class ProductSpecificationTests(unittest.TestCase):
             operation_key="spec_api_approve",
         )
         self.assertEqual(status, 200, approval)
+        # Generation requires the disclosed fit to be acknowledged first; the
+        # route refuses otherwise (contracts §4).
+        blocking_fit = _normalize_current_fit(
+            to_acknowledgment_fit(api.product_specifications.fit_evaluation(self.alice, item["id"]))
+        )
+        if blocking_fit:
+            status, acknowledged = api.dispatch(
+                "POST",
+                f"/api/v1/workspace/product-specifications/{item['id']}/fit/acknowledge",
+                self.alice,
+                {
+                    "revision_id": item["revision_id"],
+                    "content_hash": item["content_hash"],
+                    "blocking_requirements": [
+                        {"requirement_id": requirement_id, **entry}
+                        for requirement_id, entry in blocking_fit.items()
+                    ],
+                    "confirmed": True,
+                },
+                operation_key="spec_api_fit_ack",
+            )
+            self.assertEqual(status, 201, acknowledged)
         status, queued = api.dispatch(
             "POST",
             f"/api/v1/workspace/product-specifications/{item['id']}/factory-job",
@@ -854,6 +911,7 @@ class ProductSpecificationTests(unittest.TestCase):
                 operation_key="spec_factory_gate_unapproved",
             )
         approved = self._approve(spec, key="spec_factory_gate_approve")
+        approved = self._acknowledge(approved, key="spec_factory_gate_ack")
         job = self.engine.queue_factory_job(
             self.alice,
             approved["id"],
