@@ -1255,6 +1255,52 @@ class ProductSpecificationEngine:
             self._audit(conn, now, owner, "product_specification_rejected", ident)
         return self.get(token, ident)
 
+    def fit_evaluation(
+        self, token: str, specification_id: str, *, revision_id: str | None = None
+    ) -> dict[str, Any]:
+        """Return the deterministic fit evaluation for a revision (FR-011).
+
+        Owner-scoped: the revision is loaded inside the authorized transaction,
+        so a caller cannot evaluate another owner's specification. Pure and
+        read-only — nothing is written and selection is untouched (FR-009).
+        """
+        from .product_fit import FitEvaluationUnavailable, evaluate_fit
+
+        ident = _id(specification_id, "specification_id")
+        rev_id = _id(revision_id, "revision_id") if revision_id is not None else None
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            self._version(conn)
+            root = self._root(conn, owner, ident)
+            if rev_id is None:
+                current = self._current_revision(conn, owner, ident, root["current_revision_number"])
+            else:
+                current = conn.execute(
+                    "SELECT * FROM product_specification_revisions "
+                    "WHERE id=? AND owner_id=? AND specification_id=?",
+                    (rev_id, owner, ident),
+                ).fetchone()
+                if current is None:
+                    raise AccessDenied("Access denied.")
+            model, _generation, _legacy = self._load_revision_snapshot(current)
+            evaluation = evaluate_fit(
+                model,
+                revision_id=current["id"],
+                revision_hash=current["content_hash"],
+            )
+        evaluation["specification_id"] = ident
+        return evaluation
+
+    def set_fit_evaluator_from_module(self) -> None:
+        """Install this module's evaluator as the engine's fit source.
+
+        Uses the seam PR #140 introduced. The adapter produces the shape
+        ``_normalize_current_fit`` accepts; the raw evaluation is never handed
+        to it directly.
+        """
+        from .product_fit import evaluate_fit, to_acknowledgment_fit
+
+        self.set_fit_evaluator(lambda model: to_acknowledgment_fit(evaluate_fit(model)))
+
     def fit_acknowledgment(
         self, token: str, specification_id: str, *, revision_id: str | None = None
     ) -> dict[str, Any] | None:
@@ -1338,6 +1384,8 @@ class ProductSpecificationEngine:
                 "blocking_requirements": expected,
             },
         )
+        from .product_fit import FitEvaluationUnavailable, FitRevisionStale
+
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             self._version(conn)
             existing = _operation_event(conn, owner, key, digest)
@@ -1351,11 +1399,11 @@ class ProductSpecificationEngine:
             current = self._current_revision(conn, owner, ident, root["current_revision_number"])
             # Stale revision is a distinct, non-retryable-until-reload failure.
             if current["id"] != rev_id or not hmac.compare_digest(current["content_hash"], content_hash):
-                raise ProductSpecificationError(
+                raise FitRevisionStale(
                     "The specification changed; reload and review the current revision before acknowledging."
                 )
             if self._fit_evaluator is None:
-                raise ProductSpecificationError(
+                raise FitEvaluationUnavailable(
                     "Fit evaluation is unavailable, so no fit can be acknowledged."
                 )
             model, _generation, _legacy = self._load_revision_snapshot(current)

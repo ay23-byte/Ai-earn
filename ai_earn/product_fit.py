@@ -25,8 +25,9 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from .app_generator.selection import build_application_config
 from .app_generator.templates import get_template
+from .product_specifications import ProductSpecificationError
 
-class FitEvaluationError(ValueError):
+class FitEvaluationError(ProductSpecificationError):
     """Base for fit-specific failures. Subclasses are mapped explicitly in the API."""
 
 
