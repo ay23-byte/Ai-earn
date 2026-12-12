@@ -1,0 +1,205 @@
+# API Contracts: Fit Evaluation and Generation Gate
+
+**Feature**: 003-fit-evaluation-generation-gate | **Date**: 2026-12-11
+
+Two additive routes on the existing workspace API, plus a behaviour change inside the existing factory gate.
+Response envelopes follow the existing workspace convention (`ok`, `error`). All ownership is resolved
+server-side from the session; no client-supplied owner is accepted.
+
+Auth for every route below: the existing session-bound authorized transaction. Non-owner access is
+indistinguishable from a nonexistent specification.
+
+---
+
+## 1. `GET /product-specifications/{id}/fit`
+
+Returns the deterministic fit evaluation for the specification's **current** revision.
+
+**Query parameters**: `revision_id` (optional) — evaluate a specific revision instead of the current one.
+An unknown or non-owned revision is `404`, never a disclosure that it exists.
+
+**200**:
+
+```json
+{"ok": true,
+ "fit": {
+   "specification_id": "…32 hex…",
+   "revision_id": "…32 hex…",
+   "revision_hash": "…64 hex…",
+   "template_id": "online_course_platform",
+   "rationale": "This template includes private user workflows and role checks, so it uses the supported WSGI + SQLite full-stack profile.",
+   "evaluable": true,
+   "blocking": true,
+   "requirements": [
+     {"requirement_id": "req-1", "text": "Weekly study plan", "status": "supported",
+      "reason": "mapped to emitted workspace pages", "missing": "", "evidence": ["page:/learn"]},
+     {"requirement_id": "req-2", "text": "Quiz grading", "status": "partially_supported",
+      "reason": "coursework records exist", "missing": "Automatic grading and grade history are not emitted.",
+      "evidence": ["record_kind:coursework"]},
+     {"requirement_id": "req-3", "text": "Paid enrollment", "status": "unsupported",
+      "reason": "no payment capability is emitted for any template",
+      "missing": "All payment collection, checkout and settlement.", "evidence": []}
+   ],
+   "ai_assumptions": [], "unresolved": []}}}
+
+```
+
+**Status codes**: `200` · `404` not found / not owner · `409` no approved or evaluable revision ·
+`503` evaluation unavailable.
+
+**Contract rules**
+- Read-only: this route never writes, never changes selection, never changes generated output.
+- Deterministic: the same revision returns a byte-identical body.
+- A non-evaluable revision returns `evaluable: false` and is **not** reported as `blocking: false`
+  meaning *fully supported* — consumers must distinguish the two.
+
+---
+
+## 2. `POST /product-specifications/{id}/fit/proposal` *(optional, provider-backed)*
+
+Requests an AI proposal. Separate from §1 on purpose: evaluation must stay deterministic and offline
+(research R7).
+
+**Request**:
+
+```json
+{"revision_id": "…32 hex…", "operation_key": "…8-128 chars…"}
+```
+
+**200**:
+
+```json
+{"ok": true,
+ "proposal": {
+   "revision_id": "…", "revision_hash": "…",
+   "provider": "ollama", "generation_mode": "ollama",
+   "verified": false,
+   "unavailable": false,
+   "requirements": [ … same shape as FitRequirement, bounded by emitted capability … ]}}
+```
+
+**When no provider is configured — `200` with an explicit unavailable outcome** (not an error, and never a
+substituted classification):
+
+```json
+{"ok": true,
+ "proposal": {"unavailable": true,
+              "failure_reason": "No AI provider is configured.",
+              "provider": null, "generation_mode": null,
+              "verified": false, "requirements": []}}
+```
+
+**Status codes**: `200` (including the unavailable case) · `400` malformed request · `404` not found /
+not owner · `409` no current revision.
+
+**Contract rules**
+- `verified` is always `false`.
+- `provider` and `generation_mode` always name what was actually used, or are `null` when nothing was.
+- A proposal never satisfies §3's gate. It is input to owner confirmation, nothing more.
+- Provider failure, timeout, or schema-invalid output is surfaced as a labelled failure — never converted
+  into a classification.
+
+---
+
+## 3. `POST /product-specifications/{id}/fit/acknowledge`
+
+Records the owner's confirmation of the exact disclosed fit for an exact revision.
+
+**Request**:
+
+```json
+{"revision_id": "…32 hex…",
+ "content_hash": "…64 hex…",
+ "blocking_requirements": [
+   {"requirement_id": "req-2", "status": "partially_supported",
+    "missing": "Automatic grading and grade history are not emitted."},
+   {"requirement_id": "req-3", "status": "unsupported",
+    "missing": "All payment collection, checkout and settlement."}],
+ "confirmed": true,
+ "operation_key": "…8-128 chars…"}
+```
+
+**Strict validation (FR-015)** — compared field-by-field against the current fit:
+
+| Field | Rule | On violation |
+|---|---|---|
+| `revision_id` / `content_hash` | must equal the current revision | `409` |
+| requirement id set | must equal the current blocking set exactly | `422` |
+| `status` per entry | exact match (`partially_supported` ≠ `unsupported`) | `422` |
+| `missing` per entry | exact string equality, no normalisation | `422` |
+| unknown extra field or entry | rejected | `422` |
+
+Any violation is atomic: **nothing is persisted** — no event row, no audit row — and generation stays
+refused.
+
+**201** created · **200** idempotent replay (same `operation_key`) · **409** stale revision/hash ·
+**422** any field mismatch · **404** not found / not owner · **409** no current revision.
+
+**422 body** names each diverging field so the caller can re-render the current fit:
+
+```json
+{"ok": false, "error": {"code": "fit_acknowledgement_mismatch",
+ "revision_hash": "…64 hex…",
+ "mismatches": [
+   {"requirement_id": "req-2", "field": "status",
+    "submitted": "unsupported", "current": "partially_supported"}]}}
+```
+
+**Why 422 and not the existing 400**: the shared handler maps domain errors to `400`. FR-015 requires the
+mismatch to be *distinguishable* from a malformed request, so the owner can tell "your acknowledgment is out
+of date, reload the fit" from "your request was invalid". See plan Complexity Tracking.
+
+---
+
+## 4. Behaviour change: the existing generation gate
+
+This is the part that makes the disclosure a control rather than a consent screen. It is **not** a new route.
+
+Generation of an approved revision — via the existing factory job creation path — now requires, for the same
+`(specification_id, revision_id, content_hash)`:
+
+1. a `revision_approved` event *(already required today)*, and
+2. a `fit_acknowledged` event whose recorded classification set still matches the current evaluation.
+
+**Refusal** when (2) is missing for a blocking revision:
+
+```json
+{"ok": false, "error": {"code": "fit_acknowledgement_required",
+ "message": "This revision discloses undeliverable functionality. Acknowledge the fit before generating.",
+ "revision_hash": "…64 hex…"}}
+```
+
+**Refusal** when the stored acknowledgment no longer matches the current fit — e.g. after an edit, or after a
+template gained capability:
+
+```json
+{"ok": false, "error": {"code": "fit_acknowledgement_stale",
+ "message": "The acknowledged fit no longer matches the current fit evaluation.",
+ "mismatches": [ … same shape as §3 … ]}}
+```
+
+**Contract rules**
+- The check lives *inside* the existing revision-approval verification path, not beside it (FR-025). A caller
+  reaching the factory by any other route is refused too.
+- A revision with **no blocking requirements** generates with no acknowledgment (FR-026).
+- A **non-evaluable** revision is refused with `fit_evaluation_unavailable`, never treated as fully supported
+  (research R6).
+- Any error determining the current fit or the validity of an acknowledgment refuses generation — the gate
+  fails closed (FR-027).
+- Generation output for an unchanged specification is unchanged once the gate is satisfied (FR-028).
+
+---
+
+## Compatibility
+
+| Surface | Change |
+|---|---|
+| Existing `/product-specifications*` routes | unaffected; no response field removed or renamed |
+| Existing factory job creation | **behaviour change**: may now refuse with a new error code for blocking revisions |
+| Schema | **no change in this feature** (v37 is #140's) |
+| Generated artifacts | unchanged for the same specification |
+| Error envelope | unchanged; new `code` values added, existing ones untouched |
+
+The gate refusal is an intentional breaking behaviour change for one specific case — generating a blocking
+revision without acknowledgment — and it is the point of the feature. It is recorded here explicitly rather
+than shipped silently.
