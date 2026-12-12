@@ -361,6 +361,30 @@ class Phases5To8CloudE2EJourneysTests(unittest.TestCase):
                 headers={**hdr_a, "Idempotency-Key": "e2e-spec-approve-1"},
             )
             self.assertEqual(approval.status_code, 200, approval.text)
+            # Generation is gated on the owner confirming the disclosed fit.
+            fit = client_a.get(
+                f"/api/v1/workspace/product-specifications/{specification['id']}/fit",
+                headers=hdr_a,
+            )
+            self.assertEqual(fit.status_code, 200, fit.text)
+            disclosed = fit.json()["data"]["fit"]
+            blocking = [
+                {"requirement_id": i["requirement_id"], "status": i["status"], "missing": i["missing"]}
+                for i in disclosed["requirements"]
+                if i["status"] in ("partially_supported", "unsupported")
+            ]
+            if blocking:
+                ack = client_a.post(
+                    f"/api/v1/workspace/product-specifications/{specification['id']}/fit/acknowledge",
+                    json={
+                        "revision_id": disclosed["revision_id"],
+                        "content_hash": disclosed["revision_hash"],
+                        "blocking_requirements": blocking,
+                        "confirmed": True,
+                    },
+                    headers={**hdr_a, "Idempotency-Key": "e2e-spec-fit-ack-1"},
+                )
+                self.assertEqual(ack.status_code, 201, ack.text)
             fjob = client_a.post(
                 f"/api/v1/workspace/product-specifications/{specification['id']}/factory-job",
                 json={"revision_id": specification["revision_id"], "content_hash": specification["content_hash"]},

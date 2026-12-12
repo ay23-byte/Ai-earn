@@ -560,6 +560,30 @@ class TestCloudAPIFastAPI(unittest.TestCase):
                 headers={**headers_a, "Idempotency-Key": "fjob-spec-approve-a-1"},
             )
             self.assertEqual(approval_resp.status_code, 200, approval_resp.text)
+            # Generation is gated on the owner confirming the disclosed fit.
+            fit_resp = client_a.get(
+                f"/api/v1/workspace/product-specifications/{spec['id']}/fit",
+                headers=headers_a,
+            )
+            self.assertEqual(fit_resp.status_code, 200, fit_resp.text)
+            disclosed = fit_resp.json()["data"]["fit"]
+            blocking = [
+                {"requirement_id": i["requirement_id"], "status": i["status"], "missing": i["missing"]}
+                for i in disclosed["requirements"]
+                if i["status"] in ("partially_supported", "unsupported")
+            ]
+            if blocking:
+                ack_resp = client_a.post(
+                    f"/api/v1/workspace/product-specifications/{spec['id']}/fit/acknowledge",
+                    json={
+                        "revision_id": disclosed["revision_id"],
+                        "content_hash": disclosed["revision_hash"],
+                        "blocking_requirements": blocking,
+                        "confirmed": True,
+                    },
+                    headers={**headers_a, "Idempotency-Key": "fjob-spec-fit-ack-a-1"},
+                )
+                self.assertEqual(ack_resp.status_code, 201, ack_resp.text)
             fjob_resp = client_a.post(
                 f"/api/v1/workspace/product-specifications/{spec['id']}/factory-job",
                 json={"revision_id": spec["revision_id"], "content_hash": spec["content_hash"]},
