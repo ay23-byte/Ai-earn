@@ -4,9 +4,9 @@
 
 **Created**: 2026-12-11
 
-**Status**: Draft
+**Status**: Draft — corrected after review (C1–C4 applied)
 
-**Input**: User description: "Remaining M1 (Phases 2–4): fit evaluation, acknowledge route, generation gate." Base is merged `main` `65eb2c7`; PR #140 is a noted dependency, not an assumed foundation.
+**Input**: User description: "Remaining M1 (Phases 2–4): fit evaluation, acknowledge route, generation gate." Base is merged `main` `59aa6c5`, the PR #140 merge commit.
 
 ## Context and relationship to earlier work
 
@@ -24,10 +24,9 @@ specification does not reopen it; it formalises the design of the unbuilt slice 
 tasked, and reviewed on its own. Where the two disagree, 002 is authoritative and this document has a
 defect.
 
-**Dependency, not assumption.** The persistence layer that this feature reads and writes is delivered by
-PR #140 and is not on `main`. Nothing here may be implemented before #140 lands, because the acknowledgment
-record this feature gates on does not yet exist in the schema. This is recorded as a blocking dependency,
-not a design assumption.
+**Dependency resolved.** The persistence layer this feature reads and writes was delivered by PR #140 and is
+now on `main` at `59aa6c5`. This specification was re-verified against that merged code, not against the
+branch, and the resulting integration conflicts are recorded in the Clarifications below.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -218,6 +217,24 @@ confirm an explicit unavailable outcome with no substituted classification.
   → A: **Plan against #140's current shape**, and re-open the plan if that shape changes under review. The
   shape assumed is: a `fit_acknowledged` event type, an injected fit evaluator on the specification engine,
   and an `acknowledge_fit` persistence operation. Recorded as a risk, not as an established fact.
+
+### Post-merge verification (2026-12-11, against `main` `59aa6c5`)
+
+PR #140 was merged after this specification was first drafted. Re-verifying against the merged code — rather
+than the branch — surfaced two integration facts, both now encoded:
+
+- **The evaluator contract is not what the draft implied.** Merged `acknowledge_fit` calls
+  `self._fit_evaluator(model)` and its validator requires a **flat `list[dict]`** with `requirement_id`,
+  `status`, `missing`, raising `"Fit evaluation is malformed."` otherwise. This feature's `FitEvaluation` is a
+  richer dict. A thin adapter is therefore required and is now specified in `data-model.md` (C1), with its own
+  implementation task.
+- **A strict mismatch would have been reported as a server fault.** The workspace API classifies domain errors
+  by `type(exc).__name__`, and `FitAcknowledgmentMismatch` is not in that set on merged `main`, so a rejected
+  acknowledgment falls through to `503 workspace_unavailable`. Narrow error types and explicit 409/422 mapping
+  are now specified in `contracts/api.md` §5 (C2).
+
+Both are corrections to this specification, not changes to the merged implementation. The dependency is
+**resolved**, not pending.
 
 ## Requirements *(mandatory)*
 

@@ -4,8 +4,9 @@
 
 **Input**: Feature specification from `/specs/003-fit-evaluation-generation-gate/spec.md`
 
-**Base**: merged `main` `65eb2c7`. **Blocking dependency**: PR #140 (migration v37 + acknowledgment
-persistence), open and unmerged.
+**Base**: merged `main` **`59aa6c545ecf4fe93ee040ad21a67652deaf87fc`** (`59aa6c5`), the PR #140 merge commit.
+**Dependency**: PR #140 (migration v37 + acknowledgment persistence) is **merged**; this plan is written
+against its merged shape, verified by inspection of `59aa6c5`.
 
 ## Summary
 
@@ -123,7 +124,8 @@ for promoting fit out of the factory's inline keyword matching. No package, no s
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| **#140 unmerged and may change under review** | Plan and tasks describe an interface that could shift | Recorded as blocking dependency; the assumed shape is named explicitly in spec Clarifications; re-open plan if #140's shape changes. Its review comments are the trigger. |
+| **#140 merged in a shape that did not match this plan** | *Realized*, then corrected | #140 merged as `59aa6c5`. Inspection found the evaluator seam consumes a flat `list[dict]`, not `FitEvaluation`, and that `FitAcknowledgmentMismatch` is unmapped in the name-based API handler (would return 503). Both are now specified: adapter contract in `data-model.md` (C1), error taxonomy and mapping in `contracts/api.md` §5 (C2), with tasks T006a–c and T034–c. |
+| Evaluator seam drift in a future #140 follow-up | The adapter would silently stop matching | T001 now asserts the exact seam behaviour; T006b round-trips through `_normalize_current_fit` itself rather than a copy of its rules. |
 | Nearest-template matching may over-claim `supported` | Owner told a gap is fine when it is not | Evidence bound (FR-008) + conservative default to blocking when capability is not provable. Over-blocking is the safe direction. |
 | AI proposal drifts from reality | False confidence in classification | Evidence ceiling; always unverified; owner confirmation required; gate ignores proposals. |
 | Gate accidentally deployed as a parallel check | Bypassable via another route into the generator | FR-025: precondition must be *inside* `_approved_specification_snapshot`, and a test asserts a direct factory call is refused too. |

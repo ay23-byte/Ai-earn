@@ -1,6 +1,6 @@
 # Research: Fit Evaluation and Generation Gate
 
-**Feature**: 003-fit-evaluation-generation-gate | **Date**: 2026-12-11 | **Base**: `main` `65eb2c7`
+**Feature**: 003-fit-evaluation-generation-gate | **Date**: 2026-12-11 | **Base**: `main` `59aa6c5`
 
 Phase 0 decisions. Each records the question, the decision, the evidence from the repository, and what was
 rejected. This file resolves everything the plan marked unresolved; nothing here is marked

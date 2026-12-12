@@ -4,7 +4,8 @@
 **Prerequisites**: [plan.md](./plan.md), [spec.md](./spec.md), [research.md](./research.md),
 [data-model.md](./data-model.md), [contracts/api.md](./contracts/api.md)
 
-**Base**: merged `main` `65eb2c7`. **Blocking dependency**: PR #140 must be merged first — T001 verifies it.
+**Base**: merged `main` **`59aa6c545ecf4fe93ee040ad21a67652deaf87fc`** (`59aa6c5`), the PR #140 merge.
+T001 verifies the integration against that commit.
 
 **Format**: `[ID] [P?] [Story] Description → FR/SC` · `[P]` = parallelizable (different files, no incomplete
 dependency)
@@ -21,9 +22,15 @@ gate tests must be shown to fail before the gate exists.
 
 ## Phase 1: Setup
 
-- [ ] T001 Confirm PR #140 is merged into `main` and that `fit_acknowledged` is admitted by the
-  `product_specification_events` CHECK, and that `LATEST_SCHEMA_VERSION` is 37 in `ai_earn/state_storage.py`
-  → FR-029 (blocks everything; stop and report if absent, do not re-implement #140's work)
+- [ ] T001 Verify the merged PR #140 integration on the current `main` (expected base `59aa6c5`), asserting
+  each of: (a) `ai_earn/migrations/v37.py` exists and `fit_acknowledged` is admitted by the
+  `product_specification_events` CHECK; (b) `LATEST_SCHEMA_VERSION == 37` and `migrate_to_v37` is registered in
+  `ai_earn/state_storage.py`; (c) `acknowledge_fit` and `fit_acknowledgment` exist with the documented
+  signature and `fit_acknowledged` rows round-trip in `ai_earn/product_specifications.py`; (d) the injected
+  `fit_evaluator` seam exists and consumes a `list[dict]` per `data-model.md` (C1); (e) `workspace_api.py`
+  classifies domain errors by `type(exc).__name__` and does **not** yet map `FitAcknowledgmentMismatch` to 422
+  per `contracts/api.md` §5 (C2). Stop and report on any mismatch; never re-implement #140's work
+  → FR-029, C1, C2
 - [ ] T002 [P] Confirm baseline green: `python3 -m unittest tests.test_product_specifications
   tests.test_app_generator` in `tests/` → NFR constitution VII
 - [ ] T003 [P] Pin the archive hash of a fixed approved fixture specification so FR-028/SC-009 can prove
@@ -43,6 +50,16 @@ without it.
   emitted config and never a hand-maintained list, in `tests/test_product_fit.py` → FR-008, SC-003
 - [ ] T006 [P] Test: changing an emitted field (e.g. adding a `record_kind`) changes the derived capability
   with no second list edited, in `tests/test_product_fit.py` → FR-008, SC-003
+- [ ] T006a Implement `to_acknowledgment_fit(evaluation)` projecting `FitEvaluation` into the flat
+  `list[{requirement_id,status,missing}]` that PR #140's `_normalize_current_fit` consumes, raising
+  `FitEvaluationUnavailable` for a non-evaluable evaluation and `FitEvaluationMalformed` for an invalid entry,
+  in `ai_earn/product_fit.py` → FR-020, FR-027, data-model C1
+- [ ] T006b [P] Test: the adapter round-trips a valid evaluation into the exact shape #140 accepts (verified by
+  passing it through `_normalize_current_fit`), preserves order, keeps `supported` entries with empty
+  `missing`, and never re-sorts, in `tests/test_product_fit.py` → FR-001, data-model C1
+- [ ] T006c [P] Test: the adapter fails closed — non-evaluable evaluation, `None`, non-list, non-dict entry,
+  unknown status, and blocking entry with empty `missing` each raise rather than returning a clean list, in
+  `tests/test_product_fit.py` → FR-027, SC-005, data-model C1
 
 ---
 
@@ -125,8 +142,21 @@ generate (refused again).
 
 - [ ] T033 [US2] Implement `POST /product-specifications/{id}/fit/acknowledge` per contracts §3, in
   `ai_earn/workspace_api.py` → FR-013, FR-015, FR-018
-- [ ] T034 [US2] Map `FitAcknowledgmentMismatch` to HTTP 422 with per-field `mismatches` in the workspace error
-  handler, in `ai_earn/workspace_api.py` → FR-015, SC-007
+- [ ] T034 [US2] Add narrow error types `FitEvaluationUnavailable`, `FitEvaluationMalformed` and
+  `FitRevisionStale` (subclassing `ProductSpecificationError`, so no existing handler is weakened), and raise
+  `FitRevisionStale` in place of the plain error for stale revision/hash, in
+  `ai_earn/product_specifications.py` → FR-015, FR-020, FR-027, contracts §5
+- [ ] T034a [US2] Map all four fit error types by class name **before** the generic
+  `ProductSpecificationError` branch — `FitAcknowledgmentMismatch`→422 `fit_acknowledgement_mismatch`,
+  `FitEvaluationUnavailable`/`FitEvaluationMalformed`/`FitRevisionStale`→409 with their codes — leaving every
+  existing mapping untouched, in `ai_earn/workspace_api.py` → FR-015, FR-027, contracts §5
+- [ ] T034b [P] [US2] Test: a strict mismatch returns **422**, not 503 and not 400, proving the fall-through
+  defect is fixed; a stale hash returns 409 `fit_revision_stale`; an unavailable evaluation returns 409
+  `fit_evaluation_unavailable`; malformed evaluator output returns 409 `fit_evaluation_malformed`, in
+  `tests/test_product_specifications.py` → FR-015, FR-020, FR-027, SC-005, SC-007, contracts §5
+- [ ] T034c [P] [US2] Test: existing domain-error mappings are unweakened — a generic
+  `ProductSpecificationError` still returns 400 `domain_validation` and unaffected resources keep their prior
+  codes, in `tests/test_product_specifications.py` → contracts §5 (no regression)
 - [ ] T035 [US2] Add the acknowledgment precondition *inside* `_approved_specification_snapshot`, verifying the
   stored `fit_acknowledged` details still match the current evaluation, in `ai_earn/product_factory.py`
   → FR-022, FR-024, FR-025
@@ -199,21 +229,23 @@ generate (refused again).
 ## Dependencies
 
 ```
-T001 ─► T004 ─► T005/T006
+T001 ─► T004 ─► T005/T006 ─► T006a ─► T006b/T006c
 T001 ─► everything (PR #140 must be merged first)
 
 T004 ─► T015 ─► T016 ─► T017 ─► T018 ─► T019 ─► T020
 T015 ─► T021 (needs T003 fixture)
 T019 ─► T033 (acknowledge route needs the fit surface)
-T033/T034 ─► T035 ─► T036 ─► T037
+T006a ─► T019 (evaluator wiring) and ─► T033 (acknowledge projection)
+T033/T034 ─► T034a ─► T035 ─► T036 ─► T037
 T035 ─► T022..T032 (gate tests)
 T035 ─► T045 (proposal cannot satisfy gate)
 T047 ─► T048
 T052 ─► T053 ─► T054 ─► T056
 ```
 
-**Critical path**: T001 (dependency merged) → T004 (capability truth) → T015 (evaluation) → T033/T034
-(strict acknowledgment) → T035 (gate inside the approval path). Nothing in this feature is honest until
+**Critical path**: T001 (verify merged #140) → T004 (capability truth) → T015 (evaluation) → T006a (adapter
+into #140's shape) → T033/T034/T034a (strict acknowledgment + correct status codes) → T035 (gate inside the
+approval path). Nothing in this feature is honest until
 capability derives from emitted output, and nothing is enforcing until T035 lands.
 
 **Story independence**: US1 alone delivers the MVP — the owner learns the truth even if no gate ships. US2 is

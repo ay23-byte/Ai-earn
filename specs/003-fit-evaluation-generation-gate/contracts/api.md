@@ -132,8 +132,9 @@ Records the owner's confirmation of the exact disclosed fit for an exact revisio
 Any violation is atomic: **nothing is persisted** — no event row, no audit row — and generation stays
 refused.
 
-**201** created · **200** idempotent replay (same `operation_key`) · **409** stale revision/hash ·
-**422** any field mismatch · **404** not found / not owner · **409** no current revision.
+**201** created · **200** idempotent replay (same `operation_key`) · **409** `fit_revision_stale`
+(stale revision/hash) · **409** `fit_evaluation_unavailable` · **409** `fit_evaluation_malformed` ·
+**422** `fit_acknowledgement_mismatch` (any field mismatch) · **404** not found / not owner.
 
 **422 body** names each diverging field so the caller can re-render the current fit:
 
@@ -189,6 +190,68 @@ template gained capability:
 - Generation output for an unchanged specification is unchanged once the gate is satisfied (FR-028).
 
 ---
+
+## 5. Error-type surface (C2)
+
+The workspace API does **not** use `isinstance` to classify domain errors. It compares
+`type(exc).__name__` against a hard-coded set of strings in `ai_earn/workspace_api.py`:
+
+```python
+if type(exc).__name__ in {..., "ProductSpecificationError", "ProductSpecificationValidationError", ...}:
+    return 400, self._error("domain_validation", str(exc))
+...
+return 503, self._error("workspace_unavailable", "Workspace operation is temporarily unavailable.")
+```
+
+**Consequence verified on merged `main` (`59aa6c5`):** `FitAcknowledgmentMismatch` — added by PR #140 — is
+**absent** from that set. Being a subclass of `ProductSpecificationError` does not help, because the check is
+by name, not by MRO. Today a strict mismatch raised through the workspace API would therefore fall through to
+the final branch and return:
+
+```
+503 workspace_unavailable — "Workspace operation is temporarily unavailable."
+```
+
+That is wrong in a way that matters: it tells the owner the service is briefly broken and invites a retry of a
+request that can never succeed, while hiding the actual cause (their acknowledgment no longer matches).
+Correcting this is C2, and it is **not** a weakening of existing handling.
+
+### Required narrow error types
+
+Three distinct outcomes must survive to the HTTP boundary. Subclassing `ProductSpecificationError` preserves
+every existing `except` clause, so nothing is weakened:
+
+| Type | Parent | Raised when | HTTP | `code` |
+|---|---|---|---|---|
+| `FitAcknowledgmentMismatch` | `ProductSpecificationError` | ids/statuses/missing text differ from the current fit (exists in #140) | **422** | `fit_acknowledgement_mismatch` |
+| `FitEvaluationUnavailable` | `ProductSpecificationError` | no evaluator installed, or zero classifiable requirements | **409** | `fit_evaluation_unavailable` |
+| `FitEvaluationMalformed` | `ProductSpecificationError` | evaluator returned the wrong shape, raised, or produced an invalid entry | **409** | `fit_evaluation_malformed` |
+| `FitRevisionStale` | `ProductSpecificationError` | submitted `revision_id`/`content_hash` is not the current revision | **409** | `fit_revision_stale` |
+
+`FitRevisionStale` is required because `acknowledge_fit` currently raises a plain `ProductSpecificationError`
+for stale input (observed on merged `main`), which is indistinguishable from a malformed request once mapped to
+400. Introducing the narrower type is additive.
+
+### Mapping rules
+
+Add the four names to the existing name set with explicit status codes, checked **before** the generic
+`ProductSpecificationError` branch so the more specific outcome wins:
+
+```
+FitAcknowledgmentMismatch  -> 422  fit_acknowledgement_mismatch   (+ mismatches[])
+FitEvaluationUnavailable   -> 409  fit_evaluation_unavailable
+FitEvaluationMalformed     -> 409  fit_evaluation_malformed
+FitRevisionStale           -> 409  fit_revision_stale
+```
+
+Every other existing mapping is left untouched. No existing status code, code string, or message changes.
+
+### Fail-closed requirement
+
+`FitEvaluationMalformed` must also be raised — and must therefore map to a refusal — when the evaluator
+returns `None`, a non-list, a non-dict entry, an unknown status, or a blocking entry with empty `missing`.
+Malformed evaluator output must never be interpreted as "nothing blocks". The gate treats
+`FitEvaluationMalformed` and `FitEvaluationUnavailable` identically: **refuse generation** (FR-027).
 
 ## Compatibility
 
