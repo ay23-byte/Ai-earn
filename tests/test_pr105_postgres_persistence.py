@@ -21,7 +21,11 @@ from ai_earn.opportunities import Opportunities
 from ai_earn.order_drafts import OrderDrafts
 from ai_earn.postgres_adapter import PostgresAdapterUnavailable
 from ai_earn.product_factory import ProductFactory
-from ai_earn.product_specifications import ProductSpecificationEngine
+from ai_earn.product_fit import to_acknowledgment_fit
+from ai_earn.product_specifications import (
+    ProductSpecificationEngine,
+    _normalize_current_fit,
+)
 from ai_earn.products import Products
 from ai_earn.services import Services
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage
@@ -425,9 +429,6 @@ class RealPostgresDomainParityTests(unittest.TestCase):
         )
         # Generation is gated on the owner confirming the disclosed fit; this runs
         # against real PostgreSQL, so the gate's reads must work there too.
-        from ai_earn.product_fit import to_acknowledgment_fit
-        from ai_earn.product_specifications import _normalize_current_fit
-
         blocking = _normalize_current_fit(
             to_acknowledgment_fit(specifications.fit_evaluation(token, approved["id"]))
         )
@@ -614,6 +615,7 @@ class RealPostgresRLSIsolationTests(unittest.TestCase):
             self.pg_state_app,
             product_factory=ProductFactory(auth, self.pg_state_app),
         )
+        specification_engine.set_fit_evaluator_from_module()
         specification = specification_engine.create(
             tok_a,
             idea="Create a private owner-scoped workspace specification for a small team with audit history.",
@@ -629,6 +631,25 @@ class RealPostgresRLSIsolationTests(unittest.TestCase):
             confirmed=True,
             operation_key="tenant-a-spec-approve",
         )
+        # Generation is gated on the owner confirming the disclosed fit.
+        blocking = _normalize_current_fit(
+            to_acknowledgment_fit(
+                specification_engine.fit_evaluation(tok_a, approved["id"])
+            )
+        )
+        if blocking:
+            specification_engine.acknowledge_fit(
+                tok_a,
+                approved["id"],
+                revision_id=approved["revision_id"],
+                content_hash=approved["content_hash"],
+                blocking_requirements=[
+                    {"requirement_id": requirement_id, **entry}
+                    for requirement_id, entry in blocking.items()
+                ],
+                confirmed=True,
+                operation_key="tenant-a-spec-fit-ack",
+            )
         queued = specification_engine.queue_factory_job(
             tok_a,
             approved["id"],
