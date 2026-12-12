@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ai_earn.generation.attempts import MAX_ATTEMPTS, allocate_attempt, attempt_count
+from ai_earn.generation.attempts import MAX_ATTEMPTS, attempt_count
 from ai_earn.generation.build import BuildOutcome
 from ai_earn.generation.repair import (
     RepairRefused,

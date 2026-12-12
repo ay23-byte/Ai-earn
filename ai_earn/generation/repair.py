@@ -36,7 +36,7 @@ _DEPENDENCY_FILES = frozenset({"requirements.txt", "requirements.lock", "pyproje
 
 # Patterns that indicate a repair is trying to leave the sandbox's rules rather
 # than fix a defect.
-_FORBIDDEN_SNIPPETS: tuple[tuple[re.Pattern[str], str], ...] = (
+_FORBIDDEN_SNIPPETS: tuple[tuple[re.Pattern[bytes], str], ...] = (
     (re.compile(rb"\bimport\s+socket\b"), "network access"),
     (re.compile(rb"\burllib\b"), "network access"),
     (re.compile(rb"\bhttp\.client\b"), "network access"),

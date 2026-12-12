@@ -18,7 +18,9 @@ file that turns ``unverified`` into ``passed``, because "we could not run it" an
 """
 from __future__ import annotations
 
+import os
 import shutil
+import sys
 import time
 from dataclasses import dataclass, field
 from enum import Enum
@@ -89,24 +91,21 @@ class BuildResult:
 def host_supports_sandbox() -> bool:
     """Whether this host can actually provide the namespace sandbox.
 
-    Mirrors the conditions ``_test_suite`` checks, so the engine can map to
-    ``not_executed`` without guessing. It deliberately does not probe by running
-    generated code.
-    """
-    try:
-        return bool(product_qa._sandbox_available())
-    except AttributeError:
-        # Older builds may not expose the helper; fall back to the documented
-        # preconditions rather than assuming isolation exists.
-        import os
-        import sys
+    Mirrors exactly the preconditions ``product_qa._test_suite`` checks before it
+    runs anything (``resource`` module, ``unshare`` on disk, POSIX/Linux). This
+    reads those preconditions; it never probes by executing generated code.
 
-        return bool(
-            os.name == "posix"
-            and sys.platform.startswith("linux")
-            and product_qa.resource is not None
-            and shutil.which("unshare") is not None
-        )
+    ``product_qa`` exposes no ``_sandbox_available`` helper -- an earlier revision
+    of this module called one, and the fallback below silently absorbed the
+    AttributeError. The preconditions are mirrored here so the behaviour is the
+    same whether or not such a helper is ever added.
+    """
+    return bool(
+        os.name == "posix"
+        and sys.platform.startswith("linux")
+        and product_qa.resource is not None
+        and shutil.which("unshare") is not None
+    )
 
 
 def map_qa_status(status: str) -> BuildOutcome:

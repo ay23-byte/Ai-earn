@@ -291,7 +291,6 @@ class AllocatorDesignTests(unittest.TestCase):
     def test_two_generations_racing_independently(self) -> None:
         cap = 3
         db = _Db(self.path)
-        lock = threading.Lock()
 
         def worker(generation_id: str) -> None:
             for _ in range(4):

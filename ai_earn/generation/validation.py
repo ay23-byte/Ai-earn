@@ -138,9 +138,14 @@ def validate_path(raw: object) -> str:
 
 
 def _confined(path: str, root: str) -> None:
-    """Defence in depth: the resolved path must stay under the project root."""
-    root_path = PurePosixPath(root).resolve()
-    candidate = (PurePosixPath(root) / path).resolve()
+    """Defence in depth: the resolved path must stay under the project root.
+
+    ``PurePosixPath`` is deliberately non-touching (no filesystem access), so there
+    is no ``resolve()`` -- and no ``..`` for a normalised input to begin with.
+    ``validate_path`` has already rejected traversal; this is the belt to its braces.
+    """
+    root_path = PurePosixPath(root)
+    candidate = root_path / path
     try:
         candidate.relative_to(root_path)
     except ValueError as exc:
