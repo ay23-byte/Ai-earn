@@ -407,6 +407,7 @@ class RealPostgresDomainParityTests(unittest.TestCase):
 
         product_factory = ProductFactory(auth, self.pg_state)
         specifications = ProductSpecificationEngine(auth, self.pg_state, product_factory=product_factory)
+        specifications.set_fit_evaluator_from_module()
         specification = specifications.create(
             token,
             idea="Create a practical migration checklist for small teams with clear validation and rollback steps.",
@@ -422,6 +423,27 @@ class RealPostgresDomainParityTests(unittest.TestCase):
             confirmed=True,
             operation_key="spec-pg-approve",
         )
+        # Generation is gated on the owner confirming the disclosed fit; this runs
+        # against real PostgreSQL, so the gate's reads must work there too.
+        from ai_earn.product_fit import to_acknowledgment_fit
+        from ai_earn.product_specifications import _normalize_current_fit
+
+        blocking = _normalize_current_fit(
+            to_acknowledgment_fit(specifications.fit_evaluation(token, approved["id"]))
+        )
+        if blocking:
+            specifications.acknowledge_fit(
+                token,
+                approved["id"],
+                revision_id=approved["revision_id"],
+                content_hash=approved["content_hash"],
+                blocking_requirements=[
+                    {"requirement_id": requirement_id, **entry}
+                    for requirement_id, entry in blocking.items()
+                ],
+                confirmed=True,
+                operation_key="spec-pg-fit-ack",
+            )
         queued = specifications.queue_factory_job(
             token,
             approved["id"],
