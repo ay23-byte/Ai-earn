@@ -10,6 +10,24 @@ T001 verifies the integration against that commit.
 **Format**: `[ID] [P?] [Story] Description → FR/SC` · `[P]` = parallelizable (different files, no incomplete
 dependency)
 
+## Task inventory
+
+This task set is **not** a consecutive `T001–T0NN` sequence. It contains **62 tasks** in two groups:
+
+| Group | Identifiers | Count |
+|---|---|---|
+| Numbered tasks | `T001`–`T056`, contiguous | **56** |
+| Lettered tasks | `T006a`, `T006b`, `T006c`, `T034a`, `T034b`, `T034c` | **6** |
+| **Total** | | **62** |
+
+The lettered variants were added when review corrections C1 (adapter contract) and C2 (error-type surface) were
+applied. They are sequenced immediately after their parent task and are listed in the phase where they belong —
+`T006a–c` in Phase 2, `T034a–c` in Phase 4. Their identifiers are deliberately **not** renumbered, so any
+reference to an already-reviewed task stays valid.
+
+**Consequence for review**: there is no `T057`–`T062`. A reference to any identifier in that range is a defect in
+the referencing document, not a missing task. The highest numbered task is `T056`; the total is 62.
+
 ## Path Conventions
 
 `ai_earn/` for implementation, `tests/` for tests, `specs/003-fit-evaluation-generation-gate/` for these

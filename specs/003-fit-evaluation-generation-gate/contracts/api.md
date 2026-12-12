@@ -216,6 +216,31 @@ That is wrong in a way that matters: it tells the owner the service is briefly b
 request that can never succeed, while hiding the actual cause (their acknowledgment no longer matches).
 Correcting this is C2, and it is **not** a weakening of existing handling.
 
+### HTTP status novelty (verified, not assumed)
+
+These status codes are **new to this surface**, and the review record states that plainly rather than implying
+the mapping follows established precedent:
+
+| Status | Prior usage in this repository | Introduced here? |
+|---|---|---|
+| **422 Unprocessable Entity** | **None.** Zero occurrences across `workspace_api.py`, `local_server.py`, and `cloud_api/app.py`. | **Yes — first use in the codebase.** |
+| **409 Conflict** in `workspace_api.py` | **None.** The workspace API currently returns only 200, 201, 400, 404, 405 and 503. | **Yes — first use in the workspace API.** |
+| **409 Conflict** elsewhere | One precedent: `cloud_api/app.py:1160` and `:1194`, both `lease_conflict`. | Reused pattern, different resource. |
+
+**Why introduce them intentionally rather than fold into the existing `400 domain_validation`:**
+
+- `422` distinguishes *"your acknowledgment no longer matches the current fit"* from *"your request was
+  malformed"*. The owner's corrective action differs — reload the current fit and re-acknowledge, versus fix a
+  bad payload — and collapsing both into `400` removes the only signal that tells them which. This is FR-015's
+  requirement, not a stylistic preference.
+- `409` distinguishes *"the state you acted on has changed"* (stale revision, unavailable or malformed
+  evaluation) from *"the request was invalid on its face"*. Retrying a `400` is futile; retrying a stale-hash
+  `409` after reloading is the correct action, and conflating them produces a misleading retry hint.
+
+Both codes are additions to the workspace API's vocabulary. **No existing status code, message, or error `code`
+string changes**, and the four fit-specific mappings are checked before the generic
+`ProductSpecificationError` branch so no other domain's behaviour shifts.
+
 ### Required narrow error types
 
 Three distinct outcomes must survive to the HTTP boundary. Subclassing `ProductSpecificationError` preserves
