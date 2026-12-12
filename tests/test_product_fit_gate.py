@@ -19,7 +19,7 @@ from ai_earn.product_specifications import (
     ProductSpecificationEngine,
     _normalize_current_fit,
 )
-from ai_earn.product_fit import evaluate_fit, to_acknowledgment_fit
+from ai_earn.product_fit import to_acknowledgment_fit
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage
 
 

@@ -1272,7 +1272,7 @@ class ProductSpecificationEngine:
         so a caller cannot evaluate another owner's specification. Pure and
         read-only — nothing is written and selection is untouched (FR-009).
         """
-        from .product_fit import FitEvaluationUnavailable, evaluate_fit
+        from .product_fit import evaluate_fit
 
         ident = _id(specification_id, "specification_id")
         rev_id = _id(revision_id, "revision_id") if revision_id is not None else None
