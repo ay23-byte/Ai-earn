@@ -6,9 +6,9 @@ recorded as refused, not silently dropped.
 """
 from __future__ import annotations
 
-import tempfile
 import unittest
-from pathlib import Path
+
+from tests import private_temp_directory
 
 from ai_earn.generation.attempts import MAX_ATTEMPTS, attempt_count
 from ai_earn.generation.build import BuildOutcome
@@ -70,9 +70,7 @@ class PermissionTests(unittest.TestCase):
 
 class BoundedLoopTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self.tmp.cleanup)
-        self.path = Path(self.tmp.name) / "repair.sqlite3"
+        self.path = private_temp_directory(self) / "repair.sqlite3"
         self.state = StateStorage(self.path, create=True, confirmed=True)
         for version in range(2, LATEST_SCHEMA_VERSION + 1):
             getattr(self.state, f"migrate_to_v{version}")(self.path.with_suffix(f".b{version}.sqlite3"), confirmed=True)

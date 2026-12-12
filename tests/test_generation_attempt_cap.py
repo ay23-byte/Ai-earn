@@ -13,10 +13,11 @@ from __future__ import annotations
 
 import os
 import sqlite3
-import tempfile
 import threading
 import unittest
 from pathlib import Path
+
+from tests import private_temp_directory
 
 from ai_earn.generation.attempts import MAX_ATTEMPTS, allocate_attempt, attempt_count
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage
@@ -76,9 +77,7 @@ class _Db:
 
 class SqliteCapTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self.tmp.cleanup)
-        self.path = Path(self.tmp.name) / "cap.sqlite3"
+        self.path = private_temp_directory(self) / "cap.sqlite3"
         _migrated(self.path)
         self.db = _Db(self.path)
 
@@ -250,9 +249,7 @@ class AllocatorDesignTests(unittest.TestCase):
     """
 
     def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self.tmp.cleanup)
-        self.path = Path(self.tmp.name) / "design.sqlite3"
+        self.path = private_temp_directory(self) / "design.sqlite3"
         _migrated(self.path)
 
     def _count(self, generation_id: str = _GEN) -> int:

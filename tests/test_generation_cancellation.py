@@ -6,10 +6,10 @@ outcome to ``cancelled`` deterministically.
 """
 from __future__ import annotations
 
-import tempfile
 import threading
 import unittest
-from pathlib import Path
+
+from tests import private_temp_directory
 
 from ai_earn.generation.jobs import (
     GenerationRequest,
@@ -40,9 +40,7 @@ def _req(key: str = "cancel-key-0001") -> GenerationRequest:
 
 class CancelStateMachineTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self.tmp.cleanup)
-        root = Path(self.tmp.name)
+        root = private_temp_directory(self)
         self.state = StateStorage(root / "state.sqlite3", create=True, confirmed=True)
         for version in range(2, LATEST_SCHEMA_VERSION + 1):
             getattr(self.state, f"migrate_to_v{version}")(root / f"b{version}.sqlite3", confirmed=True)

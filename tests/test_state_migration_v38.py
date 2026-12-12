@@ -9,9 +9,10 @@ from __future__ import annotations
 
 from pathlib import Path
 import sqlite3
-import tempfile
 import unittest
 import unittest.mock
+
+from tests import private_temp_directory
 
 from ai_earn.state_storage import (
     LATEST_SCHEMA_VERSION,
@@ -25,11 +26,10 @@ from ai_earn.migrations.v38 import _V38_SCHEMA
 
 class MigrationV38Tests(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self.tmp.cleanup)
+        self.root = private_temp_directory(self)
 
     def path(self, name: str) -> Path:
-        return Path(self.tmp.name) / name
+        return self.root / name
 
     def upgrade_to(self, store: StateStorage, target: int, *, prefix: str = "chain") -> None:
         for version in range(2, target + 1):

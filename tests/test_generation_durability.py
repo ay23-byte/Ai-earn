@@ -7,10 +7,11 @@ persisted.
 """
 from __future__ import annotations
 
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from tests import private_temp_directory
 
 from ai_earn.generation.jobs import (
     JOB_TYPE,
@@ -33,6 +34,7 @@ class _Store:
         for version in range(2, LATEST_SCHEMA_VERSION + 1):
             getattr(self.state, f"migrate_to_v{version}")(root / f"b{version}.sqlite3", confirmed=True)
         self.jobs = _Jobs(root / "state.worker.sqlite3")
+        self.state_path = root / "state.sqlite3"
 
 
 class _Jobs:
@@ -116,9 +118,7 @@ class JobTypeRegistrationTests(unittest.TestCase):
 
 class DurableAcceptanceTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self.tmp.cleanup)
-        self.store = _Store(Path(self.tmp.name))
+        self.store = _Store(private_temp_directory(self))
 
     # -- T027: enqueue failure must leave nothing behind -------------------
 
@@ -151,7 +151,7 @@ class DurableAcceptanceTests(unittest.TestCase):
         self.assertTrue(accepted.job_id)
         # Simulate a crash right after acceptance by dropping all in-memory state
         # and opening the database fresh.
-        reopened = StateStorage(Path(self.tmp.name) / "state.sqlite3")
+        reopened = StateStorage(self.store.state_path)
         status = generation_status(reopened, "a" * 32, accepted.generation_id)
         self.assertIsNotNone(status)
         self.assertEqual(status["status"], "queued")
