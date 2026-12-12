@@ -7,6 +7,7 @@ before the gate existed every one of these generations succeeded silently.
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -82,7 +83,14 @@ class _GateBase(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
         private = Path(self.tmp.name) / "private"
-        private.mkdir(mode=0o700)
+        # Windows requires the private-dir ACL, not just mode 0700; without this
+        # AuthStorage correctly refuses the parent directory on windows-latest.
+        if os.name == "nt":
+            from ai_earn.windows_security import create_private_directory
+
+            create_private_directory(private)
+        else:
+            private.mkdir(mode=0o700)
         self.auth = AuthService(AuthStorage(private / "auth.sqlite3", create=True))
         self.auth.register("alice", "StrongPass!1234")
         self.auth.register("bob", "StrongPass!5678")
