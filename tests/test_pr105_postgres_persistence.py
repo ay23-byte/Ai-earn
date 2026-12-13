@@ -170,7 +170,10 @@ class PostgresSchemaParityTests(unittest.TestCase):
         self.assertEqual(set(pg_schema.auth_tables), sqlite_auth_tables)
         self.assertEqual(set(pg_schema.state_tables), sqlite_state_tables)
         self.assertEqual(len(pg_schema.auth_tables), 4)
-        self.assertEqual(len(pg_schema.state_tables), 86)
+        # 88 as of v38 (product_generations + product_generation_attempts). The
+        # count moves with every additive migration; it is asserted exactly so drift
+        # is caught rather than absorbed by a looser bound.
+        self.assertEqual(len(pg_schema.state_tables), 88)
         self.assertEqual(pg_schema.state_version, LATEST_SCHEMA_VERSION)
 
         # Every SQLite explicit CREATE INDEX has a corresponding Postgres CREATE INDEX.
