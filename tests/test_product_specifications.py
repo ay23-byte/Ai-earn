@@ -18,8 +18,11 @@ from ai_earn.auth_storage import AuthStorage
 from ai_earn.data_export import export_user_data
 from ai_earn.product_factory import ProductFactory, ProductFactoryError
 from ai_earn.product_qa import (
+    _QA_SANDBOX_TASKS,
     _SANDBOX_SETUP,
     _namespace_sandbox_unavailable,
+    _qa_ambient_task_count,
+    _qa_task_cap,
     _normalized_project_files,
     _sandbox_python_runtime_paths,
     _secret_scan,
@@ -74,6 +77,46 @@ class ProductQASandboxRuntimeTests(unittest.TestCase):
         self.assertFalse(_namespace_sandbox_unavailable(
             "Generated test failed with PermissionError"
         ))
+
+    def test_sandbox_fork_exhaustion_is_classified_as_unverified(self) -> None:
+        # A busy host -- e.g. a shared CI runner -- fails to fork the sandbox
+        # before any generated test runs.  That is host resource pressure and
+        # must stay unverified, never a failing verdict on the project.
+        for diagnostic in (
+            "unshare: fork failed: Resource temporarily unavailable",
+            "unshare: fork failed: Cannot allocate memory",
+            "unshare: clone failed: Resource temporarily unavailable",
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                self.assertTrue(_namespace_sandbox_unavailable(diagnostic))
+
+    def test_genuine_test_failures_are_not_classified_as_unverified(self) -> None:
+        for diagnostic in (
+            "FAIL: test_add (tests.test_generated_application)",
+            "ERROR: test_div (tests.test_generated_application)",
+            "Ran 3 tests in 0.120s",
+            "Generated test cases failed inside the Linux QA sandbox",
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                self.assertFalse(_namespace_sandbox_unavailable(diagnostic))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the product QA sandbox is Linux-only")
+    def test_task_cap_exceeds_the_ambient_task_count(self) -> None:
+        # RLIMIT_NPROC bounds every task owned by the user, so a fixed absolute
+        # cap cannot fork on a busy host.  The cap must clear ambient load.
+        ambient = _qa_ambient_task_count()
+        cap = _qa_task_cap()
+
+        self.assertGreater(ambient, 0)
+        self.assertGreater(cap, ambient)
+        self.assertGreaterEqual(cap - ambient, 32)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the product QA sandbox is Linux-only")
+    def test_task_cap_is_relative_to_ambient_load(self) -> None:
+        with patch("ai_earn.product_qa._qa_ambient_task_count", return_value=1_000):
+            self.assertEqual(_qa_task_cap(), 1_000 + _QA_SANDBOX_TASKS)
+        with patch("ai_earn.product_qa._qa_ambient_task_count", return_value=10):
+            self.assertEqual(_qa_task_cap(), 10 + _QA_SANDBOX_TASKS)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "the product QA namespace sandbox is Linux-only")
     def test_host_denied_user_namespace_is_reported_as_unverified(self) -> None:
