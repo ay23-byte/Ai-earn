@@ -1,9 +1,20 @@
 """Durable acceptance and cancellation for generation work (D3, FR-032..FR-038).
 
 ``202 Accepted`` is only an honest answer if the work outlives the request. So the
-generation record and the durable worker job are written **inside one transaction**:
-if the enqueue fails, the rollback removes the generation too and the caller gets
+generation record and the durable worker job are written together: if the enqueue
+fails, the state rollback removes the generation and the caller gets
 ``EnqueueFailed`` instead of a "queued" row that no worker will ever see.
+
+**The boundary is not a single transaction, and saying so would be false.** The
+two rows live in two databases -- ``product_generations`` in the state store and
+``worker_jobs`` in the companion worker store -- so no transaction can span them.
+The ordering is chosen for the failure that matters: the job is written *while
+the state transaction is still open*, so a failed enqueue rolls the generation
+back. The opposite case -- a job committed, then the generation rolled back --
+cannot be prevented here. It is detected instead: ``claim_and_run`` refuses a job
+whose generation does not exist, so an orphan can never be executed or settled.
+An earlier revision claimed "one transaction"; it was measured leaving a live
+``queued`` job behind after the generation was rolled back.
 
 Cancellation follows the existing repository precedent (``agent_hub.cancel_job``):
 ``queued`` -> ``cancelled`` immediately; running -> ``cancelling``, settled by the
@@ -289,6 +300,21 @@ def claim_and_run(
             (generation_id, owner_id),
         ).fetchone()
         current = str(generation[0]) if generation is not None else ""
+
+    if not current:
+        # The generation row does not exist. That can only happen if the state
+        # transaction was rolled back after the job was already committed -- the
+        # one ordering the two-database boundary cannot prevent. Running ``work``
+        # here would execute a generation nobody can observe and then settle a row
+        # that does not exist (measured: it returned "ready"). Fail closed and mark
+        # the job so it is not retried forever.
+        with jobs.transaction() as conn:
+            conn.execute(
+                "UPDATE worker_jobs SET status='failed', failure_class='orphaned', "
+                "error_detail='generation record is missing; refusing to run', updated_at=? WHERE id=?",
+                (int(time.time()), job_id),
+            )
+        return "failed"
 
     if current in {"cancelled", "cancelling"}:
         with state.transaction() as conn:

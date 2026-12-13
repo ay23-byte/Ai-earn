@@ -232,8 +232,9 @@ fully specified and tested, rather than an undocumented internal escape hatch.
 **Conclusions**:
 1. The cap must be a `UNIQUE(generation_id, attempt_number)` constraint plus a conditional insert, not a Python
    `max()+1`. Otherwise a race produces an extra attempt and "bounded" is unproven.
-2. v38 costs more than one file: `LATEST_SCHEMA_VERSION`, `migrate_to_v38`, `postgres_schema.py`, and the 86→87
-   table count. Recording the exact line numbers now prevents a late CI failure being "fixed" by relaxing the
+2. v38 costs more than one file: `LATEST_SCHEMA_VERSION`, `migrate_to_v38`, `postgres_schema.py`, and the
+   86→**88** state-table count (plus 84→86 RLS-scoped tables) — it creates two tables, not one. An earlier draft
+   of this line said 86→87. Recording the exact line numbers now prevents a late CI failure being "fixed" by relaxing the
    parity assertion.
 3. **Asymmetry found and not smoothed over**: `backup_to` is a `StateStorage` method; `postgres_backend.py`
    contains no application-level backup. So backup-before-migration is a SQLite guarantee only. For PostgreSQL

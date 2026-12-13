@@ -183,6 +183,73 @@ class BoundedLoopTests(unittest.TestCase):
         self.assertNotIn("requirements.txt", result.files)
         self.assertEqual(result.files["app.py"], _project()["app.py"])
 
+    def test_every_executed_build_is_recorded_in_the_ledger(self) -> None:
+        """Regression: builds must never outrun the attempt ledger.
+
+        An earlier revision built first and allocated afterwards, then ignored the
+        allocation result. With attempts already on the ledger, it executed four
+        builds and recorded two -- so the ledger, which is the evidence that the
+        bound held, understated the work. Allocation now happens before the build,
+        and a refusal stops the loop.
+        """
+        from ai_earn.generation.attempts import attempt_count
+
+        # Pre-consume two attempts, as an earlier phase of a real generation would.
+        with self.state.transaction() as conn:
+            for number in (1, 2):
+                conn.execute(
+                    "INSERT INTO product_generation_attempts(id,owner_id,generation_id,attempt_number,"
+                    "kind,outcome,error_class,duration_ms,detail,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (f"{number:032x}", _OWNER, _GEN, number, "initial", "failed", "test_failure", 5, "earlier", 0),
+                )
+        executed = []
+
+        def build(files: dict[str, bytes]):
+            executed.append(1)
+            return self._always_fail(files)
+
+        result = bounded_repair(
+            self.state,
+            owner_id=_OWNER,
+            generation_id=_GEN,
+            files=_project(),
+            build=build,
+            max_repair_attempts=4,
+        )
+        with self.state.transaction() as conn:
+            recorded = attempt_count(conn, _GEN)
+        self.assertEqual(len(executed), recorded - 2, "every executed build must have a ledger row")
+        self.assertLessEqual(recorded, 4, "the ledger cap must not be exceeded")
+        self.assertTrue(result.cap_reached)
+
+    def test_a_full_ledger_refuses_without_executing_or_crashing(self) -> None:
+        """Regression: the already-full ledger path raised AssertionError."""
+        with self.state.transaction() as conn:
+            for number in (1, 2, 3):
+                conn.execute(
+                    "INSERT INTO product_generation_attempts(id,owner_id,generation_id,attempt_number,"
+                    "kind,outcome,error_class,duration_ms,detail,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (f"{number:032x}", _OWNER, _GEN, number, "initial", "failed", "test_failure", 5, "earlier", 0),
+                )
+        executed = []
+
+        def build(files: dict[str, bytes]):
+            executed.append(1)
+            return self._always_fail(files)
+
+        result = bounded_repair(
+            self.state,
+            owner_id=_OWNER,
+            generation_id=_GEN,
+            files=_project(),
+            build=build,
+            max_repair_attempts=3,
+        )
+        self.assertEqual(executed, [], "no build may run once the ledger is full")
+        self.assertTrue(result.cap_reached)
+        self.assertEqual(result.final.outcome.value, "not_executed")
+        self.assertFalse(result.passed)
+
     # -- T037: append-only ------------------------------------------------
 
     def test_prior_attempt_rows_are_never_modified(self) -> None:

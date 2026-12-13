@@ -159,22 +159,57 @@ def bounded_repair(
     final: BuildResult | None = None
 
     while attempts_used < max_repair_attempts:
-        result = build(current)
-        attempts_used += 1
-        final = result
-
+        # Allocate the attempt number BEFORE running the build, and refuse to run
+        # at all if the ledger is full.
+        #
+        # An earlier revision built first and allocated afterwards, then ignored
+        # the allocation result. With attempts already recorded by an earlier
+        # phase, that ran builds whose attempt could not be written down: measured
+        # at 4 builds executed and 2 rows recorded. The ledger is the evidence that
+        # the bound was honoured, so a build it cannot record must not happen.
         with state.transaction() as conn:  # type: ignore[attr-defined]
             allocation = allocate_attempt(
                 conn,
                 owner_id=owner_id,
                 generation_id=generation_id,
-                kind="initial" if attempts_used == 1 else "repair",
+                kind="initial" if attempts_used == 0 else "repair",
                 cap=max_repair_attempts,
-                outcome=result.outcome.value,
-                error_class=result.error_class or "",
-                duration_ms=result.duration_ms,
-                detail=result.detail[:4096],
             )
+        if not allocation.allocated:
+            # Cap reached, or a tie this caller must retry as a whole transaction.
+            # Either way no further work may run.
+            history.append(
+                {
+                    "attempt": str(attempts_used + 1),
+                    "outcome": "not_allocated",
+                    "detail": allocation.reason[:200],
+                    "allocated": "no",
+                }
+            )
+            break
+
+        result = build(current)
+        attempts_used += 1
+        final = result
+
+        with state.transaction() as conn:  # type: ignore[attr-defined]
+            recorded = conn.execute(
+                "UPDATE product_generation_attempts SET outcome=?, error_class=?, duration_ms=?, detail=? "
+                "WHERE id=? AND generation_id=?",
+                (
+                    result.outcome.value,
+                    result.error_class or "",
+                    int(result.duration_ms),
+                    result.detail[:4096],
+                    allocation.attempt_id,
+                    generation_id,
+                ),
+            )
+            if getattr(recorded, "rowcount", 1) != 1:
+                raise RepairRefused(
+                    "The attempt ledger could not be updated for the attempt that just ran; "
+                    "the run is not recorded and must not be reported as bounded."
+                )
         history.append(
             {
                 "attempt": str(attempts_used),
@@ -217,9 +252,28 @@ def bounded_repair(
         current = dict(current)
         current[proposal.path] = proposal.content
 
-    assert final is not None
     with state.transaction() as conn:  # type: ignore[attr-defined]
         used = attempt_count(conn, generation_id)
+    if final is None:
+        # The ledger was already full when this call started, so no build ran.
+        # An earlier revision used ``assert final is not None`` here, which turned
+        # that ordinary, expected condition into an AssertionError -- a crash in the
+        # path that exists precisely to refuse work safely.
+        return BoundedRepairResult(
+            files=current,
+            final=BuildResult(
+                outcome=BuildOutcome.NOT_EXECUTED,
+                detail="The attempt ledger is already full; no further build was executed.",
+                executed=False,
+                duration_ms=0,
+                error_class="cap_reached",
+            ),
+            attempts_used=0,
+            cap_reached=True,
+            refused_count=len(refused),
+            refusal_reasons=tuple(refused),
+            history=tuple(history),
+        )
     return BoundedRepairResult(
         files=current,
         final=final,

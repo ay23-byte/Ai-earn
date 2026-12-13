@@ -18,6 +18,19 @@ SQLite::
 ``UNIQUE(generation_id, attempt_number)`` arbitrates any residual tie: a race
 becomes a handled constraint violation, never a silently extra attempt.
 
+**Limitation, stated precisely.** A unique violation does not merely fail one
+statement; on PostgreSQL it aborts the surrounding transaction (25P02) and on
+SQLite the repository's ``transaction()`` rolls back on any exception. So
+"contention" here means *this allocation did not get a number, and the caller's
+transaction must be retried as a whole* -- it is not a recoverable in-place
+condition. The caller is responsible for the retry; this module does not retry
+internally, because retrying inside a poisoned transaction cannot work.
+
+The classifier is deliberately narrow: only a violation of
+``UNIQUE(generation_id, attempt_number)`` counts as contention. Any other
+integrity error (a duplicate primary key, a CHECK failure) is a defect and is
+re-raised rather than swallowed as a race.
+
 This module returns a small result object rather than raising for the ordinary
 "cap reached" case, because hitting the cap is expected behaviour, not an error.
 """
@@ -46,6 +59,12 @@ class AttemptAllocation:
     allocated: bool
     attempt_number: int | None
     reason: str = ""
+    attempt_id: str | None = None
+    """Primary key of the allocated row, so the caller can fill in the result.
+
+    Allocation therefore happens before the build: the number is reserved, then
+    updated with the outcome once the build finishes.
+    """
 
     @property
     def cap_reached(self) -> bool:
@@ -119,7 +138,24 @@ def allocate_attempt(
             ),
         )
     except Exception as exc:  # a UNIQUE tie means another writer won the same number
-        if "UNIQUE" in str(exc).upper() or "unique" in str(exc):
+        # Narrow on purpose. An earlier revision accepted any message containing
+        # "unique", which would have classed a duplicate primary key or any other
+        # integrity failure as a benign race. Only the (generation_id,
+        # attempt_number) constraint is contention; everything else is a defect.
+        message = str(exc).lower()
+        is_attempt_tie = (
+            "unique" in message
+            and (
+                "product_generation_attempts.generation_id, product_generation_attempts.attempt_number"
+                in message
+                or "product_generation_attempts_generation_id_attempt_number" in message
+                or "attempt_number" in message
+            )
+        )
+        if is_attempt_tie:
+            # The surrounding transaction is now aborted (PostgreSQL 25P02; SQLite
+            # rolls back on any exception). The caller must retry the whole
+            # transaction -- see this module's docstring.
             return AttemptAllocation(allocated=False, attempt_number=None, reason="contention")
         raise
     rowcount = getattr(cursor, "rowcount", None)
@@ -128,7 +164,7 @@ def allocate_attempt(
             "SELECT attempt_number FROM product_generation_attempts WHERE id=?", (attempt_id,)
         ).fetchone()
         number = int(row[0]) if row and row[0] is not None else None
-        return AttemptAllocation(allocated=True, attempt_number=number)
+        return AttemptAllocation(allocated=True, attempt_number=number, attempt_id=attempt_id)
     # rowcount 0 (or -1 on some drivers) means the HAVING clause refused.
     return AttemptAllocation(allocated=False, attempt_number=None, reason="cap_reached")
 

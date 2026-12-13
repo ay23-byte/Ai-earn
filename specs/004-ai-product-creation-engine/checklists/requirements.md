@@ -60,7 +60,10 @@ Review gate. An item is checked only when an artifact **evidences** it.
 - [x] **Cancellation precedent verified by source** (`agent_hub.cancel_job:620`, `complete_job:792`)
 - [x] **`BEGIN IMMEDIATE` precedent verified** (`auth_storage.py:141`)
 - [x] **`pg_advisory_xact_lock` precedent verified** (`postgres_backend.py:301`)
-- [x] **Postgres parity count verified** (86 tables asserted at `test_pr105_postgres_persistence.py:173`)
+- [x] **Postgres parity count verified** (86 tables asserted at `test_pr105_postgres_persistence.py:173`) —
+  **as implemented this becomes 88**, because v38 creates two tables (`product_generations` and
+  `product_generation_attempts`); the RLS-scoped tenant count becomes 86. Verified via `build_postgres_schema()`,
+  not from memory.
 - [x] **Postgres backup asymmetry verified** (`backup_to` on `StateStorage` only)
 
 ## 5. Constitution (`0.1.0-draft`)

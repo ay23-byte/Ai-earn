@@ -13,6 +13,7 @@ from unittest import mock
 
 from tests import private_temp_directory
 
+import ai_earn.generation.jobs as jobs_module
 from ai_earn.generation.jobs import (
     JOB_TYPE,
     EnqueueFailed,
@@ -129,6 +130,46 @@ class DurableAcceptanceTests(unittest.TestCase):
         self.assertIn("no generation", str(ctx.exception).lower())
         self.assertEqual(generation_status(self.store.state, "a" * 32, "1" * 32), None)
         self.assertEqual(self.store.state.connection_count if False else 0, 0)  # structure check only
+
+    def test_a_job_left_behind_by_a_rolled_back_generation_is_never_executed(self) -> None:
+        """Regression: the two stores cannot share a transaction, so defend the gap.
+
+        The state row and the queue row live in different databases. A failure
+        after the job commits but before the state commits leaves a queued job
+        whose generation never existed. An earlier revision ran that job and
+        returned "ready" for a nonexistent generation -- an unobservable build
+        reported as a success.
+        """
+        real_enqueue = jobs_module._enqueue
+
+        def enqueue_then_fail(jobs, **kwargs):
+            real_enqueue(jobs, **kwargs)  # job is committed
+            raise RuntimeError("failure after enqueue")
+
+        with mock.patch("ai_earn.generation.jobs._enqueue", side_effect=enqueue_then_fail):
+            with self.assertRaises(EnqueueFailed):
+                accept_generation(self.store.state, self.store.jobs, _request())
+
+        with self.store.state.transaction() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM product_generations").fetchone()[0], 0)
+        with self.store.jobs.transaction() as conn:
+            rows = conn.execute("SELECT id FROM worker_jobs").fetchall()
+        self.assertEqual(len(rows), 1, "the orphan job is the condition under test")
+        orphan_id = str(rows[0][0])
+
+        executed = []
+        outcome = claim_and_run(
+            self.store.state, self.store.jobs, orphan_id,
+            lambda payload: (executed.append(1), {"outcome": "ready"})[1],
+        )
+        self.assertEqual(executed, [], "an orphan job must never execute work")
+        self.assertEqual(outcome, "failed")
+        with self.store.jobs.transaction() as conn:
+            status, failure_class = conn.execute(
+                "SELECT status, failure_class FROM worker_jobs WHERE id=?", (orphan_id,)
+            ).fetchone()
+        self.assertEqual(status, "failed")
+        self.assertEqual(failure_class, "orphaned")
 
     def test_enqueue_failure_rolls_back_the_generation_row(self) -> None:
         with mock.patch("ai_earn.generation.jobs._enqueue", side_effect=RuntimeError("queue down")):

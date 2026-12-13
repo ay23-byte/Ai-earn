@@ -510,13 +510,14 @@ mid-migration and asserts the database is still at 37 and still readable.
 ### 11.6 Known asymmetry, stated rather than hidden
 
 `tests/test_pr105_postgres_persistence.py:173` asserts exactly **86** state tables, and `:174` asserts the
-Postgres schema version equals `LATEST_SCHEMA_VERSION`. Adding v38 therefore requires updating the compiled
-Postgres schema **and** that count in the same commit, or the parity gate fails. That is a real, expected
-consequence — not a test to be relaxed.
+Postgres schema version equals `LATEST_SCHEMA_VERSION`. v38 creates **two** tables, so that count becomes **88**
+(and the RLS-scoped tenant set **84 → 86**, both tables carrying `owner_id`). Adding v38 therefore requires
+updating the compiled Postgres schema **and** those counts in the same commit, or the parity gate fails. That is
+a real, expected consequence — not a test to be relaxed.
 
 The asymmetry that remains: migration backup-before-apply is a SQLite-only guarantee today. For PostgreSQL the
-mitigation is that v38 is purely additive (one new table), so the rollback risk is contained: dropping the new
-table restores the prior state, and no existing row is touched. This is recorded as a **residual gap** in the
+mitigation is that v38 is purely additive (**two** new tables), so the rollback risk is contained: dropping both
+restores the prior state, and no existing row is touched. This is recorded as a **residual gap** in the
 risk register rather than smoothed over.
 
 ---

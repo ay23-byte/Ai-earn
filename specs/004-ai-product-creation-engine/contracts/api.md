@@ -2,6 +2,11 @@
 
 **Feature**: 004-ai-product-creation-engine | **Date**: 2026-12-11
 
+> **Status: design only — none of these routes exist yet.**
+> PR A (Phases A–D) implemented the engine with **no HTTP surface**; there is no `/api/v1/workspace/generations`
+> route in `workspace_api.py` today. These contracts are the design PR B implements. Read every axis as a
+> requirement, not a description of deployed behaviour.
+
 Additive routes on the existing workspace API, under the existing prefix `/api/v1/workspace`.
 
 **Envelope** (verified in `workspace_api.py:1293`, not assumed):

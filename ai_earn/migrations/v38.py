@@ -1,6 +1,14 @@
-"""State schema migration v38: generation attempt ledger with an atomic cap.
+"""State schema migration v38: generations and their attempt ledger.
 
-Creates ``product_generation_attempts``, the table behind bounded repair.
+Creates **two** tables. The second is easy to overlook, so it is stated first:
+
+* ``product_generations`` -- the durable record of a requested generation: owner,
+  specification revision, status, provider identity, and the ``operation_key`` /
+  ``request_hash`` pair that makes acceptance idempotent
+  (``UNIQUE(owner_id, operation_key)``). Status vocabulary is closed:
+  ``queued``, ``generating``, ``cancelling``, ``ready``, ``failed``,
+  ``not_executed``, ``cancelled``.
+* ``product_generation_attempts`` -- the attempt ledger behind bounded repair.
 
 Why a table rather than counting rows in Python: "repair is bounded" must hold
 under concurrent writers, and a Python ``max(attempt_number) + 1`` followed by an
@@ -15,8 +23,14 @@ database:
 
 This migration is **create-only**: no existing table is altered, no row is
 rewritten, and no constraint on existing data is widened or removed. That keeps
-the rollback surface to ``DROP TABLE`` and means the upgrade cannot fail on data
-that was already present.
+the rollback surface to ``DROP TABLE`` of both tables and means the upgrade cannot
+fail on data that was already present.
+
+Schema accounting (verified via ``build_postgres_schema()``, not asserted from
+memory): state tables **86 -> 88**, tenant/RLS-scoped tables **84 -> 86** (both new
+tables carry ``owner_id`` and so are RLS-scoped), ``LATEST_SCHEMA_VERSION``
+**37 -> 38**, three new indexes. An earlier draft of the plan said 86 -> 87,
+having counted one table instead of two.
 
 Consistent with v02..v37, it is applied by ``StateStorage`` inside a verified
 backup-first transaction; this module only holds DDL.

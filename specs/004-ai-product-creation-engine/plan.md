@@ -189,9 +189,12 @@ Consequences the implementation must not discover late:
 
 - `LATEST_SCHEMA_VERSION` 37 → 38 (`state_storage.py:240`), plus a `migrate_to_v38` mirroring `migrate_to_v37`
   (`:2792`).
-- `postgres_schema.py` / `build_postgres_schema()` must include the new table, and
-  `tests/test_pr105_postgres_persistence.py:173` asserts exactly **86** state tables — that count moves to 87 in
-  the same commit. Relaxing that assertion instead would be weakening a parity gate.
+- `postgres_schema.py` / `build_postgres_schema()` must include **both** new tables (`product_generations` and
+  `product_generation_attempts`), and `tests/test_pr105_postgres_persistence.py:173` asserts exactly **86** state
+  tables — that count moves to **88** in the same commit. Both tables carry `owner_id`, so the RLS/tenant count
+  also moves **84 → 86** (`test_pr121_e2e_journeys_and_schema_parity.py`). Relaxing either assertion instead
+  would be weakening a parity gate. *(As implemented; an earlier revision of this plan said 86 → 87, having
+  counted one table rather than two.)*
 - No existing table is altered; the migration is create-only, so rollback is "drop the new table".
 - Backup-before-migration is a **SQLite-only** guarantee (`backup_to` is on `StateStorage`; Postgres has no
   application-level backup step). Stated as a residual gap in §8, not glossed.
@@ -263,7 +266,7 @@ listed explicitly in `contracts/api.md` §5 with its precedent, as Feature 003 d
 | Preview fallback to host serving | Low | Arbitrary execution | FR-020 + forced-failure test |
 | Migration v38 disagreement | **Resolved (D1)** | — | Approved: v38 with `product_generation_attempts`, atomic cap |
 | `not_executed` misread as success in UI/docs | Medium | False readiness | Distinct enum value + docs + test |
-| **Postgres parity count (86 → 87) overlooked** | Medium | CI parity gate fails late | Called out explicitly in §4 with the exact test line; must move in the same commit |
+| **Postgres parity counts (86 → 88 state, 84 → 86 RLS) overlooked** | Medium | CI parity gate fails late | Called out explicitly in §4 with the exact test lines; must move in the same commit |
 | **No backup step for PostgreSQL migrations** | Certain (existing gap) | No point-in-time restore for v38 on PG | v38 is create-only, so the failure surface is "drop the new table"; recorded as a residual gap, not claimed as parity |
 | **Shared `worker_jobs` modified for a new job type** | Medium | Could destabilise four unrelated job types | Add one `SUPPORTED_JOB_TYPES` entry + one branch; existing job-type tests must stay green; no schema change to that table |
 | **Cancellation races a successful completion** | Medium | Cancelled generation publishes a `ready` artifact | Fenced update + §12.4 race test; final state forced to `cancelled` |

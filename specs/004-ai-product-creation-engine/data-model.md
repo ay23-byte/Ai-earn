@@ -12,7 +12,7 @@ ProductSpecification (existing)
    ├──< ProductSpecificationRevision (existing, immutable)
    │        │ 0..1  referenced by generation (revision-bound)
    │        ▼
-   │   Generation            (NEW — event stream + attempts table)
+   │   Generation            (NEW — product_generations table, migration v38, + event stream)
    │        │ 1
    │        ├──< GenerationAttempt   (NEW — table, migration v38)
    │        ├──< GenerationFile     (NEW — artifact payload)
@@ -25,9 +25,20 @@ ProductSpecification (existing)
 
 ## 2. Generation
 
-Persisted as an event in `product_specification_events`
-(`event_type = 'generation_requested' | 'generation_completed' | 'generation_failed'`) with
-`details_json` holding the payload, consistent with how revisions and fit evaluations are already recorded.
+Persisted **twice, for different reasons**, and the distinction matters:
+
+1. As a **row in `product_generations`** (migration v38). This is the authoritative current state: status,
+   provider identity, `verified`, cancellation marker, and the `UNIQUE(owner_id, operation_key)` /
+   `request_hash` pair that makes acceptance idempotent. Status and idempotency must be readable and
+   constrainable by the database, so they cannot live only in an event payload.
+2. As an **event** in `product_specification_events`
+   (`event_type = 'generation_requested' | 'generation_completed' | 'generation_failed'`) with
+   `details_json` holding the payload, consistent with how revisions and fit evaluations are already recorded.
+   This is the append-only audit trail.
+
+An earlier revision of this document described the event stream only, which contradicted the implemented
+schema. `product_generations` carries a closed status vocabulary — `queued`, `generating`, `cancelling`,
+`ready`, `failed`, `not_executed`, `cancelled` — and `verified INTEGER CHECK(verified IN (0,1))`.
 
 | Field | Type | Rules |
 |---|---|---|
@@ -102,7 +113,7 @@ Index: the unique constraint covers lookup and cap counting; add `(generation_id
 **Backup and recovery.** v38 follows the v37 contract: explicit confirmation → version-37 check → verified
 non-overwriting backup → create-only DDL → re-validation → integrity check → commit; rollback on any failure
 leaves the database at 37 with the backup intact. Backup-before-migration is SQLite-only in this repository;
-for PostgreSQL, v38's create-only nature bounds the failure surface to dropping the new table. Recorded as a
+for PostgreSQL, v38's create-only nature bounds the failure surface to dropping both new tables. Recorded as a
 residual gap rather than claimed as parity.
 
 ---

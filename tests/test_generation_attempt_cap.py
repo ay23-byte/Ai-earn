@@ -206,18 +206,34 @@ class SqliteCapTests(unittest.TestCase):
     "reports as skipped rather than passing silently",
 )
 class PostgresCapTests(unittest.TestCase):
-    """T021/T022: the same invariant on PostgreSQL.
+    """T021/T022: the same invariant on PostgreSQL. NOT YET IMPLEMENTED.
 
-    Skipped (visibly) without a DSN. Never reported as a pass when it did not run.
+    Two separate reasons this never runs, and the second was mis-stated here before:
+
+    1. No ``AI_EARN_POSTGRES_DSN`` outside the PostgreSQL CI job.
+    2. The PostgreSQL CI job (``.github/workflows/tests.yml``) sets that DSN but runs
+       only ``test_postgres_integration``, ``test_pr105_postgres_persistence`` and
+       ``test_pr109_production_rehearsal`` -- this module is not in its list. So even
+       where a server exists, these tests do not execute. An earlier message here
+       said the harness was "wired in PR B's CI matrix run", which implied the
+       infrastructure was ready and only the scenario was missing. It is not wired.
+
+    Consequence, stated plainly: **PostgreSQL concurrency for the attempt cap is
+    unverified.** The SQLite guarantees below are measured; the PostgreSQL ones are
+    an argument from the schema, not an observation.
     """
 
     def test_postgres_cap_under_concurrent_connections(self) -> None:
-        from ai_earn.storage.postgres_backend import PostgresBackend  # noqa: F401
-
-        self.skipTest("PostgreSQL concurrency harness is wired in PR B's CI matrix run")
+        self.skipTest(
+            "not implemented: PostgreSQL cap harness. Blocked on adding this module to "
+            "the postgres-integration CI job, which does not run it today."
+        )
 
     def test_postgres_retry_does_not_exceed_cap(self) -> None:
-        self.skipTest("PostgreSQL concurrency harness is wired in PR B's CI matrix run")
+        self.skipTest(
+            "not implemented: PostgreSQL cap harness. Blocked on adding this module to "
+            "the postgres-integration CI job, which does not run it today."
+        )
 
 
 if __name__ == "__main__":

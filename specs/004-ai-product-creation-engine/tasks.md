@@ -50,11 +50,16 @@ Legend: `[P]` parallel-safe · 🧪 test-first · 🔒 security-relevant
   `passed`. Assert `not_executed` never becomes `ready`. 🔒
 - **T015** Implement `ai_earn/generation/build.py` reusing `product_qa._test_suite` **unchanged**.
 - **T016** 🧪 Infinite-loop project terminates and yields terminal `failed`; state never sticks in `building`.
-- **T017** 🧪 **Migration v38** (`product_generation_attempts`). Assert: refuses without confirmation; refuses
-  from any version ≠ 37; backup exists before DDL; failure mid-migration leaves the DB at 37 and readable.
-- **T018** 🧪 **Postgres parity**: `LATEST_SCHEMA_VERSION` becomes 38, `build_postgres_schema()` includes the new
-  table, and the state-table count moves **86 → 87**. Updating the parity test is required — relaxing it is not
-  an acceptable outcome.
+- **T017** 🧪 **Migration v38** — creates **two** tables, `product_generations` (durable generation record;
+  `UNIQUE(owner_id, operation_key)` for idempotent acceptance, closed status vocabulary) and
+  `product_generation_attempts` (attempt ledger with `UNIQUE(generation_id, attempt_number)` and
+  `CHECK(attempt_number BETWEEN 1 AND 10)`), plus three indexes. Assert: refuses without confirmation; refuses
+  from any version ≠ 37; backup exists before DDL; failure mid-migration leaves the DB at 37 and readable;
+  `apply()` records itself in `state_migrations` and advances `PRAGMA user_version`.
+- **T018** 🧪 **Postgres parity**: `LATEST_SCHEMA_VERSION` becomes 38, `build_postgres_schema()` includes **both**
+  new tables, the state-table count moves **86 → 88**, and the RLS-scoped tenant set moves **84 → 86** (both
+  tables carry `owner_id`). Updating the parity tests (`test_pr105`, `test_pr110`, `test_pr115`, `test_pr121`,
+  `test_ai_tool_execution`) is required — relaxing them is not an acceptable outcome.
 
 ## Phase C′ — Atomic cap under concurrency (D1, correction 3)
 
@@ -185,29 +190,59 @@ risks are containment and isolation and are individually testable.
 
 ## Implementation status
 
-### PR A — T001–T043: complete
+### PR A — T001–T043: implemented and CI-verified, **not merged**
 
-Merged evidence: PR #142, commit `70395ba`, CI **8 pass / 1 skipping** (Ubuntu and Windows, 3.11 and 3.13,
-PostgreSQL RLS parity, Cloud API/worker, both Docker gates).
+**Status: awaiting PR review and merge.** PR #142 is **open**, and its head commit is CI-green. No part of this
+feature is on `main`.
 
-Local: `Ran 1544 tests` → `OK (skipped=52)`; ruff clean; mypy clean on default and both `--strict` gates.
+| Evidence | Value |
+|---|---|
+| PR | #142 — open, not merged |
+| Head commit | `f3d067b` (this review adds further commits) |
+| CI | 8 pass / 1 skipping — Ubuntu 3.11 + 3.13, Windows 3.11 + 3.13, PostgreSQL RLS parity, Cloud API/worker, both Docker gates |
+| Local suite | `Ran 1544 tests` → `OK (skipped=52)` |
+| Static analysis | ruff clean; mypy clean on default and both `--strict` gates |
 
 Two deliberate, visible skips rather than silent passes:
 
-- **PostgreSQL read-committed cap race.** The conditional-insert allocator is safe on both backends, but the
-  PostgreSQL-specific hazard (two transactions reading the same `MAX`) cannot be demonstrated on a host with no
-  PostgreSQL server and no driver. The two tests skip with that reason attached.
+- **PostgreSQL read-committed cap race.** The conditional-insert allocator is safe by construction on both
+  backends, but the PostgreSQL-specific hazard (two transactions reading the same `MAX`) cannot be demonstrated
+  on a host with no PostgreSQL server and no driver. It is *also* not wired into the PostgreSQL CI job, which
+  runs three other modules and not this one. **PostgreSQL concurrency for the cap is unverified** — see
+  `test_generation_attempt_cap.PostgresCapTests`.
 - **Sandbox execution** on hosts that refuse the namespace despite `unshare` being present. Refusing to run is the
   correct outcome; the tests assert that nothing is *reported as passed* when nothing ran.
 
-CI, not the local suite, found three defects in this work. Each was a check asserting something it could not know:
+### Post-implementation review findings
 
-1. `product_qa._sandbox_available()` does not exist; an `except AttributeError` hid the call permanently.
-2. Sandbox *prerequisites* were treated as a promise that code would execute.
-3. `tempfile.TemporaryDirectory` does not produce a directory Windows' private-path verifier accepts.
+A read-only review of PR A found three defects that CI and the local suite had both passed over. All three are
+fixed, each with a regression test:
 
-This is the pattern this feature exists to resist, and it appeared most readily in the engine's own honesty layer.
-Worth carrying into PR B: a check that cannot fail is not evidence.
+1. **Bounded repair could outrun its own ledger.** Allocation happened after the build and the result was
+   ignored, so with attempts already recorded it executed 4 builds and recorded 2. Allocation now happens first;
+   a refusal stops the loop. Also removed an `assert final is not None` that turned "ledger already full" into an
+   `AssertionError`.
+2. **An orphaned worker job could execute.** The state row and queue row are in **two databases**, so no single
+   transaction spans them; a failure after the job commits left a live `queued` job whose generation had been
+   rolled back, and running it returned `ready` for a generation that did not exist. `claim_and_run` now fails
+   closed (`failed` / `orphaned`) and never invokes the work.
+3. **Contention was classified too broadly and its consequence was unstated.** Any integrity error containing
+   "unique" was called a race; it is now narrowed to the `(generation_id, attempt_number)` constraint. The
+   documentation now records that a violation aborts the whole transaction, so "contention" means *retry the
+   transaction*, not *retry in place*.
+
+Three defects CI found earlier in the same work are recorded above in this file's history: a call to a
+non-existent `product_qa._sandbox_available()`, sandbox prerequisites being treated as a promise of execution,
+and a temp-directory ACL Windows rejects. The pattern is consistent and worth carrying forward: **a check that
+cannot fail is not evidence.**
+
+### Known limitation, stated exactly
+
+`status='ready'` and `verified=1` are never written by PR A — no code path sets either. `verified` is computed by
+no one, and `claim_and_run` accepts whatever `work()` returns, including `ready`. The invariant "`not_executed`
+can never become `ready` or `passed`" therefore holds only because nothing produces `ready` yet. Making it a
+property of the *code* rather than of the current call graph belongs to the PR B worker integration; it is listed
+here as an open item rather than claimed as done.
 
 ### PR B — T044–T065: not started
 
