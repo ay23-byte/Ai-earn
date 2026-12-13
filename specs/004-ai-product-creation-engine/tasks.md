@@ -190,15 +190,15 @@ risks are containment and isolation and are individually testable.
 
 ## Implementation status
 
-### PR A — T001–T043: implemented and CI-verified, **not merged**
+### PR A — T001–T043: implemented, CI-verified, and **merged**
 
-**Status: awaiting PR review and merge.** PR #142 is **open**, and its head commit is CI-green. No part of this
-feature is on `main`.
+**Status: merged.** PR #142 merged as `403a4f8`; PR B is branched from it. The table below is the
+state recorded at review time and is left as historical evidence, not as a current status.
 
 | Evidence | Value |
 |---|---|
-| PR | #142 — open, not merged |
-| Head commit | `f3d067b` (this review adds further commits) |
+| PR | #142 — **merged** as `403a4f8` (records below are from review time) |
+| Head commit at review | `f3d067b` (later review commits followed before merge) |
 | CI | 8 pass / 1 skipping — Ubuntu 3.11 + 3.13, Windows 3.11 + 3.13, PostgreSQL RLS parity, Cloud API/worker, both Docker gates |
 | Local suite | `Ran 1564 tests` → `OK (skipped=53)` |
 | Static analysis | ruff clean; mypy clean on default and both `--strict` gates |
@@ -243,10 +243,119 @@ can never become `ready` or `passed`" therefore holds only because nothing produ
 property of the *code* rather than of the current call graph belongs to the PR B worker integration; it is listed
 here as an open item rather than claimed as done.
 
-### PR B — T044–T065: not started
+### PR B — T044–T065: implemented on `feature/004-product-creation-engine-pr-b`, **not merged**
 
-Exposes no HTTP surface yet (verified: no generation route in `workspace_api.py` or `local_server.py`).
+Branched from `main` `403a4f8` (PR #142 merged). Four reviewable commits, one per phase.
+
+| Phase | Commit | Evidence |
+|---|---|---|
+| E — artifacts and inspection (T044–T047) | `cd7ee07` | `tests/test_generation_artifacts.py` — 21 tests |
+| F — sandboxed preview (T048–T056) | `f66aae4` | `tests/test_generation_preview.py` — 18 tests |
+| G — routes and error mapping (T057–T060) | `d1e1126` | `tests/test_generation_routes.py` — 35 tests |
+| H — truthfulness and acceptance (T061–T065) | this commit | `tests/test_generation_acceptance.py` — 20 tests |
+
+**What is now reachable that was not:** all eight routes of `contracts/api.md` §11, the thirteen
+error types, real artifact content and diffs, and a sandboxed preview.
+
+#### Three findings worth carrying forward
+
+1. **The preview forced a design I did not predict.** A new network namespace has its own loopback,
+   so a host-side `connect()` to a port bound inside the sandbox is refused — verified before
+   writing any code. That rules out "boot the app and proxy to its port". The sandbox therefore
+   dials *itself*: it binds an ephemeral loopback port, issues its own request from inside the
+   namespace, and writes the response back through the filesystem. `lo` must be brought up
+   explicitly, because a fresh netns starts with it down and the bind succeeds while the request
+   fails with "Network is unreachable" — a failure that looks like a sandbox denial but is not.
+
+2. **"The old port is never reused" is not something the kernel provides.** An ephemeral port is
+   routinely recycled, and the first version of the T051 test failed for exactly that reason. Ports
+   are now retired per owner and passed into the sandbox, which refuses to bind one. Proven at the
+   mechanism rather than through the supervisor's bookkeeping: bind once to learn the number,
+   retire exactly it, and confirm the next sandbox picks a different one.
+
+3. **A ref is backend-specific and cannot be constructed.** `LocalArtifactStore` returns an absolute
+   path, `InMemoryArtifactStore` a `mem://` key, S3 a `s3://` URI. My first fix inferred the local
+   layout by sniffing for a `root_dir` attribute: it made the tests pass and would have silently
+   broken on S3. The correct fix is `ref_for(owner, namespace, filename)` on the `ArtifactStore`
+   protocol — the ref `put_bytes` would assign, without writing — with `put_bytes` delegating to it
+   so the two cannot drift. Verified on all three backends. This is the same class of mistake as
+   the "prerequisite is not a promise" finding in PR A: **a test that passes on one backend is not
+   evidence about the others.**
+
+#### Bugs found by tests rather than by review, all mine
+
+- argv order inverted between `_boot` and the sandbox runner, so every boot timed out;
+- a deadlock: `_terminate` re-acquired the supervisor lock its callers already held, hanging the
+  failed-boot path indefinitely;
+- an assertion that a sandbox port appears in the *host's* `/proc/net/tcp` — the opposite of the
+  isolation claim;
+- `dispatch` has three generic paths that would have swallowed the generation routes (a "record
+  lookup is not supported" 400, the `product-specifications` fallthrough 404, and the generic
+  history path), so the surface is claimed *before* those handlers;
+- two invented test filenames in the capability matrix, caught by the matrix's own evidence-
+  existence test — which is now a permanent test rather than a one-off check.
+
+#### What this branch does **not** claim
+
+- **M1 is not complete.** FR-039 makes that a post-merge judgement. `acceptance_findings()`
+  returns every scenario as `skipped` deliberately: a matrix that marked them `passed` would be
+  self-certifying, which is the failure FR-039 exists to prevent.
+- **`passed` ≠ viable.** A `passed` build outcome means the generated tests executed and passed
+  inside the namespace sandbox. It says nothing about whether the product is correct, useful, or
+  sellable.
+- **`mode: simulated` ≠ AI generation of the owner's product.** It means a stub provider produced
+  the output as a pipeline demonstration.
+- **External mode is UNVERIFIED LIVE.** No run against a live paid provider is recorded here.
+- **M2 unified lifecycle is NOT_IMPLEMENTED**, as is marketplace publishing and any external
+  deploy, spend, or payment activation.
+
 Per FR-039, M1 is **not** complete until PR B merges and `spec.md` §13 A1–A9 pass end to end.
+
+#### T065 — full-matrix status, recorded rather than projected
+
+Everything below is either measured on this branch or marked as unmeasured. A row I
+could not run says so; it does not inherit a pass from a neighbouring row.
+
+| Gate | Status on this branch | Evidence |
+|---|---|---|
+| Local full suite (Linux, Python 3.11.2) | **green** — `Ran 1658` → `OK (skipped=53)` | measured 2026-12-13 |
+| ruff (`ai_earn tests tools`) | **clean** | `python -m ruff check` |
+| mypy (default, 239 files) | **clean** | `python -m mypy` |
+| mypy `--strict` (migrations, connectors, …) | **clean** — 59 files | CI gate 2 |
+| mypy `--strict --follow-imports=silent` (storage/cloud_api/worker/agent) | **clean** — 29 files | CI gate 3 |
+| Security: `tools/security_check.py` | **pass** — no secret patterns, no 0.0.0.0 DB exposure | executed |
+| Security: `tools/security_verification.py` | **ok=True (12/12)**, `live_blocked=True` | executed |
+| §13 A1–A9 executable suite | **9/9 passed** (`python3 -m ai_earn.generation.accept`) | executed |
+| Python 3.13 × ubuntu | **not run here** | no 3.13 interpreter on this host; covered by the `tests.yml` matrix job, whose result is not available until CI runs on this PR |
+| Windows 3.11/3.13 | **not run here** | POSIX-only sandbox tests skip by design (`requires_isolation`); the rest is covered by the matrix job |
+| PostgreSQL + RLS parity | **not run here** | no PostgreSQL server or driver on this host; `tests.test_generation_attempt_cap.PostgresCapTests` runs in the `postgres-integration` job with `AI_EARN_REQUIRE_POSTGRES=1`, which fails rather than skips |
+| Cloud API / S3 / Worker | **not run here** | exercised by `cloud_*.yml` workflows; S3's `ref_for` contract was verified locally with a fake client (`ref_for == put_bytes`), not against live S3 |
+| Docker / Compose smoke | **not run here** | no Docker daemon on this host |
+
+The honest summary: **the local gates that can run on this host are green, and the
+others are unmeasured rather than passed.** The CI matrix is what closes those rows,
+and it has not run for this branch yet.
+
+#### The one failure that mattered, and what it taught
+
+A full-suite run failed four sandbox tests with `unshare: fork failed: Resource
+temporarily unavailable` while each passed in isolation. The cause was **orphaned
+preview sandboxes left by my own debugging scripts** — a test-session artifact, not a
+product defect. It is recorded rather than dismissed because it is exactly the failure
+mode the preview is supposed to make impossible: enough leaked sandboxes and the host
+refuses to fork the next one.
+
+Two hardenings came out of it, both now tested:
+
+- a preview whose boot fails *after* spawning kills the child on every exit path
+  (`_await_boot` wrapped in a kill-on-exception guard), and a failed `_collect`
+  discards only its own session rather than any session the owner has;
+- `FailedBootCleanupTests` asserts on real PIDs read from `/proc`, scoped to the test's
+  own workdir so an unrelated preview cannot make it flaky.
+
+The re-run from a clean slate was green, which is what separates "my tooling leaked"
+from "the product leaks" — but the hardenings are kept regardless, because the second
+is a real risk and the test now covers it.
 
 ## Readiness and PostgreSQL verification (post-review)
 

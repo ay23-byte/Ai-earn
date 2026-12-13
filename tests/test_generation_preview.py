@@ -14,6 +14,7 @@ import signal
 import subprocess
 import time
 import unittest
+from pathlib import Path
 
 from tests import private_temp_directory
 
@@ -219,6 +220,64 @@ class PreviewIsolationTests(_PreviewBase):
             self.supervisor.start(owner_id=_OWNER, generation_id=_GEN, workdir=broken)
         self.assertEqual(self.supervisor.live_owners(), ())
         self.assertEqual(_listening_ports(), before, "a listener survived a failed boot")
+
+
+@requires_isolation
+class FailedBootCleanupTests(_PreviewBase):
+    """A boot that fails after spawning must not leave a sandbox behind.
+
+    Found the hard way: orphaned runners from a debugging session starved later
+    sandboxes with "unshare: fork failed: Resource temporarily unavailable", which
+    looked like an unrelated build failure. A leaked child keeps a listener and a
+    process alive, so this asserts on real PIDs rather than on the session table.
+    """
+
+    def test_a_project_that_cannot_serve_leaves_no_process(self) -> None:
+        broken = self.root / "broken"
+        broken.mkdir(mode=0o700)
+        _write_project(broken, {"app/__init__.py": b"", "app/server.py": b"raise RuntimeError('boom')\n"})
+        with self.assertRaises(PreviewUnavailable):
+            self.supervisor.start(owner_id=_OWNER, generation_id=_GEN, workdir=broken)
+        self.assertEqual(self.supervisor.live_owners(), ())
+        self.assertEqual(
+            _preview_runner_pids(workdir=broken), set(), "a failed boot leaked a sandbox"
+        )
+
+    def test_unavailable_isolation_spawns_nothing(self) -> None:
+        original = preview_module.shutil.which
+        preview_module.shutil.which = lambda name: None  # type: ignore[assignment]
+        try:
+            with self.assertRaises(PreviewUnavailable):
+                self.supervisor.start(owner_id=_OWNER, generation_id=_GEN, workdir=self.project)
+        finally:
+            preview_module.shutil.which = original  # type: ignore[assignment]
+        # Identified by the workdir this test used, not by "any runner that
+        # appeared", so an unrelated preview elsewhere on the host cannot make this
+        # flaky in either direction.
+        leaked = _preview_runner_pids(workdir=self.project)
+        self.assertEqual(leaked, set())
+
+
+def _preview_runner_pids(*, workdir: Path | None = None) -> set[int]:
+    """PIDs of live preview runners, optionally only those launched for ``workdir``."""
+    found: set[int] = set()
+    try:
+        entries = list(Path("/proc").iterdir())
+    except OSError:  # pragma: no cover - non-Linux
+        return found
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            cmdline = (entry / "cmdline").read_bytes().decode("utf-8", "replace")
+        except OSError:
+            continue
+        if "preview_runner.py" not in cmdline:
+            continue
+        if workdir is not None and str(workdir) not in cmdline:
+            continue
+        found.add(int(entry.name))
+    return found
 
 
 @requires_isolation

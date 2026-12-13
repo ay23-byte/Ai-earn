@@ -360,8 +360,18 @@ class PreviewSupervisor:
         try:
             return self._collect(session)
         except BaseException:
-            self.stop(owner_id, reason="failed")
+            # Terminate the session we just registered, and only that one: a bare
+            # stop(owner) would also kill a *different* preview that a concurrent
+            # request for the same owner had legitimately started.
+            self._discard(owner_id, session, reason="failed")
             raise
+
+    def _discard(self, owner_id: str, session: PreviewSession, *, reason: str) -> None:
+        """Remove one specific session and kill it, if it is still the current one."""
+        with self._lock:
+            if self._sessions.get(owner_id) is session:
+                self._sessions.pop(owner_id, None)
+            self._terminate(session, reason=reason)
 
     def _boot(
         self,
@@ -425,6 +435,23 @@ class PreviewSupervisor:
             preexec_fn=_resource_limits,
         )
 
+        # From here on the child exists, so every exit path must kill it. A leaked
+        # sandbox keeps a listener and a process alive; enough of them and the host
+        # refuses to fork the *next* sandbox, which is how this was found.
+        try:
+            return self._await_boot(process, status_path, owner_id, generation_id, workdir)
+        except BaseException:
+            _kill_group(process)
+            raise
+
+    def _await_boot(
+        self,
+        process: "subprocess.Popen[bytes]",
+        status_path: Path,
+        owner_id: str,
+        generation_id: str,
+        workdir: Path,
+    ) -> "PreviewSession":
         deadline = time.monotonic() + MAX_PREVIEW_BOOT_SECONDS
         status: dict[str, Any] | None = None
         while time.monotonic() < deadline:
