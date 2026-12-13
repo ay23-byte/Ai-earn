@@ -151,12 +151,18 @@ class S3ArtifactStore:
             _validate_segment(seg, label="key segment")
         return key
 
-    def put_bytes(self, owner_id: str, namespace: str, filename: str, data: bytes) -> str:
+    def ref_for(self, owner_id: str, namespace: str, filename: str) -> str:
         owner_prefix = self._owner_prefix(owner_id)
         ns_parts = _validate_namespace(namespace)
         safe_file = _validate_segment(filename, label="filename")
         rel_key = "/".join((*ns_parts, safe_file)) if ns_parts else safe_file
-        key = f"{owner_prefix}{rel_key}"
+        return f"s3://{self._bucket}/{owner_prefix}{rel_key}"
+
+    def put_bytes(self, owner_id: str, namespace: str, filename: str, data: bytes) -> str:
+        key = self._resolve_owner_key(
+            owner_id, self.ref_for(owner_id, namespace, filename)
+        )
+        safe_file = _validate_segment(filename, label="filename")
         content_type = mimetypes.guess_type(safe_file)[0] or "application/octet-stream"
         put_kwargs: dict[str, Any] = {
             "Bucket": self._bucket,
