@@ -11,6 +11,7 @@ import unittest
 import urllib.request
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 from ai_earn.agent_orchestrator import AgentOrchestrator, AgentScheduler, OrchestratorError
 from ai_earn.auth import AccessDenied, AuthService
@@ -221,14 +222,21 @@ class EarnOSEnginesTests(unittest.TestCase):
             return _FakeResp(b"<html><title>Freelance tax complaints</title><body>Quarterly tax pain</body></html>")
 
         pr_live = ProductResearchEngine(self.auth, self.state, opener=ok_opener)
-        rep = pr_live.create_report(
-            self.t1,
-            customer_problem="Freelancers struggle tracking quarterly taxes and invoice fees.",
-            target_buyer="Independent consultants",
-            evidence_urls=["https://example.org/thread"],
-            competitor_query="freelance tax calculator",
-            effort_hours=12,
-        )
+        # The SSRF guard resolves the competitor host through the live system
+        # resolver before the (fake) opener is ever consulted.  A CI runner whose
+        # DNS answers with a non-public address would otherwise drop the GitHub
+        # signals and make this assertion depend on the network.  Stub only the
+        # resolver-dependent lookup, as test_product_specifications does; the
+        # negative cases below still exercise the real guard.
+        with patch("ai_earn.product_research.validate_public_fetch_url", lambda _url: None):
+            rep = pr_live.create_report(
+                self.t1,
+                customer_problem="Freelancers struggle tracking quarterly taxes and invoice fees.",
+                target_buyer="Independent consultants",
+                evidence_urls=["https://example.org/thread"],
+                competitor_query="freelance tax calculator",
+                effort_hours=12,
+            )
         self.assertEqual(rep["recommendation"], "build_now")
         self.assertEqual(rep["verification"], "evidence_checked")
         self.assertGreaterEqual(rep["score_total"], 70)

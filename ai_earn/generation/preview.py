@@ -267,7 +267,10 @@ def isolation_available() -> tuple[bool, str]:
     prerequisite as a promise (see tasks.md, PR A review).
     """
     if os.name != "posix" or not sys.platform.startswith("linux"):
-        return False, "Preview requires Linux namespaces, which this platform does not provide."
+        return False, (
+            "Preview requires the Linux unshare namespaces this platform does not "
+            "provide, so preview cannot be isolated."
+        )
     unshare = shutil.which("unshare")
     if not unshare:
         return False, "The unshare executable is unavailable, so preview cannot be isolated."
