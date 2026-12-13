@@ -182,3 +182,34 @@ outside the sandbox, multi-tenant preview scaling. Each is stated in `spec.md` �
 PR A is deliberately the larger half: it carries the sandbox execution, the atomic cap, durability and
 cancellation — the parts where being wrong is expensive but invisible to a demo. PR B is the surface, where the
 risks are containment and isolation and are individually testable.
+
+## Implementation status
+
+### PR A — T001–T043: complete
+
+Merged evidence: PR #142, commit `70395ba`, CI **8 pass / 1 skipping** (Ubuntu and Windows, 3.11 and 3.13,
+PostgreSQL RLS parity, Cloud API/worker, both Docker gates).
+
+Local: `Ran 1544 tests` → `OK (skipped=52)`; ruff clean; mypy clean on default and both `--strict` gates.
+
+Two deliberate, visible skips rather than silent passes:
+
+- **PostgreSQL read-committed cap race.** The conditional-insert allocator is safe on both backends, but the
+  PostgreSQL-specific hazard (two transactions reading the same `MAX`) cannot be demonstrated on a host with no
+  PostgreSQL server and no driver. The two tests skip with that reason attached.
+- **Sandbox execution** on hosts that refuse the namespace despite `unshare` being present. Refusing to run is the
+  correct outcome; the tests assert that nothing is *reported as passed* when nothing ran.
+
+CI, not the local suite, found three defects in this work. Each was a check asserting something it could not know:
+
+1. `product_qa._sandbox_available()` does not exist; an `except AttributeError` hid the call permanently.
+2. Sandbox *prerequisites* were treated as a promise that code would execute.
+3. `tempfile.TemporaryDirectory` does not produce a directory Windows' private-path verifier accepts.
+
+This is the pattern this feature exists to resist, and it appeared most readily in the engine's own honesty layer.
+Worth carrying into PR B: a check that cannot fail is not evidence.
+
+### PR B — T044–T065: not started
+
+Exposes no HTTP surface yet (verified: no generation route in `workspace_api.py` or `local_server.py`).
+Per FR-039, M1 is **not** complete until PR B merges and `spec.md` §13 A1–A9 pass end to end.
