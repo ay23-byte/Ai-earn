@@ -212,6 +212,25 @@ jobs:
           "
           python -m unittest -v tests.test_postgres_integration tests.test_pr105_postgres_persistence tests.test_pr109_production_rehearsal tests.test_generation_attempt_cap
 
+      - name: Prove the generation cap tests ran against PostgreSQL
+        env:
+          AI_EARN_POSTGRES_DSN: postgresql://postgres:pg_ci_password@127.0.0.1:5432/ai_earn_test
+          AI_EARN_REQUIRE_POSTGRES: "1"
+        run: |
+          # Print the actual result rather than leaving it buried in a log that
+          # may not survive: count tests, count skips, and fail if the cap tests
+          # skipped. A skipped cap test here would be a silent pass on the one
+          # claim this job exists to verify.
+          set -o pipefail
+          python -m unittest -v tests.test_generation_attempt_cap 2>&1 | tee /tmp/cap.log
+          echo "===== CAP TEST SUMMARY ====="
+          grep -cE "\.\.\. ok$" /tmp/cap.log | xargs echo "tests ok:"
+          if grep -qi "skipped" /tmp/cap.log; then
+            echo "FAIL: a generation cap test was skipped against a live PostgreSQL server."
+            exit 1
+          fi
+          echo "postgres cap concurrency: executed, not skipped"
+
   cloud-api-integration:
     name: Cloud API, S3 & Worker gate
     runs-on: ubuntu-latest
