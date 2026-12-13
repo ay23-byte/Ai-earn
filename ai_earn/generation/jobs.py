@@ -44,6 +44,7 @@ __all__ = [
     "cancel_generation",
     "claim_and_run",
     "generation_status",
+    "readiness_refusal",
 ]
 
 JOB_TYPE = "product_generation"
@@ -58,6 +59,52 @@ class EnqueueFailed(RuntimeError):
 
 class KeyConflict(RuntimeError):
     """The same operation key was reused with a different payload."""
+
+
+# Outcomes a worker may report as terminal. ``ready`` is deliberately absent: it is
+# not something work() gets to declare, it is something the ledger has to support.
+_REPORTABLE = frozenset({"passed", "failed", "not_executed", "cancelled"})
+
+# The only attempt outcome that can support readiness.
+_EVIDENCE_OUTCOME = "passed"
+
+
+def readiness_refusal(conn: Any, generation_id: str, *, reported: object) -> str:
+    """Return why this generation may not be marked ready, or ``""`` to allow it.
+
+    ``ready`` is the state that makes artifacts approvable and publishable, so it
+    must be *earned from persisted evidence*, not asserted. Every check here reads
+    the database; none trusts a value the worker passed in. An earlier revision
+    wrote back whatever ``work()`` returned, so ``{"outcome": "ready"}`` from a
+    worker that executed nothing produced a ready generation with ``verified=0``.
+
+    The rule enforced: a generation may be ``ready`` only if the attempt ledger
+    holds a ``passed`` row for it. That row is written by the repair/build loop,
+    which only records ``passed`` when ``product_qa`` reported that the generated
+    tests actually ran and succeeded inside the sandbox. Counting rows rather than
+    trusting a boolean is the point: the evidence has to survive a restart.
+    """
+    if reported != "ready":
+        # Nothing to police; the caller is not claiming readiness.
+        return ""
+
+    row = conn.execute(
+        "SELECT COUNT(*) FROM product_generation_attempts WHERE generation_id=? AND outcome=?",
+        (generation_id, _EVIDENCE_OUTCOME),
+    ).fetchone()
+    passed_attempts = int(row[0]) if row and row[0] is not None else 0
+    if passed_attempts == 0:
+        total = conn.execute(
+            "SELECT COUNT(*) FROM product_generation_attempts WHERE generation_id=?",
+            (generation_id,),
+        ).fetchone()
+        recorded = int(total[0]) if total and total[0] is not None else 0
+        return (
+            "Readiness refused: no attempt for this generation recorded a passed build. "
+            f"Recorded attempts: {recorded}. A generation cannot be ready unless the "
+            "generated tests actually executed and passed inside the sandbox."
+        )
+    return ""
 
 
 @dataclass(frozen=True)
@@ -342,6 +389,7 @@ def claim_and_run(
         )
 
     result = work(payload)
+    refusal_reason = ""
 
     with state.transaction() as conn:
         latest = conn.execute(
@@ -356,16 +404,48 @@ def claim_and_run(
             )
             final = "cancelled"
         else:
-            final = str((result or {}).get("outcome") or "failed")
-            if final not in _TERMINAL:
-                final = "failed"
-            conn.execute(
-                "UPDATE product_generations SET status=?, updated_at=? WHERE id=? AND owner_id=?",
-                (final, int(time.time()), generation_id, owner_id),
-            )
+            requested = str((result or {}).get("outcome") or "failed")
+            # work() does not get to declare readiness. Only outcomes it can
+            # honestly report are accepted, and "ready" must then be earned from
+            # the persisted attempt ledger below.
+            if requested not in _REPORTABLE and requested != "ready":
+                requested = "failed"
+            if requested == "ready":
+                refusal = readiness_refusal(conn, generation_id, reported=requested)
+                if refusal:
+                    # Fail closed, and keep the reason: a downgrade that silently
+                    # becomes "failed" tells the owner nothing actionable.
+                    final = "failed"
+                    refusal_reason = refusal
+                    conn.execute(
+                        "UPDATE product_generations SET status=?, updated_at=? WHERE id=? AND owner_id=?",
+                        (final, int(time.time()), generation_id, owner_id),
+                    )
+                else:
+                    final = "ready"
+                    conn.execute(
+                        "UPDATE product_generations SET status='ready', verified=1, updated_at=? "
+                        "WHERE id=? AND owner_id=?",
+                        (int(time.time()), generation_id, owner_id),
+                    )
+            else:
+                final = requested
+                conn.execute(
+                    "UPDATE product_generations SET status=?, updated_at=? WHERE id=? AND owner_id=?",
+                    (final, int(time.time()), generation_id, owner_id),
+                )
     with jobs.transaction() as conn:
-        conn.execute(
-            "UPDATE worker_jobs SET status='completed', updated_at=? WHERE id=?",
-            (int(time.time()), job_id),
-        )
+        if refusal_reason:
+            # Recorded on the job so the refusal is auditable rather than inferred
+            # from a status flip.
+            conn.execute(
+                "UPDATE worker_jobs SET status='failed', failure_class='readiness_refused', "
+                "error_detail=?, updated_at=? WHERE id=?",
+                (refusal_reason[:900], int(time.time()), job_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE worker_jobs SET status='completed', updated_at=? WHERE id=?",
+                (int(time.time()), job_id),
+            )
     return final

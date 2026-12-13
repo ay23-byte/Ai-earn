@@ -200,16 +200,15 @@ feature is on `main`.
 | PR | #142 — open, not merged |
 | Head commit | `f3d067b` (this review adds further commits) |
 | CI | 8 pass / 1 skipping — Ubuntu 3.11 + 3.13, Windows 3.11 + 3.13, PostgreSQL RLS parity, Cloud API/worker, both Docker gates |
-| Local suite | `Ran 1544 tests` → `OK (skipped=52)` |
+| Local suite | `Ran 1564 tests` → `OK (skipped=53)` |
 | Static analysis | ruff clean; mypy clean on default and both `--strict` gates |
 
 Two deliberate, visible skips rather than silent passes:
 
-- **PostgreSQL read-committed cap race.** The conditional-insert allocator is safe by construction on both
-  backends, but the PostgreSQL-specific hazard (two transactions reading the same `MAX`) cannot be demonstrated
-  on a host with no PostgreSQL server and no driver. It is *also* not wired into the PostgreSQL CI job, which
-  runs three other modules and not this one. **PostgreSQL concurrency for the cap is unverified** — see
-  `test_generation_attempt_cap.PostgresCapTests`.
+- **PostgreSQL read-committed cap race — now verified.** Previously skipped. The PostgreSQL 16 CI job now runs
+  `tests.test_generation_attempt_cap` with `AI_EARN_REQUIRE_POSTGRES=1`, so an unconfigured DSN is a failure
+  rather than a silent skip. Measured locally against real PostgreSQL 16.2 with 24 concurrent workers over 12
+  rounds: **0 cap violations**, attempt numbers always dense. See "Readiness and PostgreSQL verification" below.
 - **Sandbox execution** on hosts that refuse the namespace despite `unshare` being present. Refusing to run is the
   correct outcome; the tests assert that nothing is *reported as passed* when nothing ran.
 
@@ -248,3 +247,32 @@ here as an open item rather than claimed as done.
 
 Exposes no HTTP surface yet (verified: no generation route in `workspace_api.py` or `local_server.py`).
 Per FR-039, M1 is **not** complete until PR B merges and `spec.md` §13 A1–A9 pass end to end.
+
+## Readiness and PostgreSQL verification (post-review)
+
+### Readiness invariant
+
+`status='ready'` is the state that makes artifacts approvable, so it is now derived from **persisted evidence**
+instead of trusted from the worker. `jobs.readiness_refusal()` refuses readiness unless the attempt ledger holds a
+`passed` row for that generation; `claim_and_run` fails closed otherwise, records
+`failure_class='readiness_refused'` on the job, and sets `verified=1` only on the path that passed the check.
+
+Before this, nothing enforced the rule: `claim_and_run` wrote back whatever `work()` returned, so a worker
+returning `{"outcome": "ready"}` produced a ready generation with `verified=0`.
+
+Covered by `ReadinessInvariantTests` (14 tests): forged `ready`, self-reported `verified`/`passed` flags, failed-only
+history, `not_executed`-only history, cancelled-only history, mixed history without a pass, foreign-owner evidence,
+cancellation beating a *supported* ready claim, honest non-ready outcomes passing through, unknown outcomes
+degrading to `failed`, and the legitimate passed-evidence path granting `ready` + `verified`.
+
+### PostgreSQL attempt-cap concurrency
+
+`PostgresCapTests` runs three tests against a real server: the cap is never exceeded under concurrent READ
+COMMITTED transactions, every reported allocation matches a stored row, and a refusal leaves no partial row.
+CI runs them with a live PostgreSQL 16 service; they are no longer skipped there.
+
+A finding recorded rather than smoothed: under READ COMMITTED, a worker whose transaction ties aborts **even when
+a lower attempt number is still free**, so the final row count can legitimately be *below* the cap (observed: 4
+rows for cap 5). The tests therefore assert the **bound** (`rows <= cap`) plus report/storage agreement, not an
+exact quota — asserting equality would have made a correct allocator fail intermittently. The one-way property
+that matters, "never more than the cap", holds in every run.

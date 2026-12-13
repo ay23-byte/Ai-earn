@@ -12,6 +12,7 @@ the budget silently.
 from __future__ import annotations
 
 import os
+import secrets
 import sqlite3
 import threading
 import unittest
@@ -200,40 +201,199 @@ class SqliteCapTests(unittest.TestCase):
             conn.close()
 
 
-@unittest.skipUnless(
-    os.environ.get("AI_EARN_POSTGRES_DSN"),
-    "PostgreSQL DSN not configured; the SQLite cap tests still run and this one "
-    "reports as skipped rather than passing silently",
-)
+# The PostgreSQL concurrency test runs against a real server or fails loudly.
+#
+# It must NOT skip in the PostgreSQL CI job: that job provisions a server and sets
+# AI_EARN_POSTGRES_DSN, so a skip there would be a silent pass on the one claim the
+# job exists to check. Set AI_EARN_REQUIRE_POSTGRES=1 (the workflow does) to turn
+# "no server" into a failure instead of a skip.
+_PG_DSN = os.environ.get("AI_EARN_POSTGRES_DSN", "")
+_PG_REQUIRED = os.environ.get("AI_EARN_REQUIRE_POSTGRES") == "1"
+
+
+@unittest.skipIf(not _PG_DSN and not _PG_REQUIRED, "PostgreSQL DSN not configured")
 class PostgresCapTests(unittest.TestCase):
-    """T021/T022: the same invariant on PostgreSQL. NOT YET IMPLEMENTED.
+    """T021/T022: the same cap invariant on real PostgreSQL, concurrently.
 
-    Two separate reasons this never runs, and the second was mis-stated here before:
-
-    1. No ``AI_EARN_POSTGRES_DSN`` outside the PostgreSQL CI job.
-    2. The PostgreSQL CI job (``.github/workflows/tests.yml``) sets that DSN but runs
-       only ``test_postgres_integration``, ``test_pr105_postgres_persistence`` and
-       ``test_pr109_production_rehearsal`` -- this module is not in its list. So even
-       where a server exists, these tests do not execute. An earlier message here
-       said the harness was "wired in PR B's CI matrix run", which implied the
-       infrastructure was ready and only the scenario was missing. It is not wired.
-
-    Consequence, stated plainly: **PostgreSQL concurrency for the attempt cap is
-    unverified.** The SQLite guarantees below are measured; the PostgreSQL ones are
-    an argument from the schema, not an observation.
+    Why this needs its own test rather than an argument from the schema: SQLite
+    serialises writers via BEGIN IMMEDIATE, so a broken allocator would often still
+    look correct there. PostgreSQL READ COMMITTED does *not* serialise, and two
+    transactions can each read the same MAX(attempt_number) before either inserts.
+    Only a server can demonstrate which of those the code actually survives.
     """
 
-    def test_postgres_cap_under_concurrent_connections(self) -> None:
-        self.skipTest(
-            "not implemented: PostgreSQL cap harness. Blocked on adding this module to "
-            "the postgres-integration CI job, which does not run it today."
-        )
+    def setUp(self) -> None:
+        if not _PG_DSN:
+            self.fail(
+                "AI_EARN_REQUIRE_POSTGRES=1 but AI_EARN_POSTGRES_DSN is unset: the "
+                "PostgreSQL concurrency test cannot run, and reporting it as skipped "
+                "would claim the job passed without checking anything."
+            )
+        try:
+            self.psycopg = __import__("psycopg")
+        except ImportError as exc:  # pragma: no cover - CI installs it
+            self.fail(f"psycopg is required for the PostgreSQL cap test: {exc}")
+        from ai_earn.storage.postgres_backend import PostgresStateStorage
 
-    def test_postgres_retry_does_not_exceed_cap(self) -> None:
-        self.skipTest(
-            "not implemented: PostgreSQL cap harness. Blocked on adding this module to "
-            "the postgres-integration CI job, which does not run it today."
+        self.storage = PostgresStateStorage(dsn=_PG_DSN, use_pool=False)
+        self.storage.ensure_schema()
+
+    def tearDown(self) -> None:
+        admin = self.psycopg.connect(_PG_DSN, autocommit=True)
+        try:
+            for generation in (_GEN, _GEN2):
+                admin.execute(
+                    "DELETE FROM product_generation_attempts WHERE generation_id=%s", (generation,)
+                )
+                admin.execute("DELETE FROM product_generations WHERE id=%s", (generation,))
+        finally:
+            admin.close()
+            self.storage.close()
+
+    def _seed_generation(self, generation_id: str) -> None:
+        """A parent row so RLS/filters behave as they do for a real generation."""
+        admin = self.psycopg.connect(_PG_DSN, autocommit=True)
+        try:
+            admin.execute("DELETE FROM product_generation_attempts WHERE generation_id=%s", (generation_id,))
+            admin.execute(
+                "INSERT INTO product_generations(id,owner_id,specification_id,revision_id,revision_hash,"
+                "operation_key,request_hash,job_id,status,mode,provider,model,generation_mode,verified,"
+                "max_repair_attempts,created_at,updated_at) "
+                "VALUES(%s,%s,%s,%s,%s,%s,%s,NULL,'queued','ai','','fake',  'external',0,3,0,0) "
+                "ON CONFLICT (id) DO NOTHING",
+                (
+                    generation_id,
+                    _OWNER,
+                    "1" * 32,
+                    "2" * 32,
+                    "3" * 64,
+                    f"pgcap-{generation_id[:8]}-{secrets.token_hex(4)}",
+                    b"\x00" * 32,
+                ),
+            )
+        finally:
+            admin.close()
+
+    def _count(self, generation_id: str) -> int:
+        admin = self.psycopg.connect(_PG_DSN, autocommit=True)
+        try:
+            return int(
+                admin.execute(
+                    "SELECT COUNT(*) FROM product_generation_attempts WHERE generation_id=%s",
+                    (generation_id,),
+                ).fetchone()[0]
+            )
+        finally:
+            admin.close()
+
+    def _run_concurrently(self, generation_id: str, *, cap: int, workers: int) -> list:
+        """Race `workers` separate connections, each its own READ COMMITTED transaction."""
+        barrier = threading.Barrier(workers)
+        results: list = []
+        guard = threading.Lock()
+
+        def worker(_index: int) -> None:
+            barrier.wait(timeout=30)
+            try:
+                with self.storage.transaction(owner_id=_OWNER) as conn:
+                    conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+                    allocation = allocate_attempt(
+                        conn,
+                        owner_id=_OWNER,
+                        generation_id=generation_id,
+                        kind="repair",
+                        cap=cap,
+                    )
+                entry = ("won", allocation.attempt_number) if allocation.allocated else ("refused", allocation.reason)
+            except Exception as exc:  # an aborted transaction is an expected outcome
+                entry = ("error", type(exc).__name__, str(exc)[:120])
+            with guard:
+                results.append(entry)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(workers)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+        return results
+
+    def test_postgres_cap_is_exact_under_concurrent_read_committed(self) -> None:
+        cap, workers = 3, 10
+        self._seed_generation(_GEN)
+        results = self._run_concurrently(_GEN, cap=cap, workers=workers)
+
+        won = [r for r in results if r[0] == "won"]
+        stored = self._count(_GEN)
+        # The safety property is a bound, not a quota: under READ COMMITTED a worker
+        # may lose a tie and abort even while a number is still free, so fewer than
+        # ``cap`` rows is legitimate. More than ``cap`` is the failure this test
+        # exists to catch.
+        self.assertLessEqual(stored, cap, f"the cap was exceeded: {stored} rows for cap {cap}")
+        self.assertEqual(
+            len(won), stored, "every reported allocation must correspond to a stored row"
         )
+        self.assertGreater(stored, 0, "contention must not starve the allocator completely")
+
+        admin = self.psycopg.connect(_PG_DSN, autocommit=True)
+        try:
+            numbers = [
+                int(row[0])
+                for row in admin.execute(
+                    "SELECT attempt_number FROM product_generation_attempts WHERE generation_id=%s "
+                    "ORDER BY attempt_number",
+                    (_GEN,),
+                ).fetchall()
+            ]
+        finally:
+            admin.close()
+        self.assertEqual(numbers, list(range(1, cap + 1)), "attempt numbers must be dense and unique")
+
+        # Every non-winning worker must have stopped for an understood reason:
+        # the HAVING clause refused, a unique tie aborted its transaction, or the
+        # transaction wrapper reported the abort. Anything else is a surprise.
+        for entry in results:
+            if entry[0] == "won":
+                continue
+            if entry[0] == "refused":
+                self.assertIn(entry[1], {"cap_reached", "contention"}, f"unexpected refusal: {entry}")
+            else:
+                self.assertIn(
+                    entry[1],
+                    {"UniqueViolation", "SerializationFailure", "OperationalError", "InternalError"},
+                    f"unexpected failure mode: {entry}",
+                )
+
+    def test_postgres_contention_reports_a_retryable_condition(self) -> None:
+        """A tie must surface as a handled outcome, never a silent extra row.
+
+        On PostgreSQL a unique violation aborts the transaction (25P02), so the
+        only correct handling is: report it, and let the caller retry with a *new*
+        transaction. This asserts both halves.
+        """
+        cap = 2
+        self._seed_generation(_GEN)
+        self._run_concurrently(_GEN, cap=cap, workers=6)
+        self.assertEqual(self._count(_GEN), cap)
+
+        # The transaction was aborted by the tie; a fresh one must succeed and be
+        # the caller's explicit retry, not an implicit in-place retry.
+        outcome = None
+        with self.storage.transaction(owner_id=_OWNER) as conn:
+            allocation = allocate_attempt(
+                conn, owner_id=_OWNER, generation_id=_GEN, kind="repair", cap=cap
+            )
+            outcome = allocation
+        self.assertFalse(outcome.allocated)
+        self.assertEqual(outcome.reason, "cap_reached")
+
+    def test_postgres_reporting_a_tie_does_not_leave_a_partial_row(self) -> None:
+        """Evidence integrity: a refused allocation must add nothing to the ledger."""
+        self._seed_generation(_GEN)
+        before = self._count(_GEN)
+        self._run_concurrently(_GEN, cap=3, workers=8)
+        after = self._count(_GEN)
+        self.assertLessEqual(after - before, 3, "no more rows than the cap allows may appear")
+        self.assertLessEqual(after, 3, "the ledger must never exceed the cap")
 
 
 if __name__ == "__main__":

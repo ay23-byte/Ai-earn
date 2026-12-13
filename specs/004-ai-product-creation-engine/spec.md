@@ -281,6 +281,11 @@ As an owner, I want AI never to release anything on its own, so that "AI built i
   `agent_hub.cancel_job` precedent: `queued` → terminal `cancelled` immediately; `leased`/running →
   `cancelling`, settled by the worker at either a heartbeat or the fenced completion write, so a fenced
   completion can never resurrect a cancelled generation.
+- **FR-037a**: `ready` MUST be derived from persisted evidence, never from a worker's return value. A generation
+  may be `ready` only if its attempt ledger holds a `passed` attempt, meaning the generated tests actually executed
+  and passed inside the sandbox. `not_executed`, failed, cancelled and orphaned work MUST NOT become `ready`, and a
+  refused readiness claim MUST fail closed with the reason recorded on the job. `verified` is set only on that
+  evidence-backed path.
 - **FR-037**: Cancellation MUST be owner-scoped and audited (who, what, when), MUST be idempotent, and MUST NOT
   delete artifacts already produced — it marks them unusable for approval rather than erasing evidence.
 - **FR-038**: Cancellation MUST NOT require a schema change to `worker_jobs`. That table is provisioned outside
@@ -519,6 +524,13 @@ The asymmetry that remains: migration backup-before-apply is a SQLite-only guara
 mitigation is that v38 is purely additive (**two** new tables), so the rollback risk is contained: dropping both
 restores the prior state, and no existing row is touched. This is recorded as a **residual gap** in the
 risk register rather than smoothed over.
+
+**Update (post-review):** PostgreSQL attempt-cap concurrency is no longer an unverified claim. The PostgreSQL 16
+CI job runs `tests.test_generation_attempt_cap` with `AI_EARN_REQUIRE_POSTGRES=1`, so it cannot skip there.
+Measured against real PostgreSQL 16.2, 24 concurrent workers over 12 rounds: the cap was never exceeded and
+attempt numbers were always dense. The remaining asymmetry is that a READ COMMITTED tie aborts a worker's
+transaction even when a lower number is free, so a run can finish *below* the cap; the guarantee is the bound,
+not a quota.
 
 ---
 

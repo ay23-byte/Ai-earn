@@ -19,8 +19,10 @@ from ai_earn.generation.jobs import (
     EnqueueFailed,
     GenerationRequest,
     accept_generation,
+    cancel_generation,
     claim_and_run,
     generation_status,
+    readiness_refusal,
 )
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage
 from ai_earn.worker.cloud_worker import SUPPORTED_JOB_TYPES
@@ -267,3 +269,257 @@ class DurableAcceptanceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _record_attempt(store, generation_id: str, *, number: int, outcome: str, detail: str = "") -> None:
+    """Write one attempt row directly, standing in for the build/repair loop."""
+    with store.state.transaction() as conn:
+        conn.execute(
+            "INSERT INTO product_generation_attempts(id,owner_id,generation_id,attempt_number,kind,"
+            "outcome,error_class,duration_ms,detail,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (
+                f"{number:032x}",
+                "a" * 32,
+                generation_id,
+                number,
+                "initial" if number == 1 else "repair",
+                outcome,
+                "" if outcome == "passed" else "test_failure",
+                42,
+                detail or outcome,
+                0,
+            ),
+        )
+
+
+class ReadinessInvariantTests(unittest.TestCase):
+    """``ready`` must be earned from persisted evidence, never asserted by work().
+
+    ``ready`` is the state that makes artifacts approvable, so it is the one status
+    a worker must not be able to claim. These tests attack that from both sides: a
+    forged claim must fail closed, and a claim backed by a real passed attempt must
+    still succeed (otherwise the gate would be a wall, not a check).
+    """
+
+    def setUp(self) -> None:
+        self.store = _Store(private_temp_directory(self))
+
+    def _accepted(self):
+        return accept_generation(self.store.state, self.store.jobs, _request())
+
+    def _status(self, generation_id: str) -> dict:
+        found = generation_status(self.store.state, "a" * 32, generation_id)
+        assert found is not None
+        return found
+
+    # -- forged claims -----------------------------------------------------
+
+    def test_a_worker_cannot_forge_ready_without_evidence(self) -> None:
+        accepted = self._accepted()
+        outcome = claim_and_run(
+            self.store.state, self.store.jobs, accepted.job_id, lambda payload: {"outcome": "ready"}
+        )
+        self.assertEqual(outcome, "failed", "an unsupported readiness claim must fail closed")
+        self.assertEqual(self._status(accepted.generation_id)["status"], "failed")
+        self.assertFalse(self._status(accepted.generation_id)["verified"])
+
+    def test_self_reported_verified_flags_are_ignored(self) -> None:
+        """A worker asserting its own success must not be believed."""
+        accepted = self._accepted()
+        claim_and_run(
+            self.store.state,
+            self.store.jobs,
+            accepted.job_id,
+            lambda payload: {"outcome": "ready", "verified": True, "passed": True, "executed": True},
+        )
+        status = self._status(accepted.generation_id)
+        self.assertEqual(status["status"], "failed")
+        self.assertFalse(status["verified"], "verified is derived from the ledger, not from the payload")
+        # The stored provider identity must still be the one from the accepted
+        # request, not anything the worker injected while claiming success.
+        self.assertEqual(status["model"], "fake-1")
+        self.assertNotIn("verified", {k for k, v in status.items() if v is True})
+
+    def test_the_refusal_reason_is_recorded_on_the_job(self) -> None:
+        """Fail-closed must not mean fail-silently."""
+        accepted = self._accepted()
+        claim_and_run(
+            self.store.state, self.store.jobs, accepted.job_id, lambda payload: {"outcome": "ready"}
+        )
+        with self.store.jobs.transaction() as conn:
+            row = conn.execute(
+                "SELECT status, failure_class, error_detail FROM worker_jobs WHERE id=?",
+                (accepted.job_id,),
+            ).fetchone()
+        self.assertEqual(str(row[0]), "failed")
+        self.assertEqual(str(row[1]), "readiness_refused")
+        self.assertIn("no attempt", str(row[2]).lower())
+
+    # -- insufficient evidence --------------------------------------------
+
+    def test_failed_attempts_cannot_support_ready(self) -> None:
+        accepted = self._accepted()
+        _record_attempt(self.store, accepted.generation_id, number=1, outcome="failed")
+        outcome = claim_and_run(
+            self.store.state, self.store.jobs, accepted.job_id, lambda payload: {"outcome": "ready"}
+        )
+        self.assertEqual(outcome, "failed")
+        self.assertFalse(self._status(accepted.generation_id)["verified"])
+
+    def test_not_executed_attempts_cannot_support_ready(self) -> None:
+        """The headline rule: work that never ran cannot become approvable."""
+        accepted = self._accepted()
+        _record_attempt(self.store, accepted.generation_id, number=1, outcome="not_executed")
+        outcome = claim_and_run(
+            self.store.state, self.store.jobs, accepted.job_id, lambda payload: {"outcome": "ready"}
+        )
+        self.assertEqual(outcome, "failed")
+        self.assertFalse(self._status(accepted.generation_id)["verified"])
+
+    def test_cancelled_attempts_cannot_support_ready(self) -> None:
+        accepted = self._accepted()
+        _record_attempt(self.store, accepted.generation_id, number=1, outcome="cancelled")
+        outcome = claim_and_run(
+            self.store.state, self.store.jobs, accepted.job_id, lambda payload: {"outcome": "ready"}
+        )
+        self.assertEqual(outcome, "failed")
+
+    def test_mixed_history_needs_at_least_one_pass(self) -> None:
+        accepted = self._accepted()
+        for number, outcome in enumerate(("not_executed", "failed", "failed"), start=1):
+            _record_attempt(self.store, accepted.generation_id, number=number, outcome=outcome)
+        claim_and_run(self.store.state, self.store.jobs, accepted.job_id, lambda payload: {"outcome": "ready"})
+        self.assertEqual(self._status(accepted.generation_id)["status"], "failed")
+
+    # -- the legitimate path ----------------------------------------------
+
+    def test_passed_execution_grants_ready_and_verified(self) -> None:
+        accepted = self._accepted()
+        _record_attempt(
+            self.store, accepted.generation_id, number=1, outcome="passed", detail="2 tests passed in sandbox"
+        )
+        outcome = claim_and_run(
+            self.store.state, self.store.jobs, accepted.job_id, lambda payload: {"outcome": "ready"}
+        )
+        self.assertEqual(outcome, "ready")
+        status = self._status(accepted.generation_id)
+        self.assertEqual(status["status"], "ready")
+        self.assertTrue(status["verified"], "a ready generation must be verified")
+
+    def test_ready_after_repair_is_supported_by_the_later_passing_attempt(self) -> None:
+        accepted = self._accepted()
+        _record_attempt(self.store, accepted.generation_id, number=1, outcome="failed")
+        _record_attempt(self.store, accepted.generation_id, number=2, outcome="passed")
+        outcome = claim_and_run(
+            self.store.state, self.store.jobs, accepted.job_id, lambda payload: {"outcome": "ready"}
+        )
+        self.assertEqual(outcome, "ready")
+        self.assertTrue(self._status(accepted.generation_id)["verified"])
+
+    # -- unrelated outcomes are untouched ---------------------------------
+
+    def test_honest_non_ready_outcomes_pass_through(self) -> None:
+        for reported in ("failed", "not_executed", "cancelled"):
+            with self.subTest(reported=reported):
+                store = _Store(private_temp_directory(self))
+                accepted = accept_generation(store.state, store.jobs, _request())
+                outcome = claim_and_run(
+                    store.state, store.jobs, accepted.job_id, lambda p, r=reported: {"outcome": r}
+                )
+                self.assertEqual(outcome, reported)
+
+    def test_an_unknown_outcome_degrades_to_failed(self) -> None:
+        accepted = self._accepted()
+        outcome = claim_and_run(
+            self.store.state, self.store.jobs, accepted.job_id, lambda payload: {"outcome": "totally_fine"}
+        )
+        self.assertEqual(outcome, "failed")
+
+    def test_cancellation_still_beats_a_supported_ready(self) -> None:
+        """The gate must not create a new way for cancelled work to become approvable."""
+        accepted = self._accepted()
+        _record_attempt(self.store, accepted.generation_id, number=1, outcome="passed")
+
+        def work(payload):
+            cancel_generation(self.store.state, "a" * 32, accepted.generation_id)
+            return {"outcome": "ready"}
+
+        outcome = claim_and_run(self.store.state, self.store.jobs, accepted.job_id, work)
+        self.assertEqual(outcome, "cancelled")
+        self.assertFalse(self._status(accepted.generation_id)["verified"])
+
+    def test_another_owners_evidence_cannot_grant_readiness(self) -> None:
+        """Evidence is matched by generation id, so a foreign pass must not count."""
+        accepted = self._accepted()
+        with self.store.state.transaction() as conn:
+            conn.execute(
+                "INSERT INTO product_generation_attempts(id,owner_id,generation_id,attempt_number,kind,"
+                "outcome,error_class,duration_ms,detail,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                ("f" * 32, "c" * 32, "d" * 32, 1, "initial", "passed", "", 5, "someone else", 0),
+            )
+        outcome = claim_and_run(
+            self.store.state, self.store.jobs, accepted.job_id, lambda payload: {"outcome": "ready"}
+        )
+        self.assertEqual(outcome, "failed")
+
+    def test_the_real_repair_loop_is_what_grants_readiness(self) -> None:
+        """Integration: evidence must come from bounded_repair, not a hand-written row.
+
+        The unit tests above insert attempt rows directly. This one drives the
+        actual loop that production uses, so the gate is proved against the writer
+        it depends on rather than against a fixture shaped to satisfy it.
+        """
+        from ai_earn.generation.build import BuildOutcome, BuildResult
+        from ai_earn.generation.repair import bounded_repair
+
+        files = {"app.py": b"import json\n", "tests/test_generated_application.py": b"import unittest\n"}
+
+        def dial(build_result):
+            accepted = self._accepted()
+            bounded_repair(
+                self.store.state,
+                owner_id="a" * 32,
+                generation_id=accepted.generation_id,
+                files=files,
+                build=lambda _files: build_result,
+                max_repair_attempts=2,
+            )
+            return claim_and_run(
+                self.store.state, self.store.jobs, accepted.job_id, lambda payload: {"outcome": "ready"}
+            )
+
+        passed = dial(BuildResult(outcome=BuildOutcome.PASSED, detail="ok", executed=True, duration_ms=10))
+        self.assertEqual(passed, "ready")
+
+        store = _Store(private_temp_directory(self))
+        self.store = store
+        failed = dial(
+            BuildResult(
+                outcome=BuildOutcome.FAILED, detail="assert", executed=True, error_class="test_failure", duration_ms=5
+            )
+        )
+        self.assertEqual(failed, "failed")
+
+        store = _Store(private_temp_directory(self))
+        self.store = store
+        not_executed = dial(
+            BuildResult(
+                outcome=BuildOutcome.NOT_EXECUTED, detail="no sandbox", executed=False, error_class="sandbox_unavailable"
+            )
+        )
+        self.assertEqual(not_executed, "failed")
+
+    # -- the predicate in isolation ---------------------------------------
+
+    def test_readiness_refusal_allows_non_ready_reports(self) -> None:
+        accepted = self._accepted()
+        with self.store.state.transaction() as conn:
+            for reported in ("failed", "not_executed", "cancelled", ""):
+                self.assertEqual(readiness_refusal(conn, accepted.generation_id, reported=reported), "")
+
+    def test_readiness_refusal_explains_itself(self) -> None:
+        accepted = self._accepted()
+        with self.store.state.transaction() as conn:
+            reason = readiness_refusal(conn, accepted.generation_id, reported="ready")
+        self.assertTrue(reason)
+        self.assertIn("passed", reason)
