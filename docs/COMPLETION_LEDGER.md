@@ -53,11 +53,11 @@ Schema v38, 38 migrations, 70,372 lines under `ai_earn/`, 132 test modules.
 | Live mode enablement | **IMPLEMENTED_AND_VERIFIED** | PR #144 `57e462a`: `AI_EARN_LIVE_AI_APPROVED=1`, checked at construction and call time; unset by default and opens no socket | Approval is explicit and auditable |
 | Generation plan (structured) | IMPLEMENTED_AND_VERIFIED | `generation/plan.py`, FR-002 strict schema | Plan validated before any source |
 | Eight generation routes | IMPLEMENTED_AND_VERIFIED | Probed live: ids → 404 `not_found`; no provider → `409 generation_provider_unavailable` | All eight answer per contract |
-| Provider configured on local server | **NOT_IMPLEMENTED** | No `generation_provider` wired in `local_server.py`/`__main__.py` | Server can be pointed at a provider |
+| Provider configured on local server | **IMPLEMENTED_AND_VERIFIED** | PR #144 `d2145d2`: `provider_factory.py` + `EarnOSHTTPServer(generation_provider=...)`; 13 tests | Server resolves a provider from env, or returns 409 |
 | Sandboxed execution (QA) | IMPLEMENTED_AND_VERIFIED | `unshare --user --map-root-user --net --mount --pid --fork`, ro mounts; "5 generated tests passed in 0.551s inside … namespace" | Generated tests execute and are reported truthfully |
-| Bounded repair | IMPLEMENTED_AND_VERIFIED | A6 green; `repair.py` 285 lines; repair shares the attempt cap | Attempts bounded; each recorded with a diff |
+| Bounded repair | IMPLEMENTED_AND_VERIFIED | A6 green; **scenario D (`9f9627b`): broken provider output FAILED → repaired → PASSED in 2 attempts in the real sandbox** | Attempts bounded; each recorded with a diff |
 | Attempt cap atomicity (SQLite) | IMPLEMENTED_AND_VERIFIED | 8/8 `SqliteCapTests` incl. concurrent threads | Cap exact under contention |
-| Attempt cap atomicity (Postgres) | **IMPLEMENTED_NOT_END_TO_END_VERIFIED** | `PostgresCapTests` (3) skipped without a DSN; gate red | Cap exact under READ COMMITTED |
+| Attempt cap atomicity (Postgres) | **IMPLEMENTED_AND_VERIFIED** | Gate green on PR #144 (run `49233411796`) after the density fix; 3 PG cap tests execute against a real server | Cap exact under READ COMMITTED |
 | Isolated preview, 300 s | IMPLEMENTED_AND_VERIFIED | Live: real HTML served, host **cannot** reach the port, PID dead after expiry | Expires ≤300 s; dies cleanly |
 | One preview per owner | IMPLEMENTED_AND_VERIFIED | Live `PreviewLimit` on second request | Second request refused |
 | Restart → fresh session | IMPLEMENTED_AND_VERIFIED | Live: new PID; `live_owners()==()` after shutdown | No session survives restart |
@@ -170,3 +170,41 @@ Schema v38, 38 migrations, 70,372 lines under `ai_earn/`, 132 test modules.
   loopback HTTP server. Sabotage check: reinstating the stub delegation fails 10 of 18.
 - **Still open:** no live paid-provider run is recorded. `LIVE-PROVIDER-RUN` remains
   `NOT_IMPLEMENTED` until an owner approves one.
+
+### M3 — Provider wired into the server (PR #144, `d2145d2`)
+
+- **Defect:** `WorkspaceAPI` accepted `generation_provider`, but nothing ever constructed one,
+  so every `POST /product-specifications/{id}/generation` answered `409`. The AI generation
+  path was unreachable from the running application.
+- **Fix:** `generation/provider_factory.py` resolves `AI_EARN_GENERATION_PROVIDER`
+  (`stub|ollama|openai|hosted`), with **no silent default** (unset ⇒ `None` ⇒ 409),
+  **no silent downgrade** (unusable ⇒ typed error), the key read only from
+  `AI_EARN_LIVE_AI_API_KEY` and never persisted, and `AI_EARN_LIVE_AI_APPROVED=1` as a
+  separate approval switch. `EarnOSHTTPServer` passes the result into `WorkspaceAPI`.
+- **Also fixed:** `ai_api._load_assistant()` mapped any non-`stub`/`ollama` provider to
+  `stub`, so a workspace configured for `openai` received stub drafts while still reporting
+  `configured: true` for `openai`. Unsupported providers now raise; supported ones are built
+  as configured.
+- **Evidence:** 13 tests; end-to-end `generate_source → build_project` returning
+  `BuildOutcome.PASSED` in the real namespace sandbox on this host.
+
+### M4 — Scenario D: bounded repair on AI output (PR #144, `9f9627b`)
+
+- **Evidence:** provider → `generate_source` → real sandbox → `FAILED` (genuine assertion
+  failure) → permitted fix to `app.py` → rebuild → `PASSED` in 2 attempts.
+- **Honest-repair properties asserted:** a repair that deletes the failing assertion is
+  refused (`proposed_change_is_permitted` rejects test files); with no permitted repair the
+  loop terminates at the cap, reports `FAILED`, and the ledger row count equals the number
+  of builds executed.
+- **Test defect found and fixed (`62a026f`):** both new suites asserted `PASSED` on a host
+  where GitHub's runner refuses the user namespace, producing `NOT_EXECUTED` honestly. The
+  product was right; the tests were wrong. They now follow the actual `BuildOutcome` and
+  skip with the reason when execution is unavailable — the same "unverified is not passed"
+  rule the product enforces.
+
+### Known environment constraint
+
+GitHub `ubuntu-latest` has `unshare` but **refuses the user namespace**, so every
+sandbox-dependent assertion is `NOT_EXECUTED` in CI and only ever runs locally. CI therefore
+proves the refusal path; it cannot prove execution. This is stated rather than papered over,
+and it is why the sandbox evidence above is local.
