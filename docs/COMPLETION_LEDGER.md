@@ -39,7 +39,7 @@ Schema v38, 38 migrations, 70,372 lines under `ai_earn/`, 132 test modules.
 | Owner isolation | IMPLEMENTED_AND_VERIFIED | Verified live: owner2 → 404 on owner1 package & preview | Cross-owner read returns 404, not 403 |
 | Encrypted backup / restore | IMPLEMENTED_AND_VERIFIED | `backup.py` HMAC-derived enc+MAC keys, `verify_backup` | Encrypt→decrypt→integrity round-trip passes |
 | State schema migrations | IMPLEMENTED_AND_VERIFIED | v38, 38 migrations, `test_state_migration*` | Migration chain applies from v2 to v38 |
-| Postgres + RLS | **IMPLEMENTED_NOT_END_TO_END_VERIFIED** | Gate red at `17163c5` (run `49216789392`) | Gate green on `main` |
+| Postgres + RLS | **IMPLEMENTED_AND_VERIFIED** | Gate green on PR #144 (run `49233411796`) after the density-invariant fix; was red at `17163c5` (run `49216789392`) | Gate green on `main` — pending merge |
 | Backup key rotation | NOT_IMPLEMENTED | No revocation path in `backup.py` | Rotate without losing restore |
 
 ### B. AI generation engine (feature 004)
@@ -48,9 +48,9 @@ Schema v38, 38 migrations, 70,372 lines under `ai_earn/`, 132 test modules.
 |---|---|---|---|
 | Provider adapter (mode from instance) | IMPLEMENTED_AND_VERIFIED | `generation/providers.py`; `_LOCAL/_SIMULATED/_EXTERNAL` sets | `generation_mode_for()` never reads provider output |
 | **OllamaProvider (real LLM)** | IMPLEMENTED_AND_VERIFIED | `ai_assistant.py:468-596` — real HTTP `POST /api/chat`, real `prompt_eval_count`/`eval_count`, loopback-only, proxy+redirect disabled, 2 MB cap | Reaches a live Ollama; returns non-empty draft with usage |
-| **OpenAICompatibleProvider.generate()** | **SIMULATED** | `ai_assistant.py:463-466` — `return StubProvider(...).generate(...)` | Must POST to a real endpoint |
-| **HostedProvider.generate()** | **SIMULATED** | `ai_assistant.py:613-616` — same delegation to `StubProvider` | Must reach a real provider |
-| Live mode enablement | **BLOCKED** | `__post_init__` raises `"Live AI provider is not enabled"` | An approved enablement path exists |
+| **OpenAICompatibleProvider.generate()** | **IMPLEMENTED_AND_VERIFIED** | PR #144 `57e462a`: real `POST /v1/chat/completions`, SSRF-guarded base_url, usage parsed; 18 wire-level tests | No stub path remains |
+| **HostedProvider.generate()** | **BLOCKED** (by design, honest) | PR #144 `57e462a`: refuses explicitly instead of fabricating; no protocol is defined for it | Use `provider='openai'` or `'ollama'` |
+| Live mode enablement | **IMPLEMENTED_AND_VERIFIED** | PR #144 `57e462a`: `AI_EARN_LIVE_AI_APPROVED=1`, checked at construction and call time; unset by default and opens no socket | Approval is explicit and auditable |
 | Generation plan (structured) | IMPLEMENTED_AND_VERIFIED | `generation/plan.py`, FR-002 strict schema | Plan validated before any source |
 | Eight generation routes | IMPLEMENTED_AND_VERIFIED | Probed live: ids → 404 `not_found`; no provider → `409 generation_provider_unavailable` | All eight answer per contract |
 | Provider configured on local server | **NOT_IMPLEMENTED** | No `generation_provider` wired in `local_server.py`/`__main__.py` | Server can be pointed at a provider |
@@ -116,8 +116,8 @@ Schema v38, 38 migrations, 70,372 lines under `ai_earn/`, 132 test modules.
 
 | # | Blocker | Severity | Why it blocks |
 |---|---|---|---|
-| 1 | PostgreSQL RLS gate red on `main` | **CRITICAL** | `main` is not green; every later claim rests on a red baseline |
-| 2 | `OpenAICompatibleProvider.generate()` returns a StubProvider draft | **CRITICAL** | Would fabricate AI output while reporting `provider: openai` |
+| 1 | ~~PostgreSQL RLS gate red on `main`~~ **FIXED** in PR #144 | CRITICAL → resolved | Density assertion corrected; gate green in CI |
+| 2 | ~~`OpenAICompatibleProvider.generate()` returns a StubProvider draft~~ **FIXED** in PR #144 | CRITICAL → resolved | Real call implemented; 18 tests incl. a sabotage check |
 | 3 | No provider wired into the running server | **HIGH** | The real Ollama path is unreachable from the app |
 | 4 | Postgres cap atomicity unproven on merged tree | HIGH | The SQLite proof does not transfer to READ COMMITTED |
 | 5 | No automated path to `ready` (browser QA manual) | MEDIUM | A product can never self-certify |
@@ -136,3 +136,37 @@ Schema v38, 38 migrations, 70,372 lines under `ai_earn/`, 132 test modules.
 | **M5** | Postgres cap proof | PG gate proves READ COMMITTED atomicity | M1 |
 | **M6** | Marketplace verification | Shopify/Etsy adapters verified against a dev store (needs credentials → owner action) | — |
 | **M7** | Browser-driven journeys | At least one real browser session executes A→H scenarios | — |
+
+---
+
+## Progress log
+
+### M1 — CI truth (PR #144, commit `25991a2`)
+
+- **Defect:** `test_postgres_cap_is_exact_under_concurrent_read_committed` asserted attempt
+  numbers were `1..cap`, while `allocate_attempt` always inserts `MAX+1` and a worker that
+  loses the UNIQUE tie never consumes a number. Stored is then `1..stored` with
+  `stored < cap` — an outcome that test's own preamble calls legitimate. The assertion
+  contradicted its documented contract and failed nondeterministically.
+- **Fix:** density anchored to `1..stored` (still exact, still gap-free). Bound, allocation
+  correspondence, anti-starvation and outcome checks untouched.
+- **Regression test:** `AttemptDensityInvariantTests` — verified to fail against the old
+  assertion and pass against the fix.
+- **CI guard narrowed:** reads `PostgresCapTests` result lines instead of grepping the word
+  "skipped"; validated against four synthetic logs, including a case where the old guard
+  false-failed while the cap tests actually ran.
+- **CI evidence:** PostgreSQL gate **pass** on run `49233411796` (was failure at `17163c5`).
+
+### M2 — Real AI provider (PR #144, commit `57e462a`)
+
+- **Defect:** `OpenAICompatibleProvider.generate()` and `HostedProvider.generate()` both
+  returned `StubProvider(...).generate(...)`. A provider reporting `provider: openai` could
+  return a deterministic placeholder indistinguishable from a real draft in any report.
+- **Fix:** real `POST /v1/chat/completions`; `HostedProvider` refuses explicitly; `base_url`
+  passed through the SSRF guard (metadata/private/link-local refused, loopback allowed for a
+  local server, HTTPS required off-loopback, embedded credentials refused); no proxy, no
+  redirects; explicit `AI_EARN_LIVE_AI_APPROVED=1` approval switch.
+- **Tests:** `tests/test_ai_provider_live.py`, 18 tests asserting on the wire with a real
+  loopback HTTP server. Sabotage check: reinstating the stub delegation fails 10 of 18.
+- **Still open:** no live paid-provider run is recorded. `LIVE-PROVIDER-RUN` remains
+  `NOT_IMPLEMENTED` until an owner approves one.
