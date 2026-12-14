@@ -224,12 +224,39 @@ jobs:
           set -o pipefail
           python -m unittest -v tests.test_generation_attempt_cap 2>&1 | tee /tmp/cap.log
           echo "===== CAP TEST SUMMARY ====="
-          grep -cE "\.\.\. ok$" /tmp/cap.log | xargs echo "tests ok:"
-          if grep -qi "skipped" /tmp/cap.log; then
-            echo "FAIL: a generation cap test was skipped against a live PostgreSQL server."
-            exit 1
-          fi
-          echo "postgres cap concurrency: executed, not skipped"
+          python - <<'PYEOF'
+          import re, sys
+
+          log = open("/tmp/cap.log", encoding="utf-8", errors="replace").read()
+
+          # Count actual results. A previous version of this guard grepped for the
+          # *word* "skipped" anywhere in the log, which cannot distinguish "the
+          # PostgreSQL cap test skipped" (the condition this job exists to catch)
+          # from any other skip, or from the word appearing in a docstring or the
+          # summary line "OK (skipped=N)". It now reads the PostgresCapTests result
+          # lines specifically.
+          pg_ran = re.findall(r"^(test_\w+) \(tests\.test_generation_attempt_cap\.PostgresCapTests", log, re.M)
+          pg_skipped = re.findall(r"PostgresCapTests\.(test_\w+)\) \.\.\. skipped", log)
+          failures = re.findall(r"^(FAIL|ERROR): (test_\w+)", log, re.M)
+
+          print(f"PostgresCapTests discovered: {len(pg_ran)}")
+          print(f"PostgresCapTests skipped   : {len(pg_skipped)}")
+          print(f"failures/errors            : {len(failures)}")
+
+          problems = []
+          if not pg_ran:
+              problems.append("no PostgresCapTests were discovered; the cap proof cannot be claimed")
+          if pg_skipped:
+              problems.append("refused: a PostgreSQL cap test skipped -> " + ", ".join(pg_skipped))
+          if failures:
+              problems.append("cap test failures -> " + ", ".join(f"{k}: {v}" for k, v in failures))
+
+          if problems:
+              for problem in problems:
+                  print("FAIL:", problem)
+              sys.exit(1)
+          print("postgres cap concurrency: executed, not skipped")
+          PYEOF
 
   cloud-api-integration:
     name: Cloud API, S3 & Worker gate
