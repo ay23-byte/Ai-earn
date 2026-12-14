@@ -251,6 +251,19 @@ class EndToEndGenerationTests(_EnvCase):
         self.assertFalse(result.verified, "provider output starts unverified")
 
         built = build_project(result.files)
+
+        # A host may refuse the user namespace (GitHub's ubuntu-latest does exactly
+        # this). The build is then honestly NOT_EXECUTED, and asserting PASSED there
+        # would reproduce the precise error this feature exists to prevent: treating
+        # "we could not run it" as "it worked". So the assertion follows the host:
+        # either the sandbox executed and passed, or it declined and said so.
+        if built.outcome is BuildOutcome.NOT_EXECUTED:
+            self.assertIn(
+                "namespace",
+                built.detail.lower(),
+                "a not-executed build must name the environment limitation",
+            )
+            self.skipTest(f"host refused the sandbox namespace: {built.detail}")
         self.assertEqual(built.outcome, BuildOutcome.PASSED, built.detail)
         self.assertIn("namespace", built.detail.lower())
 

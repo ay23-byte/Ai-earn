@@ -107,6 +107,18 @@ def _migrated(case, root) -> StateStorage:
 
 @unittest.skipUnless(sandbox_prerequisites_met(), "the Linux namespace sandbox is unavailable on this host")
 class ScenarioDRepairTests(unittest.TestCase):
+    """These assert on real sandbox outcomes, so they require a sandbox that runs.
+
+    ``sandbox_prerequisites_met()`` only checks that ``unshare`` exists. A host can
+    have the binary and still refuse the user namespace -- GitHub's ubuntu-latest
+    does -- in which case every build is honestly NOT_EXECUTED. Asserting FAILED or
+    PASSED there would be asserting on a build that never ran, so the premise test
+    turns that into a skip with the reason attached rather than a false verdict.
+    """
+
+    def _require_execution(self, built) -> None:
+        if built.outcome is BuildOutcome.NOT_EXECUTED:
+            self.skipTest(f"host refused the sandbox namespace: {built.detail}")
     @classmethod
     def setUpClass(cls) -> None:
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _Provider)
@@ -160,6 +172,7 @@ class ScenarioDRepairTests(unittest.TestCase):
         """The premise: the generated project must fail for a real reason."""
         result = generate_source(ProviderAdapter(generation_provider_from_env()), self._plan())
         built = build_project(result.files)
+        self._require_execution(built)
         self.assertEqual(
             built.outcome,
             BuildOutcome.FAILED,
@@ -189,6 +202,7 @@ class ScenarioDRepairTests(unittest.TestCase):
             max_repair_attempts=3,
             strategy=strategy,
         )
+        self._require_execution(outcome.final)
         self.assertEqual(outcome.final.outcome, BuildOutcome.PASSED, outcome.final.detail)
         self.assertEqual(outcome.attempts_used, 2, "one failing build, one repaired build")
 
@@ -225,6 +239,7 @@ class ScenarioDRepairTests(unittest.TestCase):
         ).proposed_change_is_permitted("tests/test_generated_application.py", weakened)
         self.assertFalse(permitted, "a test file must never be a repair target")
         self.assertTrue(reason, "the refusal must carry a reason")
+        self._require_execution(outcome.final)
         self.assertEqual(outcome.final.outcome, BuildOutcome.FAILED)
 
     def test_the_loop_is_bounded_and_stops_without_a_fix(self) -> None:
@@ -238,6 +253,7 @@ class ScenarioDRepairTests(unittest.TestCase):
             max_repair_attempts=2,
             strategy=lambda files, attempt: None,  # no permitted repair available
         )
+        self._require_execution(outcome.final)
         self.assertEqual(outcome.final.outcome, BuildOutcome.FAILED)
         self.assertLessEqual(
             outcome.attempts_used, 2, "the loop must never exceed the configured cap"
