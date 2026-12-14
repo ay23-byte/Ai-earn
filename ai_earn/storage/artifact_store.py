@@ -40,6 +40,16 @@ class ArtifactStore(Protocol):
 
     def put_bytes(self, owner_id: str, namespace: str, filename: str, data: bytes) -> str: ...
 
+    def ref_for(self, owner_id: str, namespace: str, filename: str) -> str:
+        """Return the ref ``put_bytes`` would assign, without writing.
+
+        Refs are backend-specific (an absolute path locally, a bucket URI on S3),
+        so callers that need to address an object they have not written yet must
+        ask the store rather than construct one. The result equals the return
+        value of a ``put_bytes`` call with the same arguments.
+        """
+        ...
+
     def get_bytes(self, owner_id: str, ref: str) -> bytes: ...
 
     def exists(self, owner_id: str, ref: str) -> bool: ...
@@ -92,7 +102,7 @@ class LocalArtifactStore:
             raise ArtifactStoreError("Artifact path escapes owner artifacts directory.") from exc
         return candidate
 
-    def put_bytes(self, owner_id: str, namespace: str, filename: str, data: bytes) -> str:
+    def _target_path(self, owner_id: str, namespace: str, filename: str) -> Path:
         safe_owner = _validate_segment(owner_id, label="owner_id")
         ns_parts = _validate_namespace(namespace)
         safe_file = _validate_segment(filename, label="filename")
@@ -100,15 +110,22 @@ class LocalArtifactStore:
         target_dir = root / safe_owner
         for part in ns_parts:
             target_dir = target_dir / part
-        target_dir.mkdir(parents=True, exist_ok=True)
         target = (target_dir / safe_file).resolve()
         owner_root = (root / safe_owner).resolve()
         try:
             target.relative_to(owner_root)
         except ValueError as exc:
             raise ArtifactStoreError("Artifact path escapes owner artifacts directory.") from exc
+        return target
+
+    def put_bytes(self, owner_id: str, namespace: str, filename: str, data: bytes) -> str:
+        target = self._target_path(owner_id, namespace, filename)
+        target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
         return str(target)
+
+    def ref_for(self, owner_id: str, namespace: str, filename: str) -> str:
+        return str(self._target_path(owner_id, namespace, filename))
 
     def get_bytes(self, owner_id: str, ref: str) -> bytes:
         path = self._resolve_owner_ref(owner_id, ref)
@@ -144,12 +161,15 @@ class InMemoryArtifactStore:
         safe_owner = _validate_segment(owner_id, label="owner_id")
         return f"mem://tenants/{safe_owner}/"
 
-    def put_bytes(self, owner_id: str, namespace: str, filename: str, data: bytes) -> str:
+    def ref_for(self, owner_id: str, namespace: str, filename: str) -> str:
         prefix = self._prefix(owner_id)
         ns_parts = _validate_namespace(namespace)
         safe_file = _validate_segment(filename, label="filename")
         key_path = "/".join((*ns_parts, safe_file)) if ns_parts else safe_file
-        ref = f"{prefix}{key_path}"
+        return f"{prefix}{key_path}"
+
+    def put_bytes(self, owner_id: str, namespace: str, filename: str, data: bytes) -> str:
+        ref = self.ref_for(owner_id, namespace, filename)
         self._objects[ref] = bytes(data)
         return ref
 

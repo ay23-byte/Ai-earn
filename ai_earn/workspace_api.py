@@ -29,6 +29,9 @@ from .opportunities import Opportunities
 from .opportunity_agent import OpportunityAgent
 from .opportunity_intel import OpportunityIntelService
 from .order_drafts import OrderDrafts
+from .generation.errors import ERROR_STATUS as GENERATION_ERROR_STATUS
+from .generation.errors import generation_error_status
+from .generation.inspection import GenerationNotFound
 from .product_factory import ProductFactory
 from .product_research import ProductResearchEngine
 from .product_specifications import ProductSpecificationEngine
@@ -51,10 +54,26 @@ class WorkspaceAPIError(Exception):
 
 
 class WorkspaceAPI:
-    def __init__(self, auth, state, *, artifact_store: ArtifactStore | None = None):
+    def __init__(
+        self,
+        auth,
+        state,
+        *,
+        artifact_store: ArtifactStore | None = None,
+        generation_provider: object | None = None,
+        enable_preview: bool = True,
+    ):
         self._auth = auth
         self._state = state
         self._artifact_store = artifact_store
+        # Injected, never discovered: which AI provider serves this workspace is a
+        # deployment decision, and a workspace with none must refuse generation
+        # (409 generation_provider_unavailable) rather than silently pick one.
+        self._generation_provider = generation_provider
+        # The supervisor is created on first preview request so no reaper thread or
+        # sandbox machinery exists for workspaces that never preview anything.
+        self._preview_supervisor: object | None = None
+        self._enable_preview = enable_preview
         self.opportunities = Opportunities(auth, state)
         self.services = Services(auth, state)
         self.service_editor = ServiceEditor(auth, state)
@@ -132,6 +151,39 @@ class WorkspaceAPI:
             "ledger": getattr(self, "ledger", None),
         }
         return {k: v for k, v in candidates.items() if v is not None}
+
+    @property
+    def artifact_store(self) -> ArtifactStore | None:
+        """The store the factory already resolved, or the injected one."""
+        if self._artifact_store is not None:
+            return self._artifact_store
+        return getattr(self.product_factory, "_artifact_store", None)
+
+    @property
+    def preview_supervisor(self):
+        """Lazily-created sandbox supervisor, or ``None`` when preview is disabled.
+
+        A workspace constructed with ``enable_preview=False`` reports preview as
+        unavailable (503) -- the same explicit refusal as a host that cannot
+        isolate -- instead of serving the project from this process (FR-020).
+        """
+        if not self._enable_preview:
+            return None
+        if self._preview_supervisor is None:
+            from .generation.preview import PreviewSupervisor
+
+            self._preview_supervisor = PreviewSupervisor()
+        return self._preview_supervisor
+
+    @property
+    def generation_routes(self):
+        routes = getattr(self, "_generation_routes", None)
+        if routes is None:
+            from .generation.routes import GenerationRoutes
+
+            routes = GenerationRoutes(api=self)
+            self._generation_routes = routes
+        return routes
 
     @staticmethod
     def _key(payload: dict, operation_key: str | None) -> str:
@@ -781,6 +833,19 @@ class WorkspaceAPI:
                             operation_key=key,
                         )
                         return 201, self._ok({"job": job, "id": job["id"]})
+                # The generation-acceptance route lives under
+                # /product-specifications/{id}/generation but belongs to the
+                # generation surface, so it is offered before this block falls
+                # through to its own 404. Anything it does not claim still reaches
+                # that 404 unchanged.
+                if len(parts) == 6 and parts[5] == "generation" and method == "POST":
+                    return self.generation_routes.create(token, parts[4], payload, key)
+                # Route 6: generation history for this specification.
+                if len(parts) == 6 and parts[5] == "generations" and method == "GET":
+                    return self.generation_routes.history(token, parts[4])
+                # Route 7: diff between two of this specification's generations.
+                if len(parts) == 9 and parts[5] == "generations" and parts[7] == "diff" and method == "GET":
+                    return self.generation_routes.diff(token, parts[4], parts[6], parts[8])
                 return 404, self._error("not_found", "Product specification route not found.")
 
             if resource == "product-research":
@@ -1159,6 +1224,10 @@ class WorkspaceAPI:
                     return 200, self._ok({"classification": orch.classify_run_failure(token, parts[5])})
                 return 404, self._error("not_found", "Agents route not found.")
 
+            handled, response = self._generation_dispatch(method, resource, parts, token, payload, key)
+            if handled:
+                return response
+
             if method == "GET":
                 if resource == "ledger" and len(parts) == 5 and parts[4] == "summary":
                     return 200, self._ok({"summary": self.ledger.net(token)})
@@ -1222,6 +1291,13 @@ class WorkspaceAPI:
                 "OrchestratorError", "SettlementError", "ReportingReconciliationError",
             }:
                 return 400, self._error("domain_validation", str(exc))
+            # Generation types are matched by exact name and mapped first. They are
+            # checked before the generic domain branch for the same reason the fit
+            # types are: the alternative is reporting a precise, actionable refusal
+            # as a vague 400, or -- worse -- as a 503 outage.
+            generation = self._generation_error_mapping(exc)
+            if generation is not None:
+                return generation
             # Fit-specific outcomes are mapped before the generic domain branch so
             # an owner learns which corrective action applies: reload and
             # re-acknowledge (422) versus reload stale state (409) versus fix a
@@ -1236,9 +1312,126 @@ class WorkspaceAPI:
                 return 409, self._error(
                     getattr(exc, "code", "fit_acknowledgement_required"), str(exc)
                 )
-            if type(exc).__name__ == "AccessDenied":
+            if type(exc).__name__ in {"AccessDenied", "GenerationNotFound"}:
+                # Not one of the thirteen documented types: "not found / not owner"
+                # is a 404 with the shared not_found code, and must be
+                # indistinguishable between a missing row and someone else's.
                 return 404, self._error("not_found", "Record not found.")
             return 503, self._error("workspace_unavailable", "Workspace operation is temporarily unavailable.")
+
+    def generation_file(
+        self, token: str, generation_id: str, path: str
+    ) -> tuple[int, bytes | dict, dict]:
+        """``GET /generation/{id}/files/{path}`` -- authored source, served as text.
+
+        Never HTML: the body is text/plain with a ``default-src 'none'; sandbox``
+        CSP, so a generated file cannot become a page on this origin (contracts §4).
+        """
+        try:
+            return self.generation_routes.file(token, generation_id, path)
+        except GenerationNotFound:
+            return 404, self._error("not_found", "Record not found."), {}
+        except Exception as exc:
+            status, body = self._generation_error(exc)
+            return status, body, {}
+
+    def generation_preview(
+        self, token: str, generation_id: str
+    ) -> tuple[int, bytes | dict, dict]:
+        """``GET /generation/{id}/preview`` -- isolated, relayed, never a host fallback."""
+        try:
+            return self.generation_routes.preview(token, generation_id)
+        except GenerationNotFound:
+            return 404, self._error("not_found", "Record not found."), {}
+        except Exception as exc:
+            status, body = self._generation_error(exc)
+            return status, body, {}
+
+    def _generation_error(self, exc: Exception) -> tuple[int, dict]:
+        """Map a generation exception to its documented status and code.
+
+        One table, in ``generation.errors``, so a test can iterate every entry and
+        fail when a type is added without a mapping or renamed without notice. The
+        subclasses here are the reason this cannot rely on MRO: ``GenerationPathInvalid``
+        is a ``GenerationValidationError`` and would otherwise be reported as a
+        generic 422 instead of ``invalid_path``.
+        """
+        status, code = generation_error_status(exc)
+        detail = str(exc)
+        if code.startswith("fit_"):
+            extra = getattr(exc, "mismatches", None)
+            body = self._error(code, detail)
+            if extra:
+                body["error"]["mismatches"] = [
+                    {str(k): str(v) for k, v in item.items()}
+                    for item in extra
+                    if isinstance(item, dict)
+                ]
+            return status, body
+        return status, self._error(code, detail)
+
+    # -- generation surface (contracts §11: exactly eight routes) ----------
+
+    def _generation_dispatch(
+        self,
+        method: str,
+        resource: str,
+        parts: list[str],
+        token: str,
+        payload: dict,
+        key: str,
+    ) -> tuple[bool, tuple[int, dict]]:
+        """Route the generation surface, or report ``(False, ...)`` to fall through.
+
+        Returning ``handled=False`` rather than raising keeps every existing route's
+        behaviour untouched by construction: unless the path shape is one of the
+        eight generation routes, this method has no effect at all.
+        """
+        routes = self.generation_routes
+        # Route 1 (POST /product-specifications/{id}/generation) is claimed inside
+        # the product-specifications block below, because that resource's own
+        # fallthrough 404 would otherwise answer first.
+        if resource != "generation":
+            return False, (0, {})
+
+        # 2. GET /generation/{id}
+        if len(parts) == 5 and method == "GET":
+            return True, routes.status(token, parts[4])
+
+        # 8. POST /generation/{id}/cancel
+        if len(parts) == 6 and parts[5] == "cancel" and method == "POST":
+            return True, routes.cancel(token, parts[4], payload, key)
+
+        # 3. GET /generation/{id}/files
+        if len(parts) == 6 and parts[5] == "files" and method == "GET":
+            return True, routes.files(token, parts[4])
+
+        # Routes 4 and 5 return bytes with their own content type and headers, so
+        # they are handled by dedicated methods (generation_file / generation_preview)
+        # exactly as factory_package_zip and invoice_pdf already are. Dispatch itself
+        # only ever returns ``(status, dict)``; a binary body placed in the JSON
+        # envelope would corrupt it.
+        if len(parts) >= 7 and parts[5] == "files" and method == "GET":
+            return False, (0, {})
+        if len(parts) == 6 and parts[5] == "preview" and method == "GET":
+            return False, (0, {})
+
+        return False, (0, {})
+
+    def _generation_error_mapping(self, exc: Exception) -> tuple[int, dict] | None:
+        """Map a generation type to its documented status, or ``None`` if unrelated.
+
+        Reads the single table in ``generation.errors`` rather than restating it, so
+        the API and the tests cannot drift from the contract independently.
+        """
+        name = type(exc).__name__
+        if name == "GenerationNotFound":
+            # "Not found / not owner" answers identically for both, so it is a 404
+            # with the shared code rather than a generation-specific one.
+            return 404, self._error("not_found", "Record not found.")
+        if name not in GENERATION_ERROR_STATUS:
+            return None
+        return self._generation_error(exc)
 
     def _fit_error_mapping(self, exc: Exception) -> tuple[int, dict] | None:
         """Map a fit error to its documented status, or ``None`` if unrelated.
