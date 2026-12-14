@@ -60,14 +60,23 @@ class EarnOSHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
 
-    def __init__(self, address, handler, auth, state, metrics, dashboard_root):
+    def __init__(self, address, handler, auth, state, metrics, dashboard_root, *, generation_provider=None):
         host = address[0] if isinstance(address, tuple) and address else ""
         if host not in {"127.0.0.1", "localhost", "::1"}:
             raise ValueError("Earn OS may only bind to loopback.")
         self.auth_service = auth
         self.state_storage = state
         self.dashboard_metrics = metrics
-        self.workspace_api = WorkspaceAPI(auth, state)
+        # Resolved from the environment unless one is injected. `None` is a real
+        # answer: with no provider configured, generation answers 409 rather than
+        # silently picking a stub. A misconfiguration raises here, at startup,
+        # instead of failing on the first generation request.
+        if generation_provider is None:
+            from .generation.provider_factory import generation_provider_from_env
+
+            generation_provider = generation_provider_from_env()
+        self.generation_provider = generation_provider
+        self.workspace_api = WorkspaceAPI(auth, state, generation_provider=generation_provider)
         self.development_engine = configured_engine()
         self.ai_api = AIWorkspaceAPI(
             auth,
