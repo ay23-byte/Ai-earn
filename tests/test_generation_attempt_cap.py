@@ -14,7 +14,6 @@ from __future__ import annotations
 import os
 import secrets
 import sqlite3
-import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -422,9 +421,11 @@ class AttemptDensityInvariantTests(unittest.TestCase):
     """
 
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        root = Path(self._tmp.name)
+        # A plain tempfile directory is not private on Windows: the ACL check that
+        # guards the state database rejects it ("Unexpected number of Windows ACL
+        # entries"). `private_temp_directory` is the repository's established way to
+        # build one with the expected owner-only DACL, so it is used here too.
+        root = private_temp_directory(self)
         path = root / "density.sqlite3"
         StateStorage(path, create=True, confirmed=True)
         for version in range(2, LATEST_SCHEMA_VERSION + 1):
