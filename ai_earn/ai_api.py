@@ -2,7 +2,7 @@
 from __future__ import annotations
 import secrets
 from urllib.parse import parse_qs
-from .ai_assistant import AIAssistant, AIProviderConfig, IdempotencyConflictError
+from .ai_assistant import AIAssistant, AIProviderConfig, AssistantError, IdempotencyConflictError
 from .ai_provider_config import AIProviderConfigError, AIProviderConfigs
 from .development_engine import DevelopmentEngine
 from .development_engine.models import DevelopmentEngineError, InvalidTransitionError, ProjectNotFoundError
@@ -55,23 +55,68 @@ class AIWorkspaceAPI:
         return value
 
     def _load_assistant(self, token):
+        """Build the assistant for this owner's persisted provider configuration.
+
+        A previous revision mapped anything other than ``stub``/``ollama`` to
+        ``stub``:
+
+            provider = config.get("provider", "stub")
+            if provider not in {"stub", "ollama"}:
+                provider = "stub"
+
+        A workspace that had configured ``openai`` therefore silently received stub
+        drafts while still reporting ``configured: true`` for ``openai``. That is a
+        false attribution: the owner's setting said one thing and the output came
+        from another. An unsupported provider is now an explicit error, and a
+        supported one is constructed as configured.
+
+        Live providers still require ``AI_EARN_LIVE_AI_APPROVED=1``; without it,
+        ``AIProviderConfig`` raises rather than quietly downgrading, and the caller
+        surfaces that as ``generation_provider_unavailable``.
+        """
         if self.provider_configs is None:
             return
         config = self.provider_configs.current(token)
-        provider = config.get("provider", "stub") if config.get("configured") else "stub"
-        if provider not in {"stub", "ollama"}:
-            provider = "stub"
+        if not config.get("configured"):
+            self.assistant = AIAssistant(
+                self.auth,
+                self.state,
+                provider_config=AIProviderConfig(provider="stub", mode="sandbox", model="stub-draft-v1"),
+                development_engine=self.development_engine,
+            )
+            return
+        provider = config.get("provider") or "stub"
+        if provider not in {"stub", "ollama", "openai", "hosted"}:
+            raise AssistantError(
+                f"The configured AI provider {provider!r} is not supported. "
+                "Choose stub, ollama, openai or hosted."
+            )
+        live = provider in {"openai", "hosted"}
         self.assistant = AIAssistant(
             self.auth,
             self.state,
             provider_config=AIProviderConfig(
                 provider=provider,
-                mode="sandbox",
+                mode="live" if live else "sandbox",
                 model=config.get("model") or "stub-draft-v1",
                 base_url=config.get("base_url") or "",
+                api_key=None if not live else self._live_key(config),
             ),
             development_engine=self.development_engine,
         )
+
+    @staticmethod
+    def _live_key(config):
+        """The raw key never leaves the environment.
+
+        ``AIProviderConfigs`` persists only a SHA-256 hash, so the live key must be
+        supplied out of band. It is read from the environment at call time and never
+        stored, echoed or logged.
+        """
+        import os
+
+        raw = os.environ.get("AI_EARN_LIVE_AI_API_KEY", "")
+        return raw.encode("utf-8") if raw else None
 
     def _provider_config(self, token):
         if self.provider_configs is not None:

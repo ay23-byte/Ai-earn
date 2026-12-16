@@ -346,7 +346,18 @@ class PostgresCapTests(unittest.TestCase):
             ]
         finally:
             admin.close()
-        self.assertEqual(numbers, list(range(1, cap + 1)), "attempt numbers must be dense and unique")
+        # Density is asserted up to the number of rows actually stored, *not* up to
+        # ``cap``. ``allocate_attempt`` always inserts ``MAX(attempt_number)+1``, so the
+        # numbers are necessarily 1..stored with no gaps. They reach ``cap`` only when no
+        # worker lost a tie -- and losing a tie is an outcome this test's own preamble
+        # calls legitimate, so requiring ``1..cap`` made the assertion contradict the
+        # stated contract. That is a flaky test, not a weaker one: the density claim is
+        # still exact, it is simply anchored to the rows that exist.
+        self.assertEqual(
+            numbers,
+            list(range(1, stored + 1)),
+            f"attempt numbers must be dense and unique: {numbers} for {stored} stored rows",
+        )
 
         # Every non-winning worker must have stopped for an understood reason:
         # the HAVING clause refused, a unique tie aborted its transaction, or the
@@ -394,6 +405,88 @@ class PostgresCapTests(unittest.TestCase):
         after = self._count(_GEN)
         self.assertLessEqual(after - before, 3, "no more rows than the cap allows may appear")
         self.assertLessEqual(after, 3, "the ledger must never exceed the cap")
+
+
+class AttemptDensityInvariantTests(unittest.TestCase):
+    """The invariant the PostgreSQL assertion must express: dense to ``stored``.
+
+    ``allocate_attempt`` inserts ``MAX(attempt_number)+1``, so a successful allocation
+    can never leave a gap -- but when a concurrent worker loses the UNIQUE tie its
+    transaction aborts and its number is *never consumed*. The stored set is then
+    ``1..stored`` with ``stored < cap``. An assertion of ``1..cap`` therefore fails on
+    the very contention the surrounding test documents as legitimate.
+
+    This is the regression test for that defect: it constructs the reachable state
+    (two rows under a cap of three) and pins the invariant that actually holds.
+    """
+
+    def setUp(self) -> None:
+        # A plain tempfile directory is not private on Windows: the ACL check that
+        # guards the state database rejects it ("Unexpected number of Windows ACL
+        # entries"). `private_temp_directory` is the repository's established way to
+        # build one with the expected owner-only DACL, so it is used here too.
+        root = private_temp_directory(self)
+        path = root / "density.sqlite3"
+        StateStorage(path, create=True, confirmed=True)
+        for version in range(2, LATEST_SCHEMA_VERSION + 1):
+            getattr(StateStorage(path), f"migrate_to_v{version}")(
+                root / f"density-v{version}.sqlite3", confirmed=True
+            )
+        self.store = StateStorage(path)
+        self.path = path
+        self.owner = "a" * 32
+        self.generation = "b" * 32
+        with self.store.transaction() as conn:
+            conn.execute(
+                "INSERT INTO product_generations(id,owner_id,specification_id,revision_id,revision_hash,"
+                "operation_key,request_hash,job_id,status,mode,provider,model,generation_mode,verified,"
+                "max_repair_attempts,created_at,updated_at) VALUES(?,?,?,?,?,?,?,NULL,'queued','ai','','fake',"
+                "'external',0,3,0,0)",
+                (self.generation, self.owner, "1" * 32, "2" * 32, "3" * 64, "density-key-1", b"\x00" * 32),
+            )
+
+    def _numbers(self) -> list[int]:
+        conn = sqlite3.connect(self.path)
+        try:
+            return [
+                int(row[0])
+                for row in conn.execute(
+                    "SELECT attempt_number FROM product_generation_attempts WHERE generation_id=? "
+                    "ORDER BY attempt_number",
+                    (self.generation,),
+                ).fetchall()
+            ]
+        finally:
+            conn.close()
+
+    def _allocate(self, cap: int) -> bool:
+        with self.store.transaction() as conn:
+            return allocate_attempt(
+                conn, owner_id=self.owner, generation_id=self.generation, kind="repair", cap=cap
+            ).allocated
+
+    def test_numbers_are_dense_up_to_the_count_even_below_the_cap(self) -> None:
+        # Two allocations under a cap of three: the state a tie-loss burst produces.
+        self.assertTrue(self._allocate(cap=3))
+        self.assertTrue(self._allocate(cap=3))
+
+        stored = len(self._numbers())
+        self.assertEqual(stored, 2, "two successful allocations must store two rows")
+        self.assertLess(stored, 3, "stored must be able to sit below the cap")
+
+        numbers = self._numbers()
+        self.assertEqual(numbers, list(range(1, stored + 1)), "dense with no gaps up to the count")
+        self.assertNotEqual(numbers, list(range(1, 4)), "density must not be claimed up to the cap")
+
+    def test_a_full_burst_is_still_bounded_and_dense(self) -> None:
+        cap = 3
+        for _ in range(cap):
+            self._allocate(cap=cap)
+        self.assertFalse(self._allocate(cap=cap), "allocation past the cap must be refused")
+
+        numbers = self._numbers()
+        self.assertEqual(numbers, list(range(1, cap + 1)))
+        self.assertEqual(numbers, list(range(1, len(numbers) + 1)), "dense up to the count too")
 
 
 if __name__ == "__main__":
