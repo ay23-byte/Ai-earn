@@ -19,6 +19,10 @@ The generic catalog still contains business descriptions for reading or drafting
 - The compatibility `ToolRegistry.execute()` path fails closed for these tools, even after an approval. It does not report synthetic success.
 - Business-action and production/payment execution are explicitly disabled in `GET /api/v1/ai/status`.
 
+### Durable CloudWorker boundary
+
+CloudWorker executes owner-scoped sync/reconciliation work and Product Factory builds, but it cannot publish to a marketplace. Generic `ai_approvals` IDs are rejected at worker enqueue: a consent for a different preview tool is never a worker capability. A product build is authorized by Product Factory's current, exact owner-approved specification revision. External marketplace publication stays in the owner-authenticated marketplace flow, which rechecks the approved QA package/revision and records provider read-back or a manual export; a background worker cannot impersonate the owner to confirm publication.
+
 ### Isolated development tools: explicit authenticated dispatch
 
 If a `DevelopmentEngine` is explicitly configured, its fixed allow-list is exposed in the authenticated catalog and can be dispatched through `POST /api/v1/ai/development/tools`. This is a separate project-workspace capability, not a business-data integration or general-purpose tool plugin. It includes scoped file/project inspection and edits, and fixed build-job controls. Strict schemas reject unknown fields; tenant and actor IDs come from the authenticated session, never tool arguments.

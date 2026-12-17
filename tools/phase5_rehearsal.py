@@ -404,6 +404,41 @@ def run_phase5_rehearsal(
         headers={**headers_a, "Idempotency-Key": f"p5-spec-approve-{suffix}"},
     )
     assert st == 200, f"Specification approval failed: {st} {spec_approval}"
+
+    # Generation is gated on the owner confirming the disclosed fit, so the
+    # rehearsal acknowledges what the disclosure reports rather than bypassing it.
+    st, fit_response = _request_json(
+        opener_a,
+        "GET",
+        f"{base}/api/v1/workspace/product-specifications/{specification['id']}/fit",
+        headers=headers_a,
+    )
+    assert st == 200, f"Fit evaluation failed: {st} {fit_response}"
+    disclosed = fit_response["data"]["fit"]
+    blocking = [
+        {
+            "requirement_id": item["requirement_id"],
+            "status": item["status"],
+            "missing": item["missing"],
+        }
+        for item in disclosed["requirements"]
+        if item["status"] in ("partially_supported", "unsupported")
+    ]
+    if blocking:
+        st, ack_response = _request_json(
+            opener_a,
+            "POST",
+            f"{base}/api/v1/workspace/product-specifications/{specification['id']}/fit/acknowledge",
+            payload={
+                "revision_id": disclosed["revision_id"],
+                "content_hash": disclosed["revision_hash"],
+                "blocking_requirements": blocking,
+                "confirmed": True,
+            },
+            headers={**headers_a, "Idempotency-Key": f"p5-spec-fit-ack-{suffix}"},
+        )
+        assert st == 201, f"Fit acknowledgment failed: {st} {ack_response}"
+
     st, fjob = _request_json(
         opener_a,
         "POST",
@@ -414,30 +449,13 @@ def run_phase5_rehearsal(
     assert st == 201, f"Factory job queue failed: {st} {fjob}"
     fjob_id = fjob["data"]["job"]["id"]
 
-    st, ai_prop = _request_json(
-        opener_a,
-        "POST",
-        f"{base}/api/v1/ai/proposals",
-        payload={"tool_name": "publish_service", "args": {"service_id": fjob_id}},
-        headers={**headers_a, "Idempotency-Key": f"p5-ai-{suffix}"},
-    )
-    assert st == 201, f"AI proposal failed: {st} {ai_prop}"
-    appr_id = ai_prop["data"]["proposal"]["approval_id"]
-
-    st, _ = _request_json(
-        opener_a,
-        "POST",
-        f"{base}/api/v1/ai/approvals/{appr_id}/decision",
-        payload={"decision": "approved", "confirmed": True},
-        headers={**headers_a, "Idempotency-Key": f"p5-ai-ok-{suffix}"},
-    )
-    assert st == 200, f"Approval decision failed: {st}"
-
+    # The exact Product Factory specification revision was approved above and
+    # authorizes this build. Generic AI consent records are not worker tokens.
     st, wjob = _request_json(
         opener_a,
         "POST",
         f"{base}/api/v1/worker/jobs",
-        payload={"job_type": "product_build", "payload": {"factory_job_id": fjob_id}, "approval_id": appr_id},
+        payload={"job_type": "product_build", "payload": {"factory_job_id": fjob_id}},
         headers=headers_a,
     )
     assert st == 201, f"Worker enqueue failed: {st} {wjob}"

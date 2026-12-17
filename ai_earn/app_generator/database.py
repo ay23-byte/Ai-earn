@@ -17,7 +17,7 @@ def generate_database_files(config: Mapping[str, Any]) -> dict[str, bytes]:
     roles_sql = ",".join("'" + role + "'" for role in sorted(set(roles)))
     record_kinds = set(config.get("record_kinds", [])) | {"course", "product"}
     record_kinds = {kind for kind in record_kinds if kind in {
-        "workspace_item", "enrollment", "learning_note", "cart_item", "support_request", "plan_preference", "course", "product"
+        "workspace_item", "enrollment", "learning_note", "coursework", "cart_item", "support_request", "plan_preference", "course", "product"
     }}
     kinds_sql = ",".join("'" + kind + "'" for kind in sorted(record_kinds))
     if not kinds_sql:

@@ -26,7 +26,11 @@ from ai_earn.product_research import ProductResearchEngine, ProductResearchError
 from ai_earn.product_specifications import ProductSpecificationEngine
 from ai_earn.product_workspace import ProductIdeas
 from ai_earn.products import Products
-from tests.product_spec_test_utils import approved_factory_job, approved_specification
+from tests.product_spec_test_utils import (
+    acknowledge_disclosed_fit,
+    approved_factory_job,
+    approved_specification,
+)
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage, _check_integrity
 
 
@@ -200,11 +204,16 @@ class PR3ProductFactoryTests(unittest.TestCase):
 
         for ptype in ("pdf_ebook", "spreadsheet_xlsx", "notion_template", "python_tool", "website_asset"):
             with self.subTest(product_type=ptype):
+                idea = (
+                    "A student management SaaS for schools where students submit coursework and administrators review student submissions."
+                    if ptype == "website_asset"
+                    else f"A useful {ptype.replace('_', ' ')} for independent consultants to manage recurring client work."
+                )
                 st, spec_res = self._http(
                     "POST",
                     "/api/v1/workspace/product-specifications",
                     {
-                        "idea": f"A useful {ptype.replace('_', ' ')} for independent consultants to manage recurring client work.",
+                        "idea": idea,
                         "product_type": ptype,
                         "product_id": pid,
                     },
@@ -213,6 +222,26 @@ class PR3ProductFactoryTests(unittest.TestCase):
                 )
                 self.assertEqual(st, 201)
                 specification = spec_res["data"]["specification"]
+                if ptype == "website_asset":
+                    self.assertEqual(specification["content"]["product_category"], "Education technology")
+                    self.assertEqual(specification["generation"]["verification"], "draft_unverified")
+                    self.assertEqual(specification["approval_status"], "pending")
+                    self.assertIn("student", specification["content"]["product_name"].casefold())
+                    st, edit_res = self._http(
+                        "PATCH",
+                        f"/api/v1/workspace/product-specifications/{specification['id']}",
+                        {
+                            "patch": {"description": "Owner-edited student management SaaS specification for coursework review."},
+                            "expected_revision_id": specification["revision_id"],
+                            "expected_hash": specification["content_hash"],
+                        },
+                        session=s1,
+                        csrf=c1,
+                    )
+                    self.assertEqual(st, 200, edit_res)
+                    specification = edit_res["data"]["specification"]
+                    self.assertEqual(specification["content"]["description"], "Owner-edited student management SaaS specification for coursework review.")
+                    self.assertEqual(specification["generation"]["mode"], "owner_edit")
                 st, approval_res = self._http(
                     "POST",
                     f"/api/v1/workspace/product-specifications/{specification['id']}/approve",
@@ -221,6 +250,38 @@ class PR3ProductFactoryTests(unittest.TestCase):
                     csrf=c1,
                 )
                 self.assertEqual(st, 200, approval_res)
+                # Generation is gated on the owner confirming the disclosed fit.
+                st, fit_res = self._http(
+                    "GET",
+                    f"/api/v1/workspace/product-specifications/{specification['id']}/fit",
+                    None,
+                    session=s1,
+                    csrf=c1,
+                )
+                self.assertEqual(st, 200, fit_res)
+                blocking = [
+                    {
+                        "requirement_id": item["requirement_id"],
+                        "status": item["status"],
+                        "missing": item["missing"],
+                    }
+                    for item in fit_res["data"]["fit"]["requirements"]
+                    if item["status"] in ("partially_supported", "unsupported")
+                ]
+                if blocking:
+                    st, ack_res = self._http(
+                        "POST",
+                        f"/api/v1/workspace/product-specifications/{specification['id']}/fit/acknowledge",
+                        {
+                            "revision_id": fit_res["data"]["fit"]["revision_id"],
+                            "content_hash": fit_res["data"]["fit"]["revision_hash"],
+                            "blocking_requirements": blocking,
+                            "confirmed": True,
+                        },
+                        session=s1,
+                        csrf=c1,
+                    )
+                    self.assertEqual(st, 201, ack_res)
                 st, job_res = self._http(
                     "POST",
                     f"/api/v1/workspace/product-specifications/{specification['id']}/factory-job",
@@ -402,6 +463,22 @@ class PR3ProductFactoryTests(unittest.TestCase):
                         self.assertIn("deliverables/requirements.txt", archived_names)
                         self.assertIn("deliverables/requirements-dev.txt", archived_names)
                         self.assertIn("deliverables/tests/test_tool.py", archived_names)
+                    elif ptype == "website_asset":
+                        self.assertIn("website_app/app/app_config.json", archived_names)
+                        self.assertIn("website_app/app/migrations/0001_initial.sql", archived_names)
+                        self.assertIn("website_app/tests/test_generated_application.py", archived_names)
+                        app_config = json.loads(zf.read("website_app/app/app_config.json"))
+                        self.assertEqual(app_config["id"], "online_course_platform")
+                        self.assertEqual(app_config["default_role"], "student")
+                        self.assertIn("admin", app_config["roles"])
+                        self.assertIn("coursework", app_config["record_kinds"])
+                        self.assertIn("/coursework", {page["path"] for page in app_config["pages"]})
+                        generated_tests = zf.read("website_app/tests/test_generated_application.py").decode("utf-8")
+                        self.assertIn("test_student_management_coursework_is_private_and_admin_reviewable", generated_tests)
+                        migration_sql = zf.read("website_app/app/migrations/0001_initial.sql").decode("utf-8")
+                        self.assertIn("'coursework'", migration_sql)
+                        self.assertIn(b"owner_display_name", zf.read("website_app/app/api.py"))
+                        self.assertIn(b"Owner: ", zf.read("website_app/app/static/app.js"))
                     for fname, expected_sha in manifest["files"].items():
                         self.assertEqual(hashlib.sha256(zf.read(fname)).hexdigest(), expected_sha)
 
@@ -547,6 +624,7 @@ class PR3ProductFactoryTests(unittest.TestCase):
         )
         factory = ProductFactory(self.auth, self.state)
         engine = ProductSpecificationEngine(self.auth, self.state, product_factory=factory)
+        engine.set_fit_evaluator_from_module()
         engine.set_draft_generator(lambda _token, _prompt: {
             "output": json.dumps({"description": "AI-assisted planning draft; verify each factual statement before use."}),
             "provider_info": {"provider": "unit-test-provider", "model": "unit-test-model"},
@@ -565,6 +643,10 @@ class PR3ProductFactoryTests(unittest.TestCase):
             content_hash=spec["content_hash"],
             confirmed=True,
             operation_key="pr3_retry_metadata_approve",
+        )
+        # The gate requires the disclosed fit to be acknowledged before generating.
+        approved = acknowledge_disclosed_fit(
+            engine, token, approved, operation_prefix="pr3_retry_metadata"
         )
         job = engine.queue_factory_job(
             token,
@@ -1012,3 +1094,148 @@ class PR3ProductFactoryTests(unittest.TestCase):
         app_html = (Path(__file__).resolve().parents[1] / "dashboard" / "app.html").read_text(encoding="utf-8")
         for field_id in ("specBrandName", "specCreatorName", "specBrandPrimary", "specBrandAccent", "specBrandLicense"):
             self.assertIn(f'id="{field_id}"', app_html)
+
+    def test_workspace_confirmation_and_research_flags_require_json_booleans(self) -> None:
+        session, csrf = self._login("owner1", "StrongPass!1234")
+        invalid_values = ("false", 0, None)
+
+        with patch.object(self.server.workspace_api.product_research, "create_report") as create_report:
+            for value in invalid_values:
+                status, body = self._http(
+                    "POST",
+                    "/api/v1/workspace/product-research",
+                    {
+                        "customer_problem": "Schools need to review coursework submissions.",
+                        "target_buyer": "Schools",
+                        "verify_evidence": value,
+                    },
+                    session=session,
+                    csrf=csrf,
+                )
+                self.assertEqual(status, 400, body)
+                self.assertIn("verify_evidence must be a boolean", body["error"]["message"])
+            create_report.assert_not_called()
+
+        listing_id = "b" * 32
+        with patch.object(self.server.workspace_api.marketplace, "approve_and_publish") as publish:
+            for field, value in (("confirm_publish", "false"), ("publish_active", "false"), ("confirm_publish", 1)):
+                status, body = self._http(
+                    "POST",
+                    f"/api/v1/workspace/marketplace/listings/{listing_id}/publish",
+                    {field: value},
+                    session=session,
+                    csrf=csrf,
+                )
+                self.assertEqual(status, 400, body)
+                self.assertIn("must be a boolean", body["error"]["message"])
+            publish.assert_not_called()
+
+        with patch.object(self.server.workspace_api.marketplace, "record_manual_publication") as confirm_manual:
+            for value in invalid_values:
+                status, body = self._http(
+                    "POST",
+                    f"/api/v1/workspace/marketplace/listings/{listing_id}/confirm-manual",
+                    {"external_url": "https://example.test/listing", "verify_url": value},
+                    session=session,
+                    csrf=csrf,
+                )
+                self.assertEqual(status, 400, body)
+                self.assertIn("verify_url must be a boolean", body["error"]["message"])
+            confirm_manual.assert_not_called()
+
+        with patch.object(self.server.workspace_api.intel, "import_manual_url") as import_url:
+            status, body = self._http(
+                "POST",
+                "/api/v1/workspace/intel/import-url",
+                {"title": "Synthetic opportunity", "source_url": "https://example.test/item", "allow_title_duplicate": "false"},
+                session=session,
+                csrf=csrf,
+            )
+            self.assertEqual(status, 400, body)
+            self.assertIn("allow_title_duplicate must be a boolean", body["error"]["message"])
+            import_url.assert_not_called()
+
+        with patch.object(self.server.workspace_api.opp_agent, "prepare_application_draft") as prepare_draft:
+            status, body = self._http(
+                "POST",
+                "/api/v1/workspace/opp-agent/draft",
+                {"opportunity_id": "a" * 32, "allow_multiple": "false"},
+                session=session,
+                csrf=csrf,
+            )
+            self.assertEqual(status, 400, body)
+            self.assertIn("allow_multiple must be a boolean", body["error"]["message"])
+            prepare_draft.assert_not_called()
+
+        with patch.object(self.server.workspace_api.settlement, "reconcile_statement") as reconcile:
+            status, body = self._http(
+                "POST",
+                "/api/v1/workspace/settlement/reconcile",
+                {"csv_text": "", "allow_fx_adjustment": "false"},
+                session=session,
+                csrf=csrf,
+            )
+            self.assertEqual(status, 400, body)
+            self.assertIn("allow_fx_adjustment must be a boolean", body["error"]["message"])
+            reconcile.assert_not_called()
+
+        with patch.object(self.server.workspace_api.orchestrator, "run_scheduled_cycle") as cycle:
+            for field in ("sync_sources", "force_sync"):
+                status, body = self._http(
+                    "POST",
+                    "/api/v1/workspace/agents/cycle",
+                    {field: "false"},
+                    session=session,
+                    csrf=csrf,
+                )
+                self.assertEqual(status, 400, body)
+                self.assertIn(f"{field} must be a boolean", body["error"]["message"])
+            cycle.assert_not_called()
+
+        with patch.object(self.server.workspace_api.orchestrator, "set_emergency_stop") as emergency_stop:
+            status, body = self._http(
+                "POST",
+                "/api/v1/workspace/agents/emergency-stop",
+                {"paused": "false"},
+                session=session,
+                csrf=csrf,
+            )
+            self.assertEqual(status, 400, body)
+            self.assertIn("paused must be a boolean", body["error"]["message"])
+            emergency_stop.assert_not_called()
+
+        with patch.object(self.server.workspace_api.orchestrator, "retry_run") as retry_run:
+            status, body = self._http(
+                "POST",
+                "/api/v1/workspace/agents/runs/" + "c" * 32 + "/retry",
+                {"allow_permanent": "false"},
+                session=session,
+                csrf=csrf,
+            )
+            self.assertEqual(status, 400, body)
+            self.assertIn("allow_permanent must be a boolean", body["error"]["message"])
+            retry_run.assert_not_called()
+
+        with patch.object(self.server.workspace_api.product_specifications, "approve") as approve_spec:
+            status, body = self._http(
+                "POST",
+                "/api/v1/workspace/product-specifications/" + "d" * 32 + "/approve",
+                {"revision_id": "e" * 32, "content_hash": "f" * 64, "confirmed": "true"},
+                session=session,
+                csrf=csrf,
+            )
+            self.assertEqual(status, 400, body)
+            self.assertIn("confirmed must be a boolean", body["error"]["message"])
+            approve_spec.assert_not_called()
+
+        with patch.object(self.server.workspace_api.deployments, "approve_release") as approve_release:
+            status, body = self._http(
+                "POST",
+                "/api/v1/workspace/deployments/releases/" + "1" * 32 + "/approve",
+                {"confirmed": "true"},
+                session=session,
+                csrf=csrf,
+            )
+            self.assertEqual(status, 400, body)
+            self.assertIn("confirmed must be a boolean", body["error"]["message"])
+            approve_release.assert_not_called()

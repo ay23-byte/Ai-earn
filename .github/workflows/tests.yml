@@ -87,6 +87,18 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/axe-audit" --no-audit --no-fund axe-core jsdom
           AXE_HOME="$RUNNER_TEMP/axe-audit" node --experimental-vm-modules tools/accessibility_audit.mjs dashboard/index.html dashboard/app.html dashboard/connected.html
 
+      - name: Install pinned generated-app browser QA tooling
+        if: runner.os == 'Linux' && matrix.python-version == '3.13'
+        run: npm ci --prefix tools/generated_app_browser_qa --ignore-scripts --no-audit --no-fund
+
+      - name: Audit generated-app browser QA dependencies
+        if: runner.os == 'Linux' && matrix.python-version == '3.13'
+        run: npm audit --prefix tools/generated_app_browser_qa --audit-level=moderate
+
+      - name: Run generated-app Chromium journeys and repair regression
+        if: runner.os == 'Linux' && matrix.python-version == '3.13'
+        run: npm test --prefix tools/generated_app_browser_qa
+
       - name: Dependency security check (truthful audit, stdlib only)
         shell: bash
         run: |
@@ -199,6 +211,10 @@ jobs:
         env:
           AI_EARN_POSTGRES_DSN: postgresql://postgres:pg_ci_password@127.0.0.1:5432/ai_earn_test
           AI_EARN_POSTGRES_APP_DSN: postgresql://ai_earn_app:app_ci_password@127.0.0.1:5432/ai_earn_test
+          # The generation attempt-cap concurrency test must run here, not skip.
+          # Without this, an unconfigured DSN would turn the one claim this job
+          # exists to verify into a silent pass.
+          AI_EARN_REQUIRE_POSTGRES: "1"
         run: |
           python -c "
           import os, psycopg
@@ -206,7 +222,53 @@ jobs:
               conn.execute(\"DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ai_earn_app') THEN CREATE ROLE ai_earn_app LOGIN PASSWORD 'app_ci_password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS; END IF; END \$\$;\")
               conn.execute('GRANT CONNECT ON DATABASE ai_earn_test TO ai_earn_app')
           "
-          python -m unittest -v tests.test_postgres_integration tests.test_pr105_postgres_persistence tests.test_pr109_production_rehearsal
+          python -m unittest -v tests.test_postgres_integration tests.test_pr105_postgres_persistence tests.test_pr109_production_rehearsal tests.test_generation_attempt_cap
+
+      - name: Prove the generation cap tests ran against PostgreSQL
+        env:
+          AI_EARN_POSTGRES_DSN: postgresql://postgres:pg_ci_password@127.0.0.1:5432/ai_earn_test
+          AI_EARN_REQUIRE_POSTGRES: "1"
+        run: |
+          # Print the actual result rather than leaving it buried in a log that
+          # may not survive: count tests, count skips, and fail if the cap tests
+          # skipped. A skipped cap test here would be a silent pass on the one
+          # claim this job exists to verify.
+          set -o pipefail
+          python -m unittest -v tests.test_generation_attempt_cap 2>&1 | tee /tmp/cap.log
+          echo "===== CAP TEST SUMMARY ====="
+          python - <<'PYEOF'
+          import re, sys
+
+          log = open("/tmp/cap.log", encoding="utf-8", errors="replace").read()
+
+          # Count actual results. A previous version of this guard grepped for the
+          # *word* "skipped" anywhere in the log, which cannot distinguish "the
+          # PostgreSQL cap test skipped" (the condition this job exists to catch)
+          # from any other skip, or from the word appearing in a docstring or the
+          # summary line "OK (skipped=N)". It now reads the PostgresCapTests result
+          # lines specifically.
+          pg_ran = re.findall(r"^(test_\w+) \(tests\.test_generation_attempt_cap\.PostgresCapTests", log, re.M)
+          pg_skipped = re.findall(r"PostgresCapTests\.(test_\w+)\) \.\.\. skipped", log)
+          failures = re.findall(r"^(FAIL|ERROR): (test_\w+)", log, re.M)
+
+          print(f"PostgresCapTests discovered: {len(pg_ran)}")
+          print(f"PostgresCapTests skipped   : {len(pg_skipped)}")
+          print(f"failures/errors            : {len(failures)}")
+
+          problems = []
+          if not pg_ran:
+              problems.append("no PostgresCapTests were discovered; the cap proof cannot be claimed")
+          if pg_skipped:
+              problems.append("refused: a PostgreSQL cap test skipped -> " + ", ".join(pg_skipped))
+          if failures:
+              problems.append("cap test failures -> " + ", ".join(f"{k}: {v}" for k, v in failures))
+
+          if problems:
+              for problem in problems:
+                  print("FAIL:", problem)
+              sys.exit(1)
+          print("postgres cap concurrency: executed, not skipped")
+          PYEOF
 
   cloud-api-integration:
     name: Cloud API, S3 & Worker gate

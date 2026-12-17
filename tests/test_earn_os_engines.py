@@ -11,6 +11,7 @@ import unittest
 import urllib.request
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 from ai_earn.agent_orchestrator import AgentOrchestrator, AgentScheduler, OrchestratorError
 from ai_earn.auth import AccessDenied, AuthService
@@ -221,14 +222,21 @@ class EarnOSEnginesTests(unittest.TestCase):
             return _FakeResp(b"<html><title>Freelance tax complaints</title><body>Quarterly tax pain</body></html>")
 
         pr_live = ProductResearchEngine(self.auth, self.state, opener=ok_opener)
-        rep = pr_live.create_report(
-            self.t1,
-            customer_problem="Freelancers struggle tracking quarterly taxes and invoice fees.",
-            target_buyer="Independent consultants",
-            evidence_urls=["https://example.org/thread"],
-            competitor_query="freelance tax calculator",
-            effort_hours=12,
-        )
+        # The SSRF guard resolves the competitor host through the live system
+        # resolver before the (fake) opener is ever consulted.  A CI runner whose
+        # DNS answers with a non-public address would otherwise drop the GitHub
+        # signals and make this assertion depend on the network.  Stub only the
+        # resolver-dependent lookup, as test_product_specifications does; the
+        # negative cases below still exercise the real guard.
+        with patch("ai_earn.product_research.validate_public_fetch_url", lambda _url: None):
+            rep = pr_live.create_report(
+                self.t1,
+                customer_problem="Freelancers struggle tracking quarterly taxes and invoice fees.",
+                target_buyer="Independent consultants",
+                evidence_urls=["https://example.org/thread"],
+                competitor_query="freelance tax calculator",
+                effort_hours=12,
+            )
         self.assertEqual(rep["recommendation"], "build_now")
         self.assertEqual(rep["verification"], "evidence_checked")
         self.assertGreaterEqual(rep["score_total"], 70)
@@ -499,6 +507,29 @@ class EarnOSEnginesTests(unittest.TestCase):
             csrf,
         )
         self.assertTrue(json.loads(approval_raw)["data"]["specification"]["approved"])
+        # Generation is gated on the owner confirming the disclosed fit.
+        _, _, fit_raw = req(
+            "GET", f"/api/v1/workspace/product-specifications/{specification['id']}/fit"
+        )
+        fit = json.loads(fit_raw)["data"]["fit"]
+        blocking = [
+            {"requirement_id": i["requirement_id"], "status": i["status"], "missing": i["missing"]}
+            for i in fit["requirements"]
+            if i["status"] in ("partially_supported", "unsupported")
+        ]
+        if blocking:
+            status, _, ack_raw = req(
+                "POST",
+                f"/api/v1/workspace/product-specifications/{specification['id']}/fit/acknowledge",
+                {
+                    "revision_id": fit["revision_id"],
+                    "content_hash": fit["revision_hash"],
+                    "blocking_requirements": blocking,
+                    "confirmed": True,
+                },
+                csrf,
+            )
+            self.assertEqual(status, 201, ack_raw)
         _, _, job_raw = req(
             "POST",
             f"/api/v1/workspace/product-specifications/{specification['id']}/factory-job",

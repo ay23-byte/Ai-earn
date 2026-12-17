@@ -26,7 +26,8 @@ class TestReleaseBundleAndPromotionHardening(unittest.TestCase):
         self.assertTrue(manifest["ok"])
         self.assertEqual(manifest["schema_version"], LATEST_SCHEMA_VERSION)
         self.assertEqual(manifest["postgres_parity"]["auth_tables"], 4)
-        self.assertEqual(manifest["postgres_parity"]["state_tables"], 86)
+        # v38 adds product_generations + product_generation_attempts: 86 -> 88.
+        self.assertEqual(manifest["postgres_parity"]["state_tables"], 88)
         self.assertGreaterEqual(manifest["postgres_parity"]["rls_tables"], 84)
         self.assertTrue(manifest["live_blocked"])
         self.assertFalse(manifest["ready_for_public_launch"])

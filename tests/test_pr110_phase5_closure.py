@@ -24,9 +24,12 @@ class TestPhase5ReleaseGate(unittest.TestCase):
     def test_evaluate_phase5_closure_passes_on_repo(self) -> None:
         report = evaluate_phase5_closure()
         self.assertTrue(report["ok"], json.dumps(report, indent=2))
-        self.assertEqual(report["checks"]["schema_parity"]["schema_version"], 36)
+        # v38 added product_generations and product_generation_attempts, so the
+        # parity counts move 86 -> 88 (and RLS-scoped tables 84 -> 86). The gate
+        # still asserts exact numbers rather than a range, so drift is caught.
+        self.assertEqual(report["checks"]["schema_parity"]["schema_version"], 38)
         self.assertEqual(report["checks"]["schema_parity"]["auth_tables"], 4)
-        self.assertEqual(report["checks"]["schema_parity"]["state_tables"], 86)
+        self.assertEqual(report["checks"]["schema_parity"]["state_tables"], 88)
         self.assertTrue(report["checks"]["live_payments_gate"]["live_blocked"])
         self.assertFalse(report["checks"]["live_payments_gate"]["live_ready"])
         self.assertEqual(report["checks"]["phase5_artifacts"]["missing"], [])

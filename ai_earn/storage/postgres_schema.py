@@ -1,7 +1,7 @@
 """Canonical PostgreSQL DDL and Row-Level Security schema builder (PR #105).
 
 Derives deterministic PostgreSQL DDL directly from the canonical SQLite v1 auth
-schema and v02..v36 state migrations so SQLite and PostgreSQL schemas remain
+schema and v02..v37 state migrations so SQLite and PostgreSQL schemas remain
 1-to-1 aligned at LATEST_SCHEMA_VERSION without hand-maintained drift.
 """
 

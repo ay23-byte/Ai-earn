@@ -48,6 +48,11 @@
         const meta = document.createElement("small");
         meta.textContent = "Saved " + new Date(item.created_at * 1000).toLocaleString();
         li.append(name, detail, document.createElement("br"), meta);
+        if (item.owner_display_name) {
+          const owner = document.createElement("small");
+          owner.textContent = "Owner: " + item.owner_display_name;
+          li.append(document.createElement("br"), owner);
+        }
         list.append(li);
       }
       setStatus(status, (result.items || []).length ? "Records loaded." : "No records yet. Add one to get started.");

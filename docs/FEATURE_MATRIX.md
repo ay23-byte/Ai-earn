@@ -2,7 +2,7 @@
 
 **Updated:** 2026-11-30, audited against `main` `a6453516d13c4172279b746b184d0fb0334eae7e` (PR #93) + `arena/a94d0c38-ai-earn` reliability & E2E upgrades. Schema v31 (`LATEST_SCHEMA_VERSION = 31`). Historical test counts below remain dated evidence, not current results; the 2026-12-07 product-factory addendum and linked audit identify the subsystem baseline.
 
-> **Historical scope note (2026-12-07):** This matrix body remains a historical v31 feature snapshot and is not a complete current inventory. Product-factory classifications and evidence at `main` baseline `d6802e0c169808896d76ddab70cde001f8f32ad3` (PR #123, schema v33) are documented in [`AI_PRODUCT_FACTORY_MASTER_AUDIT.md`](AI_PRODUCT_FACTORY_MASTER_AUDIT.md). That audit does not rebaseline every row below. This matrix and older release/checkpoint references must not be treated as current deployment, launch, or revenue evidence; the audit is delivered on branch `arena/7d1f1f12-ai-earn`, PR #124 open and unmerged at the time of this update.
+> **Scope note (2026-12-11 reconciliation):** The [master audit](AI_PRODUCT_FACTORY_MASTER_AUDIT.md) remains a valid record of its own baseline (`main` `d6802e0c169808896d76ddab70cde001f8f32ad3`, PR #123, schema v33) and is left unrewritten. **Two of its rows are stale** relative to `main` `9763d92` (schema v36), because both assert that generated Python is not executed: *AI-generated code handling* ("it does not execute that source", "No arbitrary AI code editing or sandbox execution engine exists") and *Product QA/testing* ("Generated Python is not executed"). The QA path now executes generated code inside a Linux namespace sandbox where one is reachable, and the eight-template generator described below did not exist at that baseline. **Its other findings remain current and are not superseded by this note** — production deployment still blocked by external infrastructure, live payment execution still intentionally blocked, `ToolRegistry` execution still preview-only, and artifact storage still incompletely verified against live storage. At `9763d92` the Product Specification Engine and the eight-template website/SaaS generator are implemented and covered by automated tests; their rows in the 2026-12-07 addendum were corrected on 2026-12-11 using the status vocabulary in `.specify/memory/constitution.md`. The dated v31 rows below remain historical evidence only. This matrix and older release/checkpoint references must not be treated as current deployment, launch, or revenue evidence; the audit was delivered on branch `arena/7d1f1f12-ai-earn`, PR #124 open and unmerged at the time of that update.
 
 ## Prompt 7 distribution addendum — 2026-12-10 active worktree
 
@@ -12,17 +12,121 @@ This is incremental code/test evidence for schema v36 on `arena/d598fc26-ai-earn
 |---|---|---|
 | Website deployment readiness, manual export, health check, and rollback history | **EXPERIMENTAL / MANUAL ONLY** | `ai_earn/deployment_engine.py`, schema v36, Workspace API and dashboard panel; `tests/test_deployment_engine.py` plus marketplace regressions. ZIP/package checks and owner approval are tested locally; no hosting/provider integration or remote action is claimed. |
 
+## Feature 004 (AI Product Creation Engine) addendum — 2026-12-13, PR B
+
+Incremental code/test evidence for branch `feature/004-product-creation-engine-pr-b`, branched from `main` `403a4f8` (PR #142 merged). This is **not** release authorization and **not** a claim that M1 is complete: per FR-039 that judgement follows review and merge, and the acceptance suite below supplies evidence rather than a verdict.
+
+### Feature 004 (GEN-004) capability matrix — generated, not hand-maintained
+
+Produced by `python3 -m ai_earn.generation.validators` from
+`ai_earn/generation/validators.py`. Every row names the test that would fail
+if the behaviour regressed; a row whose test is deleted fails the acceptance
+suite rather than lingering here as a claim.
+
+| Requirement | Status | Evidence | Note |
+|---|---|---|---|
+| FR-001 | tested | `tests/test_generation_plan_and_provider.py` | Adapter over ProviderBase; no provider-name branch in the engine. |
+| FR-002 | tested | `tests/test_generation_plan_and_provider.py` | Structured plan produced and validated before any source. |
+| FR-003 | tested | `tests/test_generation_plan_and_provider.py` | Strict schema: bounded counts, sizes, roles. |
+| FR-004 | tested | `tests/test_generation_plan_and_provider.py` | simulated/local/external derived from the provider instance. |
+| FR-005 | tested | `tests/test_generation_routes.py` | No provider => 409 generation_provider_unavailable, never a silent default. |
+| FR-006 | tested | `tests/test_generation_acceptance.py` | Template path unchanged; AI path added alongside. |
+| FR-007 | tested | `tests/test_generation_validation.py` | Paths normalised and confined; traversal refused. |
+| FR-008 | tested | `tests/test_generation_validation.py` | Stdlib-only import gate, with its limitation stated. |
+| FR-009 | tested | `tests/test_generation_validation.py` | Secret scan before any store or execution. |
+| FR-010 | tested | `tests/test_generation_build.py` | Execution only inside the namespace sandbox; fails closed. |
+| FR-011 | tested | `tests/test_generation_build.py` | No credential or private file is passed into the sandbox. |
+| FR-012 | tested | `tests/test_generation_build.py` | Compile, import graph, secret and placeholder scans pre-execution. |
+| FR-013 | tested | `tests/test_generation_build.py` | passed/failed/not_executed recorded with raw output. |
+| FR-014 | tested | `tests/test_generation_durability.py` | A non-executed build is never reported as passed. |
+| FR-015 | tested | `tests/test_generation_repair.py` | Repair bounded, each attempt recorded with a diff. |
+| FR-016 | tested | `tests/test_generation_repair.py` | Repair cannot install deps or widen permissions. |
+| FR-017 | tested | `tests/test_generation_build.py` | Wall-clock timeout; cancellation leaves no orphan. |
+| FR-018 | tested | `tests/test_generation_artifacts.py` | Files listed with real size/sha256 and read as real content. |
+| FR-019 | tested | `tests/test_generation_preview.py` | Preview boots in the sandbox on loopback with a hard lifetime. |
+| FR-019a | tested | `tests/test_generation_preview.py` | One live preview per owner; second is 429 preview_limit. |
+| FR-019b | tested | `tests/test_generation_preview.py` | Terminated and port released on expiry, cancel and death. |
+| FR-019c | tested | `tests/test_generation_preview.py` | A retired port is never reissued to a different generation. |
+| FR-019d | tested | `tests/test_generation_preview.py` | No session survives a restart; a fresh isolated one is created. |
+| FR-020 | tested | `tests/test_generation_preview.py` | Explicit 503 preview_unavailable with no listener; never a host fallback. |
+| FR-021 | tested | `tests/test_generation_artifacts.py` | Hash-based diff with bounded unified text for modified files only. |
+| FR-022 | tested | `tests/test_generation_routes.py` | History reports when, provider/mode and QA outcome. |
+| FR-023 | tested | `tests/test_generation_routes.py` | No route publishes, deploys, subscribes, spends or sends externally. |
+| FR-024 | tested | `tests/test_generation_artifacts.py` | AI output stays unverified until sandbox execution passes. |
+| FR-025 | tested | `tests/test_generation_routes.py` | Approval bound to the exact revision hash. |
+| FR-026 | tested | `tests/test_generation_routes.py` | Reuses the Feature 003 approval and fit gate. |
+| FR-027 | tested | `tests/test_generation_routes.py` | Unacknowledged blocking fit refuses generation. |
+| FR-028 | tested | `tests/test_generation_routes.py` | Owner isolation on every new read and write path, server-side. |
+| FR-029 | tested | `tests/test_generation_acceptance.py` | Deterministic template output byte-identical. |
+| FR-030 | tested | `tests/test_generation_validation.py` | No new runtime dependency; local mode stays stdlib-only. |
+| FR-031 | DEFERRED_M2 | `specs/004-ai-product-creation-engine/spec.md` | Lifecycle state machine deferred to M2; M1 does not claim it. |
+| FR-032 | tested | `tests/test_generation_routes.py` | 202 only after generation and job both commit. |
+| FR-033 | tested | `tests/test_generation_routes.py` | Stable generation_id; status readable immediately after 202. |
+| FR-034 | tested | `tests/test_generation_acceptance.py` | Identical replay => one generation, one job, 200. |
+| FR-035 | tested | `tests/test_generation_routes.py` | Status read back from the persisted row, never a literal. |
+| FR-036 | tested | `tests/test_generation_routes.py` | Cancellable from every non-terminal state. |
+| FR-037 | tested | `tests/test_generation_routes.py` | Owner-scoped, idempotent, never deletes artifacts. |
+| FR-037a | tested | `tests/test_generation_durability.py` | ready derived from persisted evidence; forged readiness refused. |
+| FR-038 | tested | `tests/test_generation_routes.py` | No worker_jobs schema change. |
+| FR-039 | DEFERRED_M2 | `tests/test_generation_acceptance.py` | M1 completeness is a post-merge judgement; this suite supplies the evidence, the report does not self-certify. |
+| M2-LIFECYCLE | NOT_IMPLEMENTED | `specs/004-ai-product-creation-engine/spec.md` | Unified M0-M5 lifecycle state machine is M2 and is NOT_IMPLEMENTED. |
+| MARKETPLACE-PUBLISH | NOT_IMPLEMENTED | `docs/FEATURE_MATRIX.md` | Publishing a generated product to a marketplace is out of scope and NOT_IMPLEMENTED. |
+| LIVE-PROVIDER-RUN | NOT_IMPLEMENTED | `docs/FEATURE_MATRIX.md` | No run against a live paid external provider is recorded, so external mode is UNVERIFIED LIVE rather than verified. |
+
+**Generation modes.** The mode is derived from the provider instance, never
+from request text, and never inferred from what the output claims about itself.
+
+| Mode | What an owner should understand | Evidence |
+|---|---|---|
+| `simulated` | A stub provider produced output. It is a demonstration of the pipeline, NOT AI generation of the owner's product. | `tests/test_generation_plan_and_provider.py` |
+| `local` | A local model (e.g. Ollama) produced output on this machine. Real generation, but the model is unverified and the output remains unverified code. | `tests/test_generation_plan_and_provider.py` |
+| `external` | A hosted provider produced output. UNVERIFIED LIVE: this repository has no recorded run against a live paid provider, and none is claimed. | `tests/test_generation_plan_and_provider.py` |
+
+**Truthfulness notes (T063).**
+
+- `build.outcome: passed` means the generated tests executed and passed inside
+  the namespace sandbox. It does **not** mean the product is viable, correct for
+  the owner's market, or worth selling. Execution is evidence that the code runs,
+  and nothing more.
+- `mode: simulated` means a stub provider produced the output. It is a
+  demonstration of the pipeline and is **not** AI generation of the owner's
+  product. A simulated run must never be presented as an AI result.
+- `verified` is `false` on every surface of this feature, by construction: no
+  code path sets it true. An owner's review is the only thing that approves
+  artifacts.
+- `not_executed` is a successful generation that was not executed. It returns
+  `200` with an explicit `failure` body, because reporting an unavailable
+  sandbox as an outage would misdescribe it.
+
+Run them with `python3 -m ai_earn.generation.accept` (exit status is non-zero unless every scenario actually ran and passed; a skip is not a pass).
+
+**Acceptance scenarios (spec §13).**
+
+| ID | Scenario | Test |
+|---|---|---|
+| A1 | Authoring | `tests.test_generation_acceptance.A1AuthoringTests` |
+| A2 | Execution truth | `tests.test_generation_acceptance.A2ExecutionTruthTests` |
+| A3 | Durable acceptance | `tests.test_generation_acceptance.A3DurableAcceptanceTests` |
+| A4 | Idempotency | `tests.test_generation_acceptance.A4IdempotencyTests` |
+| A5 | Cancellation | `tests.test_generation_acceptance.A5CancellationTests` |
+| A6 | Bounded repair | `tests.test_generation_attempt_cap.SqliteCapTests` |
+| A7 | Inspection and isolation | `tests.test_generation_acceptance.A7InspectionTests` |
+| A8 | Preview | `tests.test_generation_acceptance.A8PreviewTests` |
+| A9 | No regression | `tests.test_generation_acceptance.A9NoRegressionTests` |
+
+
 ## Product-factory status addendum — 2026-12-07 baseline
 
 This addendum supplements (and does not rewrite) the dated v31 rows below. Statuses describe bounded code/test evidence at `main` SHA `d6802e0c169808896d76ddab70cde001f8f32ad3`; the linked [master audit](AI_PRODUCT_FACTORY_MASTER_AUDIT.md) contains source/test mapping, security findings, and limitations.
 
 | Capability | Status | Evidence boundary |
 |---|---|---|
-| Structured, versioned Product Specification Engine | **NOT_IMPLEMENTED** | Existing ideas, research reports, product docs, and build inputs do not form one provenance-aware, approved spec/version aggregate. |
+| Structured, versioned Product Specification Engine | **VERIFIED** | Implemented in `ai_earn/product_specification_model.py` and `ai_earn/product_specifications.py`, exposed at `workspace_api.py` resource `product-specifications` with a dashboard editor. Supplies the aggregate this row previously said was absent: schema-v1 typed model, per-field provenance (`user_input` / `ai_assumption` / `verified_fact` / `owner_decision`), completeness-gated approval, append-only revisions with `content_hash`, owner-decision locks that survive regeneration, and exact-revision factory binding. Evidence: `tests/test_product_specifications.py` 19 tests passing on Linux at `9763d92` (2026-12-11), run against real SQLite rather than mocks. Bounds: AI drafting depends on an injected draft provider and the always-available default is the deterministic offline stub, so drafts are `draft_unverified` rather than model-generated unless an operator configures a provider; no list-level search or reporting over specifications. |
+| Fit evaluation and generation gate | **PARTIAL** | Implemented in `ai_earn/product_fit.py` (new), `product_factory.py` and `workspace_api.py`. Deterministic, offline fit evaluation classifies every requirement `supported` / `partially_supported` / `unsupported` against the template that selection actually picks, with capability and evidence read from the emitted `ApplicationTemplate` and built configuration rather than a hand-written list. Generation of an approved revision is refused unless the current revision is fully supported or its disclosed blocking set was acknowledged for the **same revision id and content hash**; editing re-blocks. Owner-scoped `GET /fit`, `POST /fit/acknowledge` (201; 422 on any field mismatch with the diverging fields named; 409 stale/unavailable/malformed) and an optional `POST /fit/proposal` that always returns `verified: false` and is bounded by derivation. Evidence: `tests/test_product_fit.py` (22) and `tests/test_product_fit_gate.py` (21) on Linux, run against real SQLite; full suite `Ran 1413 tests ... OK (skipped=50)`. Bounds: **disclosure and acknowledgement UI is out of scope** (API-only, Clarify Q2) so the gate is enforced but the owner sees the gaps only through the API; classification is keyword-derived and deliberately conservative, so it can understate support rather than overstate it but cannot judge novel requirements semantically; the AI proposal path is unverified by construction and needs a configured provider, and with none the route returns an explicit unavailable outcome rather than a substitute classification. |
 | Product research and evidence | **PARTIAL** | Fetch/freshness checks and scoring exist; successful reachability is not claim review or validated demand. |
 | Digital-product packages | **EXPERIMENTAL** | Five deterministic formats are generated and technically checked; this is not proof of unique/commercially complete content or runtime correctness. |
-| Full multi-page website or SaaS generator | **NOT_IMPLEMENTED** | A static website asset pack exists; full frontend/backend/database/auth generation and verified launch are absent. |
-| Isolated arbitrary-code build/runtime and live preview | **NOT_IMPLEMENTED** | Generated Python is AST-parsed, not executed; only static preview assets were found. The Local Agent is a bounded file/Ollama/approved-tool runner, not a development sandbox. |
+| Multi-page website and SaaS application generator | **PARTIAL** | Previously `NOT_IMPLEMENTED`; this row's premise ("full frontend/backend/database/auth generation and verified launch are absent") no longer holds at `9763d92`. `ai_earn/app_generator/` emits complete projects for **eight allow-listed templates** (`business_website`, `professional_portfolio`, `saas_landing_page`, `admin_dashboard`, `online_course_platform`, `ecommerce_storefront`, `customer_portal`, `subscription_saas`): semantic multi-page HTML, responsive CSS, vanilla JS, a stdlib WSGI backend/API, SQLite with versioned migrations, PBKDF2-HMAC-SHA256 auth with HttpOnly/SameSite sessions and CSRF, role checks, self-generated unittests, and a runnable `app.py serve`. Verified launch: `tests/test_app_generator.py::test_generated_projects_build_launch_and_run_behavior_tests` compiles each project, runs its generated suite, starts the server, and asserts real HTTP responses (health `ok`, `200` home page, CSP `default-src 'self'` / `frame-ancestors 'none'`, `X-Frame-Options: DENY`); 4 tests passing on Linux at `9763d92` (2026-12-11). **This remains allow-list selection, not generation from an arbitrary brief** — see `AI_PRODUCT_FACTORY_ACCEPTANCE_REPORT.md` B4 `FAIL`, where a student-workspace brief resolved to `customer_portal` and missed its roles and coursework model; that report records B4 as the acceptance blocker. Not verified: hosting, deployment, DNS/TLS, production readiness, and payments (generated apps deliberately contain no payment or email integration, and catalog/plan data is marked sample). |
+| Isolated arbitrary-code build/runtime and live preview | **PARTIAL** | Revised: the claim that "generated Python is AST-parsed, not executed" is no longer accurate. `product_qa.py` executes generated project code under a Linux user/mount/PID/net namespace via `unshare` with `resource` limits, and derives check results from that run — currently the `generated_unit_tests` and `python_security_profile` checks, which are **conditional**: they attach only for the `python_tool` product type, where `generated_unit_tests` follows test-related acceptance criteria and `python_security_profile` follows test- or dependency/security-related criteria, so they do not run for every generated product category; when no Linux namespace sandbox is reachable the affected checks return `unverified` and state the code was not executed rather than implying a pass. `ai_earn/development_engine/` adds 17 allow-listed `development.*` tools behind a rootless, digest-pinned `DockerSandboxRunner` with execution limits and cancellation. **Still absent, so not `VERIFIED`:** (1) no live, served preview of a generated product — `ProductFactory.preview_job` returns a script-free static HTML snapshot in an isolated iframe plus a generated route/feature manifest, and states it "does not run generated project code"; (2) `tests/test_development_engine.py` mixes coverage rather than exercising live execution: 6 of its 17 tests drive build/cancellation/lease-recovery paths through injected stub runners, 2 assert `DockerSandboxRunner` command construction and security policy (offline `--network=none`, `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, non-root uid, single bind mount, minimal environment that never forwards host secrets, rejection of mutable images and non-rootless hosts), and the remaining 9 cover workspace/filesystem behavior, path-traversal and symlink rejection, tenant scoping, and approval gates. **No test starts a container against a live Docker daemon**, so the Docker execution path is configuration-validated only; (3) builds require a separately configured worker. Retained and still accurate: the Local Agent is a bounded file/Ollama/approved-tool runner, not a general development sandbox. |
 | AI business-tool execution | **PARTIAL / DISABLED** | Generic business `ToolRegistry` handlers remain preview-only and approvals record consent. A configured isolated-development engine exposes only its fixed project/build allow-list through explicit authenticated dispatch and v35 history/idempotency; builds need a separate worker. Production/payment execution remains disabled. |
 | Marketplace integrations | **EXPERIMENTAL / UNVERIFIED LIVE** | Shopify/Etsy adapter paths and manual export exist; provider tests use fakes, and no live listing is claimed. S3-backed Etsy attachment is a known gap. |
 | Production hosting and live payments | **BLOCKED** | Local gates report production infrastructure unprovisioned and live money blocked; no production deployment or live transaction is evidenced. |
@@ -72,8 +176,9 @@ This addendum supplements (and does not rewrite) the dated v31 rows below. Statu
 | **ANALYTICS-001** | Reports (funnel, MRR, conversion, workload, time-range, CSV export) | `ai_earn/analytics.py` (owner-scoped `funnel`/`mrr`/`conversion`/`workload`/`summary`/`export_csv`, UTC month buckets, `ANALYTICS-001` bounded `from_ts`/`to_ts` 0..4102444800, `verification: unverified`, `read_only`) + `dashboard_metrics` analytics glance + `tracker_cli` 42-45 + `dashboard` funnel/MRR | `tests/test_analytics.py` 10 tests (empty, funnel+time filter, conversion, MRR buckets, workload, export CSV, isolation, invalid range, summary) disposable | **EXPERIMENTAL** | Real-data aggregates from `opportunities`/`customers`/`invoices`/`provider_orders`/`ledger_entries` (no fabrication, empty months omitted, rates 0 on denominator 0) |
 | **OPS-001** | Deploy, secrets, health checks & CI gate | `ai_earn/health.py` (`check`/`check_with_backups`, `production_ready:false`) + `health_cli.py` (`health [--json] [--with-backups]`) + `__main__.py` dispatch + `docs/DEPLOYMENT.md` (health, secrets, CI) + `.github/workflows/tests.yml` (compileall, `git diff --check`, secret grep, `unittest` 852/17, health/doctor) | `tests/test_health.py` 9 tests (missing→not ok, ok after v22 init, backups 21, cli json, exit codes, no secrets, production_ready false) + `test_phase3_completion` 13 + gate 44 focused | **EXPERIMENTAL** | Read-only, no secrets in logs, 1 MB snapshot cap, 21 backups `before-v2..v22`; `health` mirrors `doctor` (`permission_error`/`missing`/`ok`), adds `version`/`backups`; CI green on ubuntu+windows × 3.11/3.13; `production_ready:false` until sign-off |
 | **OPS-002** | Backups, rollback, runbooks | `docs/BACKUP_AND_RECOVERY.md` (M15 health + drill) + `state_storage.backup_to` + `doctor --plan-init` | `test_health` backups + `test_state_crash_recovery` + `test_recovery_drill` | **EXPERIMENTAL** | `backup_to` to new path never REPLACE, `health --with-backups` validates 21 backups, manual restore drill on disposable copy documented, stale restore hazard still applies |
+| **GEN-004** | AI Product Creation Engine (M1) — provider-driven generation with honest execution, HTTP surface, and sandboxed preview | `ai_earn/generation/` (`validation`, `plan`, `providers`, `ai_generator`, `build`, `attempts`, `jobs`, `repair`, `artifacts`, `inspection`, `preview`, `routes`, `errors`, `validators`) + `ai_earn/migrations/v38.py` + the eight routes in `ai_earn/workspace_api.py` | `tests/test_generation_*.py` (13 modules incl. `test_generation_acceptance.py`) + `tests/test_state_migration_v38.py`; full suite `Ran 1658` → `OK (skipped=53)` on this branch (measured 2026-12-13; 53 skips are pre-existing and host-conditional, not silently passed) | **PARTIAL — engine and surface implemented, M1 NOT complete** | PR A merged (#142). PR B adds: generation-scoped artifact storage with content-honesty (`sha256` recomputed on every read), hash-based bounded diffs, the eight documented routes, thirteen error types classified by name, and a sandboxed preview relayed in-namespace with a 300 s hard lifetime and no host fallback. **Honest boundaries:** the preview/status values report `verified: false` on every path by construction; `passed` means the generated tests executed in the namespace sandbox, not that the product is viable; `mode: simulated` means a stub provider and is **not** AI generation of the owner's product; external mode is **UNVERIFIED LIVE** (no run against a live paid provider is recorded); M2 unified lifecycle is **NOT_IMPLEMENTED**. Generated matrix: `python3 -m ai_earn.generation.validators`. M1 complete only when a later review confirms all of §13 A1–A9 (FR-039). |
 | **LEGAL-001** | No fabricated claims, ToS, etc. | Docs warn, no enforcement code | Manual review | **PARTIAL** | Warnings in `README`/`SECURITY`, no automated policy engine |
 
-**Summary counts (2026-11-17):** VERIFIED 1, PARTIAL 3 (TASK-001/002 + PAY-001 remain partial), EXPERIMENTAL 30 (TASK-003 + OPP hardening + SERV-001/002 + PROD-001 + CRM-001 + CRM-002/003 + FIN-001/002 + CSV-001 + invoices/11-concept + provider sandbox + connectors + analytics + AUTO-001/002 + UI-001 SPA + OPS-001/002 hardening), NOT_IMPLEMENTED 4, BLOCKED 1 (PAY-003 live).
+**Summary counts (2026-11-17):** VERIFIED 1, PARTIAL 3 (TASK-001/002 + PAY-001 remain partial), EXPERIMENTAL 30 (TASK-003 + OPP hardening + SERV-001/002 + PROD-001 + CRM-001 + CRM-002/003 + FIN-001/002 + CSV-001 + invoices/11-concept + provider sandbox + connectors + analytics + AUTO-001/002 + UI-001 SPA + OPS-001/002 hardening), NOT_IMPLEMENTED 4, BLOCKED 1 (PAY-003 live). These counts describe the dated v31 body only and exclude the 2026-12-07 and 2026-12-10 addenda; they were not recomputed during the 2026-12-11 reconciliation.
 
 **How to read:** A feature is not complete because files exist. Use `REQUIREMENTS.md` row `Status` for grouped criteria and this file for evidence. Windows evidence is user-reported for `f26c6b9`/`72241cc`/`cd7f6ff` (pre-v16); v27 Linux evidence 963/17 (incl. M14 SPA + M15 health + hardening 7 + Phase 3 13) reproducible via `python -m unittest discover -v`, Windows v22 pending user run.
