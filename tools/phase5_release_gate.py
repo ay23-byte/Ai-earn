@@ -141,6 +141,14 @@ REQUIRED_PHASE5_PATHS: tuple[str, ...] = (
     "docs/PRODUCTION_READINESS.md",
     "docs/CURRENT_RELEASE_CHECKPOINT.md",
     "docs/PHASE_5_ACCEPTANCE_REPORT.md",
+    'ai_earn/lifecycle_states.py',
+    'ai_earn/migrations/v39.py',
+    'ai_earn/worker/__init__.py',
+    'tests/test_migration_modules.py',
+    'tests/test_pr105_postgres_persistence.py',
+    'tests/test_state_migration_v38.py',
+    'tests/test_state_migration_v39.py',
+    "tests/test_state_migration_v37.py",
 )
 
 REQUIRED_CI_JOBS: tuple[str, ...] = (
