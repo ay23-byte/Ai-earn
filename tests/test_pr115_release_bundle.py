@@ -26,15 +26,25 @@ class TestReleaseBundleAndPromotionHardening(unittest.TestCase):
         self.assertTrue(manifest["ok"])
         self.assertEqual(manifest["schema_version"], LATEST_SCHEMA_VERSION)
         self.assertEqual(manifest["postgres_parity"]["auth_tables"], 4)
-        # v38 adds product_generations + product_generation_attempts: 86 -> 88.
-        self.assertEqual(manifest["postgres_parity"]["state_tables"], 88)
-        self.assertGreaterEqual(manifest["postgres_parity"]["rls_tables"], 84)
+        # v39 adds two owner-scoped lifecycle tables and their RLS policies.
+        self.assertEqual(manifest["postgres_parity"]["state_tables"], 90)
+        self.assertEqual(manifest["postgres_parity"]["rls_tables"], 88)
         self.assertTrue(manifest["live_blocked"])
         self.assertFalse(manifest["ready_for_public_launch"])
         self.assertIn("payment_configuration_approved", manifest["public_launch_blockers"])
         self.assertIn("operational_readiness_confirmed", manifest["public_launch_blockers"])
         self.assertEqual(manifest["missing_artifacts"], [])
         self.assertEqual(set(manifest["artifact_digests"].keys()), set(CRITICAL_RELEASE_ARTIFACTS))
+        p03_artifacts = {
+            "ai_earn/migrations/v39.py",
+            "ai_earn/worker/backup.py",
+            "tools/sqlite_worker_backup.py",
+            "tests/test_state_migration_v37.py",
+            "tests/test_state_migration_v39.py",
+            "tests/test_sqlite_worker_backup.py",
+            "docs/BACKUP_AND_RECOVERY.md",
+        }
+        self.assertTrue(p03_artifacts <= set(CRITICAL_RELEASE_ARTIFACTS))
         self.assertEqual(len(str(manifest["bundle_digest_sha256"])), 64)
 
         verified = verify_release_manifest(manifest, expected_sha=str(manifest["git"]["commit"]))

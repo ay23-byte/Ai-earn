@@ -23,6 +23,7 @@ from ai_earn.products import Products
 from ai_earn.production_config import validate_production
 from ai_earn.state_authorization import UnitOfWork, _authorized_transaction
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage
+from ai_earn.storage.sqlite_backend import sqlite_user_table_names
 from ai_earn.storage import (
     ArtifactStoreError,
     InMemoryArtifactStore,
@@ -136,6 +137,13 @@ class StorageConfigAndDialectTests(unittest.TestCase):
                     offenders.append(f"{rel}:{idx}")
         self.assertEqual(offenders, [])
 
+        # The SQLite-only worker companion backup also delegates its catalog
+        # lookup and integrity PRAGMAs to the storage adapter.
+        worker_backup = root / "worker" / "backup.py"
+        source = worker_backup.read_text(encoding="utf-8")
+        self.assertNotIn("sqlite_master", source)
+        self.assertNotIn("PRAGMA ", source)
+
 
 class BackendAndUnitOfWorkTests(unittest.TestCase):
     def test_unit_of_work_supports_non_sqlite_backend_without_paths_or_pragma(self) -> None:
@@ -207,6 +215,7 @@ class BackendAndUnitOfWorkTests(unittest.TestCase):
                 self.assertIn("actor_id", backend.table_columns(conn, "state_audit"))
                 self.assertEqual(check_integrity(conn), "ok")
                 self.assertIsNotNone(sqlite_application_id(conn))
+                self.assertIn("state_audit", sqlite_user_table_names(conn))
 
 
 class ArtifactStoreTests(unittest.TestCase):

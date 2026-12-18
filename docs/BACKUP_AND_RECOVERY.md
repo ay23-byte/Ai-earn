@@ -1,4 +1,10 @@
-# Backup and Recovery — Ai-earn (2026-12-10, schema v36 candidate)
+# Backup and Recovery — Ai-earn
+
+> **P0.3 schema-v39 / SQLite worker-backup addendum (2026-12-18):** This candidate advances the state schema to v39, so a fresh v1→v39 migration chain contains 38 protected `before-v2.sqlite3` … `before-v39.sqlite3` backups. The v39 lifecycle tables are owner-scoped and are checked by migration/integrity tests; this slice does not include the lifecycle API or generation-worker dispatch.
+>
+> The SQLite CloudWorker companion database is a separate file (`<state-db-stem>.worker.sqlite3`, e.g. `state.worker.sqlite3`). `python -m tools.sqlite_worker_backup --state-db "$AI_EARN_STATE_DB" --destination /private/worker-backup.sqlite3 --confirm` copies it to a new private path; `--verify <path>` checks SQLite integrity, foreign keys, required tables/columns, row counts and SHA-256. A restore-copy uses `--source <verified-copy> --destination <new-private-path> --confirm`; neither operation overwrites. Stop the API/worker first. This copies one SQLite file only and is **not** coordinated with the main state/auth/artifact/workspace stores; no real-data restore or live PostgreSQL drill is claimed.
+>
+> The remaining sections preserve the dated v36 baseline. Their schema-version and migration-count values are historical unless superseded above.
 
 **Status:** Experimental, local SQLite + Cloud PostgreSQL/S3 PITR. No auto-repair. **Do not delete or overwrite files blindly.** M15 adds `health --with-backups` and a disposable restore drill; Phase 5 adds `tools/postgres_backup_drill.py` and S3 versioning recovery.
 

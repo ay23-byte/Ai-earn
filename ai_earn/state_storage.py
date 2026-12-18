@@ -177,6 +177,9 @@ from .migrations import v36 as _migration_v36
 from .migrations import v37 as _migration_v37
 from .migrations import v38 as _migration_v38
 from .migrations.v38 import _V38_SCHEMA
+from .migrations import v39 as _migration_v39
+from .migrations.v39 import _V39_SCHEMA
+from .lifecycle_states import STATES as _PRODUCT_LIFECYCLE_STATES, is_allowed as _lifecycle_transition_allowed
 from .migrations.v37 import _V37_EVENTS_SCHEMA
 from .migrations.v36 import (
     _V36_APPROVAL_INDEX,
@@ -237,10 +240,11 @@ _apply_v35 = _migration_v35.apply
 _apply_v36 = _migration_v36.apply
 _apply_v37 = _migration_v37.apply
 _apply_v38 = _migration_v38.apply
+_apply_v39 = _migration_v39.apply
 
 APPLICATION_ID = 0x41494533  # AIE3, distinct from the auth-only database.
 SCHEMA_VERSION = 1  # New files still bootstrap as version 1; upgrades are explicit.
-LATEST_SCHEMA_VERSION = 38
+LATEST_SCHEMA_VERSION = 39
 SUPPORTED_STATE_VERSIONS = frozenset(range(1, LATEST_SCHEMA_VERSION + 1))
 
 
@@ -798,6 +802,30 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
                 ("error_class", "TEXT", 1, 0), ("duration_ms", "INTEGER", 1, 0), ("detail", "TEXT", 1, 0),
                 ("created_at", "INTEGER", 1, 0),
             ]
+        if version >= 39:
+            expected_columns["product_lifecycles"] = [
+                ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0), ("idea_id", "TEXT", 1, 0),
+                ("state", "TEXT", 1, 0), ("requirements_json", "TEXT", 1, 0),
+                ("specification_id", "TEXT", 0, 0), ("revision_id", "TEXT", 0, 0),
+                ("revision_hash", "TEXT", 0, 0), ("fit_evaluation_hash", "TEXT", 0, 0),
+                ("factory_job_id", "TEXT", 0, 0), ("generation_id", "TEXT", 0, 0),
+                ("artifact_sha256", "TEXT", 0, 0),
+                ("repair_attempts", "INTEGER", 1, 0), ("max_repair_attempts", "INTEGER", 1, 0),
+                ("failure_code", "TEXT", 1, 0), ("failure_detail", "TEXT", 1, 0),
+                ("version", "INTEGER", 1, 0), ("created_at", "INTEGER", 1, 0),
+                ("updated_at", "INTEGER", 1, 0),
+            ]
+            expected_columns["product_lifecycle_events"] = [
+                ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0),
+                ("lifecycle_id", "TEXT", 1, 0), ("sequence", "INTEGER", 1, 0),
+                ("from_state", "TEXT", 0, 0), ("to_state", "TEXT", 1, 0),
+                ("action", "TEXT", 1, 0), ("operation_key", "TEXT", 1, 0),
+                ("request_hash", "BLOB", 1, 0), ("actor_type", "TEXT", 1, 0),
+                ("actor_id", "TEXT", 0, 0), ("revision_id", "TEXT", 0, 0),
+                ("revision_hash", "TEXT", 0, 0), ("artifact_sha256", "TEXT", 0, 0),
+                ("repair_number", "INTEGER", 0, 0), ("details_json", "TEXT", 1, 0),
+                ("occurred_at", "INTEGER", 1, 0),
+            ]
         expected_columns["deployment_releases"] = [
             ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0), ("product_id", "TEXT", 1, 0),
             ("factory_job_id", "TEXT", 1, 0), ("action", "TEXT", 1, 0), ("target", "TEXT", 1, 0),
@@ -970,11 +998,18 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
             ("index", "deployment_events_history_idx"),
         ])
     if version >= 38:
-        # The table itself is already enumerated from _V38_SCHEMA (see the schemas
-        # loop); only the index needs adding here.
+        # The tables themselves are enumerated from _V38_SCHEMA; only explicit
+        # indexes need adding to the schema inventory here.
         expected_objects.append(("index", "product_generation_attempts_generation_idx"))
         expected_objects.append(("index", "product_generations_owner_idx"))
         expected_objects.append(("index", "product_generations_spec_idx"))
+    if version >= 39:
+        expected_objects.extend([
+            ("index", "product_lifecycles_owner_state_idx"),
+            ("index", "product_lifecycles_idea_idx"),
+            ("index", "product_lifecycles_generation_idx"),
+            ("index", "product_lifecycle_events_history_idx"),
+        ])
     if version >= 29:
         expected_objects.append(("index", "ai_provider_configs_owner_idx"))
         expected_objects.append(("index", "ai_token_usage_owner_idx"))
@@ -1311,6 +1346,8 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
         schemas.append(_V36_SCHEMA)
     if version >= 38:
         schemas.append(_V38_SCHEMA)
+    if version >= 39:
+        schemas.append(_V39_SCHEMA)
     for schema in schemas:
         for name, statement in schema.items():
             # v24 alters project_tasks via ALTER TABLE; sql formatting differs from CREATE literal, so rely on PRAGMA table_info instead
@@ -2260,6 +2297,99 @@ def _check_distribution_integrity(conn: sqlite3.Connection) -> None:
             raise StateStorageError("Deployment health result is missing its timestamp.")
 
 
+def _check_product_lifecycle_integrity(conn: sqlite3.Connection) -> None:
+    """Replay the append-only lifecycle ledger and compare it with its snapshot."""
+    rows = conn.execute(
+        "SELECT id,owner_id,state,version,repair_attempts,max_repair_attempts,"
+        "specification_id,revision_id,revision_hash,fit_evaluation_hash,generation_id,"
+        "factory_job_id,artifact_sha256 FROM product_lifecycles ORDER BY id"
+    ).fetchall()
+    revision_states = {
+        "SPECIFICATION", "FIT_EVALUATED", "FIT_ACKNOWLEDGED", "GENERATION_QUEUED",
+        "GENERATING", "BUILT", "TESTED", "REPAIRING", "PREVIEW_READY",
+        "OWNER_RELEASE_APPROVED",
+    }
+    generation_states = {
+        "GENERATION_QUEUED", "GENERATING", "BUILT", "TESTED", "REPAIRING",
+        "PREVIEW_READY", "OWNER_RELEASE_APPROVED",
+    }
+    artifact_states = {
+        "BUILT", "TESTED", "REPAIRING", "PREVIEW_READY", "OWNER_RELEASE_APPROVED",
+    }
+    for lifecycle in rows:
+        events = conn.execute(
+            "SELECT owner_id,lifecycle_id,sequence,from_state,to_state,repair_number,"
+            "revision_id,revision_hash,artifact_sha256 "
+            "FROM product_lifecycle_events WHERE lifecycle_id=? ORDER BY sequence",
+            (lifecycle["id"],),
+        ).fetchall()
+        if len(events) != int(lifecycle["version"]):
+            raise StateStorageError("Product lifecycle version does not match its event history.")
+        previous: str | None = None
+        repairs = 0
+        bound_revision: tuple[str, str] | None = None
+        artifact_hash: str | None = None
+        for expected_sequence, event in enumerate(events, start=1):
+            target = str(event["to_state"])
+            if (
+                event["owner_id"] != lifecycle["owner_id"]
+                or event["lifecycle_id"] != lifecycle["id"]
+                or int(event["sequence"]) != expected_sequence
+                or event["from_state"] != previous
+                or target not in _PRODUCT_LIFECYCLE_STATES
+                or not _lifecycle_transition_allowed(previous, target)
+            ):
+                raise StateStorageError("Product lifecycle event history is invalid.")
+            if target in revision_states:
+                revision_pair = (str(event["revision_id"] or ""), str(event["revision_hash"] or ""))
+                if not revision_pair[0] or not revision_pair[1]:
+                    raise StateStorageError("Product lifecycle event is missing its revision binding.")
+                if bound_revision is not None and bound_revision != revision_pair:
+                    raise StateStorageError("Product lifecycle revision binding changed mid-flow.")
+                bound_revision = revision_pair
+            elif target in {"REJECTED", "FAILED", "CANCELLED"} and bound_revision is not None:
+                revision_pair = (str(event["revision_id"] or ""), str(event["revision_hash"] or ""))
+                if revision_pair != bound_revision:
+                    raise StateStorageError("Product lifecycle terminal event changed its revision binding.")
+            elif event["revision_id"] is not None or event["revision_hash"] is not None:
+                raise StateStorageError("Product lifecycle event has an unexpected revision binding.")
+            if target == "REPAIRING":
+                repairs += 1
+                if int(event["repair_number"] or 0) != repairs:
+                    raise StateStorageError("Product lifecycle repair history is inconsistent.")
+            elif event["repair_number"] is not None:
+                raise StateStorageError("Product lifecycle event has an unexpected repair number.")
+            if event["artifact_sha256"] is not None:
+                artifact_hash = str(event["artifact_sha256"])
+            if target in artifact_states and artifact_hash is None:
+                raise StateStorageError("Product lifecycle artifact evidence is missing.")
+            previous = target
+        if previous != lifecycle["state"] or repairs != int(lifecycle["repair_attempts"]):
+            raise StateStorageError("Product lifecycle snapshot does not match its event history.")
+        if int(lifecycle["repair_attempts"]) > int(lifecycle["max_repair_attempts"]):
+            raise StateStorageError("Product lifecycle repair limit was exceeded.")
+        snapshot_revision = None
+        if lifecycle["revision_id"] is not None and lifecycle["revision_hash"] is not None:
+            snapshot_revision = (str(lifecycle["revision_id"]), str(lifecycle["revision_hash"]))
+        if snapshot_revision != bound_revision:
+            raise StateStorageError("Product lifecycle snapshot revision does not match its event history.")
+        if (str(lifecycle["artifact_sha256"]) if lifecycle["artifact_sha256"] is not None else None) != artifact_hash:
+            raise StateStorageError("Product lifecycle artifact snapshot does not match its event history.")
+        if lifecycle["state"] in {
+            "FIT_EVALUATED", "FIT_ACKNOWLEDGED", "GENERATION_QUEUED", "GENERATING",
+            "BUILT", "TESTED", "REPAIRING", "PREVIEW_READY", "OWNER_RELEASE_APPROVED",
+        } and not lifecycle["fit_evaluation_hash"]:
+            raise StateStorageError("Product lifecycle is missing its fit-evaluation binding.")
+        if lifecycle["state"] in generation_states and not (
+            lifecycle["generation_id"] or lifecycle["factory_job_id"]
+        ):
+            raise StateStorageError("Product lifecycle is missing its generation job binding.")
+        if lifecycle["factory_job_id"] and lifecycle["generation_id"]:
+            raise StateStorageError("Product lifecycle has conflicting generation job bindings.")
+        if lifecycle["state"] == "OWNER_RELEASE_APPROVED" and not lifecycle["artifact_sha256"]:
+            raise StateStorageError("Product lifecycle release approval is missing its artifact hash.")
+
+
 def _check_integrity(conn: sqlite3.Connection) -> None:
     # Integrity validators use named columns; backup/recovery connections may
     # be opened outside StateStorage.transaction and otherwise return tuples.
@@ -2274,6 +2404,8 @@ def _check_integrity(conn: sqlite3.Connection) -> None:
         _check_ai_tool_execution_integrity(conn)
     if version >= 36:
         _check_distribution_integrity(conn)
+    if version >= 39:
+        _check_product_lifecycle_integrity(conn)
     if version >= 34:
         _check_product_specification_integrity(conn)
     if version >= 3:
@@ -2832,9 +2964,8 @@ class StateStorage:
     def migrate_to_v38(self, backup: Path, *, confirmed: bool = False) -> None:
         """Upgrade version 37 only after a checked non-overwriting backup.
 
-        v38 is create-only (one new table, no existing row touched), so a failed
-        upgrade rolls back cleanly and the pre-migration backup restores the exact
-        prior state.
+        v38 is create-only and leaves existing rows untouched, so a failed upgrade
+        rolls back cleanly and the pre-migration backup restores the prior state.
         """
         if confirmed is not True:
             raise StateStorageError("Explicit confirmation is required to migrate state.")
@@ -2844,6 +2975,19 @@ class StateStorage:
             self.backup_to(backup, confirmed=True)
             _apply_v38(conn)
             if _validate_schema(conn) != 38:
+                raise StateStorageError("Migration produced an incompatible schema.")
+            _check_integrity(conn)
+
+    def migrate_to_v39(self, backup: Path, *, confirmed: bool = False) -> None:
+        """Upgrade version 38 to the durable M2 product lifecycle after backup."""
+        if confirmed is not True:
+            raise StateStorageError("Explicit confirmation is required to migrate state.")
+        with self.transaction() as conn:
+            if _validate_schema(conn) != 38:
+                raise StateStorageError("Only version 38 can be upgraded to version 39.")
+            self.backup_to(backup, confirmed=True)
+            _apply_v39(conn)
+            if _validate_schema(conn) != 39:
                 raise StateStorageError("Migration produced an incompatible schema.")
             _check_integrity(conn)
 

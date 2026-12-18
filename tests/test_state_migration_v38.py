@@ -43,14 +43,14 @@ class MigrationV38Tests(unittest.TestCase):
 
     # -- T017: latest version, fresh creation ------------------------------
 
-    def test_latest_version_is_38(self) -> None:
-        self.assertEqual(LATEST_SCHEMA_VERSION, 38)
+    def test_latest_version_is_39(self) -> None:
+        self.assertEqual(LATEST_SCHEMA_VERSION, 39)
         self.assertIn(38, SUPPORTED_STATE_VERSIONS)
-        self.assertNotIn(39, SUPPORTED_STATE_VERSIONS)
+        self.assertIn(39, SUPPORTED_STATE_VERSIONS)
 
     def test_fresh_database_reaches_v38_with_the_table(self) -> None:
         store = StateStorage(self.path("fresh.sqlite3"), create=True, confirmed=True)
-        self.upgrade_to(store, LATEST_SCHEMA_VERSION)
+        self.upgrade_to(store, 38)
         self.assertEqual(self.version_of(store), 38)
         with store.transaction() as conn:
             names = {

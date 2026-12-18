@@ -2,7 +2,7 @@
 """Tamper-evident Release Evidence Manifest generator and verifier (PR #115).
 
 Produces a reproducible, secret-free JSON manifest capturing the exact Git SHA,
-schema v36 / RLS posture, unified launch-readiness verdict, and SHA-256 digests
+schema v39 / RLS posture, unified launch-readiness verdict, and SHA-256 digests
 of critical deployment, security, workflow, and runtime files.
 
 Usage:
@@ -92,6 +92,29 @@ CRITICAL_RELEASE_ARTIFACTS: tuple[str, ...] = (
     "ai_earn/production_config.py",
     "ai_earn/cloud_api/app.py",
     "ai_earn/worker/cloud_worker.py",
+    'ai_earn/doctor_cli.py',
+    'ai_earn/lifecycle_states.py',
+    'ai_earn/migrations/v37.py',
+    'ai_earn/migrations/v38.py',
+    'ai_earn/migrations/v39.py',
+    'ai_earn/storage/sqlite_backend.py',
+    'ai_earn/worker/__init__.py',
+    'ai_earn/worker/backup.py',
+    'tools/sqlite_worker_backup.py',
+    'tools/phase5_release_gate.py',
+    'tools/release_bundle.py',
+    'tests/test_doctor_cli.py',
+    'tests/test_migration_modules.py',
+    'tests/test_pr104_storage_abstraction.py',
+    'tests/test_pr105_postgres_persistence.py',
+    'tests/test_pr110_phase5_closure.py',
+    'tests/test_pr115_release_bundle.py',
+    'tests/test_pr121_e2e_journeys_and_schema_parity.py',
+    'tests/test_sqlite_worker_backup.py',
+    'tests/test_state_migration_v38.py',
+    'tests/test_state_migration_v39.py',
+    'docs/BACKUP_AND_RECOVERY.md',
+    "tests/test_state_migration_v37.py",
 )
 
 

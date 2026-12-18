@@ -7,6 +7,7 @@ from .cloud_worker import (
     CloudWorkerError,
     ensure_worker_schema,
 )
+from .backup import WorkerBackupError, backup_worker_store, verify_worker_store, worker_store_path_for_state
 
 __all__ = [
     "CONSEQUENTIAL_JOB_TYPES",
@@ -14,4 +15,8 @@ __all__ = [
     "CloudWorker",
     "CloudWorkerError",
     "ensure_worker_schema",
+    "WorkerBackupError",
+    "backup_worker_store",
+    "verify_worker_store",
+    "worker_store_path_for_state",
 ]
