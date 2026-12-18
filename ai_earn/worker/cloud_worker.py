@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import secrets
 import sqlite3
+import stat
 import threading
 import time
 from typing import Any, Callable, Iterator
@@ -208,11 +210,43 @@ class _SqliteWorkerStore:
     """Dedicated companion SQLite store for worker tables (keeps state.sqlite3 schema isolated)."""
 
     def __init__(self, path: Path) -> None:
-        self._path = Path(path)
+        self._path = Path(path).expanduser()
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self._path, timeout=30.0, isolation_level="IMMEDIATE")
+        # Do not let sqlite3 create a permissively-mode'd file or follow a
+        # substituted symlink. Worker job payloads and results are sensitive,
+        # so use the same owner-only file checks as the primary state DB.
+        from ..auth_storage import StorageError
+        from ..state_storage import StateStorageError, _PrivateFiles
+
+        files = _PrivateFiles(self._path)
+        try:
+            try:
+                files.path.lstat()
+            except FileNotFoundError:
+                try:
+                    files.create_exclusive()
+                except StateStorageError:
+                    # Another process may have won the first-create race. Only
+                    # accept that outcome if the resulting file independently
+                    # passes the complete private-path verification below.
+                    files.path.lstat()
+            if os.name == "posix":
+                info = files.path.lstat()
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+                    raise StateStorageError("Worker database must be a regular file owned by the current user.")
+                if stat.S_IMODE(info.st_mode) != 0o600:
+                    # Existing versions used sqlite3's default creation mode.
+                    # The parent directory was already validated as private;
+                    # tighten this regular, user-owned file before opening it.
+                    os.chmod(files.path, 0o600, follow_symlinks=False)
+            files._ensure_file()
+            conn = sqlite3.connect(
+                files.path.as_uri() + "?mode=rw", uri=True, timeout=30.0, isolation_level="IMMEDIATE"
+            )
+        except (StateStorageError, StorageError, OSError, sqlite3.Error) as exc:
+            raise CloudWorkerError("Worker database is unavailable or not private.") from exc
         conn.row_factory = sqlite3.Row
         try:
             yield conn

@@ -8,6 +8,16 @@ unit test whose subject is a stub is not verification.
 
 ---
 
+## 2026-12-11 session correction — PR #145 merge and P0.3 route
+
+GitHub reports PR [#145](https://github.com/ay23-byte/Ai-earn/pull/145) **MERGED** at the raw timestamp `2026-12-18T09:53:44Z`, merge commit `4baf1881798d1424c71fe21fc61f4831f6067c63` (head `8774495c47c9d22ad53db94b6091958f4fa20797`). This closes P0.2 / Feature 006 only. The future-dated API timestamp is preserved; the chronology discrepancy is not resolved by this entry.
+
+The former “no exact-candidate route while PR #145 is open” statement is superseded. PR #145 is closed/merged and must not be modified or broadened. The remote active branch `arena/47701250-ai-earn` at `8774495c47c9d22ad53db94b6091958f4fa20797` is an ancestor of current `origin/main=4baf1881798d1424c71fe21fc61f4831f6067c63`, and the local resumed `HEAD=7d1dd9893af782807f38ec9e86204f96a21e2419` is also an ancestor. A new, narrowly scoped P0.3 candidate can therefore be based on current main and pushed only to the same active branch; no branch creation/switch, force-push, or change to PR #145 is needed. Keep the candidate limited to v39 migration/schema parity, worker-store privacy needed by backup, SQLite worker backup/restore-copy, their tests, release inventories, and directly relevant documentation. Exclude product-generation dispatch/lease-heartbeat, the lifecycle service/API, and unrelated release-readiness additions.
+
+At the latest query, GitHub listed no open PRs. Main Python run `50270586097` on `4baf1881` was still `in_progress`; Cloud Staging run `50270585996` had succeeded, but its status does not establish all-main CI green or deployment. P0.3 remains **OPEN / NOT VERIFIED** until the focused candidate has exact-SHA checks. Earlier 11/11 local tests apply only to the mixed dirty worktree, not a candidate commit.
+
+---
+
 ## Baseline 0 — 2026-12-14, `main` @ `17163c5`
 
 Merged history: PR #142 (`403a4f8`, Phases A–D) → PR #143 (`17163c5`, Phases E–H).

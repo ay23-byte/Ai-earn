@@ -104,6 +104,26 @@ REQUIRED_PHASE5_PATHS: tuple[str, ...] = (
     "docs/PRODUCTION_READINESS.md",
     "docs/CURRENT_RELEASE_CHECKPOINT.md",
     "docs/PHASE_5_ACCEPTANCE_REPORT.md",
+    'ai_earn/doctor_cli.py',
+    'ai_earn/lifecycle_states.py',
+    'ai_earn/migrations/v37.py',
+    'ai_earn/migrations/v38.py',
+    'ai_earn/migrations/v39.py',
+    'ai_earn/worker/__init__.py',
+    'ai_earn/worker/backup.py',
+    'tools/sqlite_worker_backup.py',
+    'tools/release_bundle.py',
+    'tests/test_doctor_cli.py',
+    'tests/test_migration_modules.py',
+    'tests/test_pr104_storage_abstraction.py',
+    'tests/test_pr105_postgres_persistence.py',
+    'tests/test_pr110_phase5_closure.py',
+    'tests/test_pr115_release_bundle.py',
+    'tests/test_pr121_e2e_journeys_and_schema_parity.py',
+    'tests/test_sqlite_worker_backup.py',
+    'tests/test_state_migration_v38.py',
+    'tests/test_state_migration_v39.py',
+    "tests/test_state_migration_v37.py",
 )
 
 REQUIRED_CI_JOBS: tuple[str, ...] = (
@@ -173,10 +193,10 @@ def evaluate_phase5_closure(
     # 1. Schema parity
     pg_schema = build_postgres_schema()
     schema_ok = (
-        LATEST_SCHEMA_VERSION == 38
+        LATEST_SCHEMA_VERSION == 39
         and len(pg_schema.auth_tables) == 4
-        and len(pg_schema.tenant_tables) == 86
-        and len(pg_schema.all_state_tables) == 88
+        and len(pg_schema.tenant_tables) == 88
+        and len(pg_schema.all_state_tables) == 90
     )
     checks["schema_parity"] = {
         "ok": schema_ok,

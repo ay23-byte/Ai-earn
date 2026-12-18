@@ -11,6 +11,7 @@ from typing import Mapping, Sequence, TextIO
 from .events import Event, write_event
 
 from .doctor import diagnose
+from .state_storage import LATEST_SCHEMA_VERSION
 
 
 def _report_to_dict(report: dict) -> dict:
@@ -61,8 +62,12 @@ def _print_plan(out: TextIO) -> None:
     out.write("     -wal/-shm sidecars or stale before-v*.sqlite3 backups remain.\n")
     out.write("   - To initialize a NEW state store, run with explicit confirmation:\n")
     out.write("       python -m ai_earn tracker init\n")
-    out.write("     It will ask for YES, create a new state file and 13 migration backups\n")
-    out.write("     (before-v2 .. before-v14), never overwriting an existing file.\n")
+    out.write(
+        f"     It will ask for YES, create a new state file and {LATEST_SCHEMA_VERSION - 1} migration backups\n"
+    )
+    out.write(
+        f"     (before-v2 .. before-v{LATEST_SCHEMA_VERSION}), never overwriting an existing file.\n"
+    )
     out.write("   - If tracker init refuses because files already exist, do NOT delete\n")
     out.write("     them automatically. Inspect or restore from backup instead.\n")
     out.write("\n")

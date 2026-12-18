@@ -24,15 +24,26 @@ class TestPhase5ReleaseGate(unittest.TestCase):
     def test_evaluate_phase5_closure_passes_on_repo(self) -> None:
         report = evaluate_phase5_closure()
         self.assertTrue(report["ok"], json.dumps(report, indent=2))
-        # v38 added product_generations and product_generation_attempts, so the
-        # parity counts move 86 -> 88 (and RLS-scoped tables 84 -> 86). The gate
-        # still asserts exact numbers rather than a range, so drift is caught.
-        self.assertEqual(report["checks"]["schema_parity"]["schema_version"], 38)
+        # v39 adds two owner-scoped lifecycle tables and their RLS policies.
+        # Exact counts catch drift rather than absorbing it into a range.
+        self.assertEqual(report["checks"]["schema_parity"]["schema_version"], 39)
         self.assertEqual(report["checks"]["schema_parity"]["auth_tables"], 4)
-        self.assertEqual(report["checks"]["schema_parity"]["state_tables"], 88)
+        self.assertEqual(report["checks"]["schema_parity"]["state_tables"], 90)
+        self.assertEqual(report["checks"]["schema_parity"]["rls_tables"], 88)
         self.assertTrue(report["checks"]["live_payments_gate"]["live_blocked"])
         self.assertFalse(report["checks"]["live_payments_gate"]["live_ready"])
         self.assertEqual(report["checks"]["phase5_artifacts"]["missing"], [])
+        p03_artifacts = {
+            "ai_earn/migrations/v39.py",
+            "ai_earn/worker/backup.py",
+            "tools/sqlite_worker_backup.py",
+            "tests/test_state_migration_v37.py",
+            "tests/test_state_migration_v39.py",
+            "tests/test_sqlite_worker_backup.py",
+            "tests/test_pr105_postgres_persistence.py",
+            "tests/test_pr121_e2e_journeys_and_schema_parity.py",
+        }
+        self.assertTrue(p03_artifacts <= set(REQUIRED_PHASE5_PATHS))
         self.assertTrue(report["checks"]["workflow_gates"]["ok"])
         self.assertEqual(release_gate_cli(["--json"]), 0)
 

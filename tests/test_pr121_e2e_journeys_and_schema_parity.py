@@ -526,17 +526,25 @@ class Phases5To8CloudE2EJourneysTests(unittest.TestCase):
 
 
 class Phase9SchemaParityAndBackupDRTests(unittest.TestCase):
-    def test_v36_sqlite_postgres_schema_and_rls_parity(self) -> None:
+    def test_latest_sqlite_postgres_schema_and_rls_parity(self) -> None:
         schema = build_postgres_schema()
         self.assertEqual(schema.state_version, LATEST_SCHEMA_VERSION)
         self.assertEqual(schema.auth_version, 1)
-        # v38: product_generations + product_generation_attempts.
-        # all_state_tables 86 -> 88; both new tables carry owner_id, so the
-        # RLS-scoped tenant set moves 84 -> 86 as well.
-        self.assertEqual(len(schema.all_state_tables), 88)
-        self.assertEqual(len(schema.tenant_tables), 86)
+        # v38 added generation + attempt tables; v39 adds the two lifecycle
+        # tables. All four carry owner_id and therefore participate in RLS.
+        self.assertEqual(len(schema.all_state_tables), 90)
+        self.assertEqual(len(schema.tenant_tables), 88)
         self.assertEqual(len(schema.auth_tables), 4)
-        self.assertEqual(len(schema.all_state_tables) + len(schema.auth_tables), 92)
+        self.assertEqual(len(schema.all_state_tables) + len(schema.auth_tables), 94)
+        lifecycle_tables = {"product_lifecycles", "product_lifecycle_events"}
+        self.assertTrue(lifecycle_tables <= set(schema.all_state_tables))
+        self.assertTrue(lifecycle_tables <= set(schema.tenant_tables))
+        generated_ddl = "\n".join(schema.state_statements)
+        self.assertIn("CREATE TABLE IF NOT EXISTS product_lifecycles", generated_ddl)
+        self.assertIn("CREATE TABLE IF NOT EXISTS product_lifecycle_events", generated_ddl)
+        self.assertIn("request_hash BYTEA NOT NULL", generated_ddl)
+        self.assertIn("UNIQUE(lifecycle_id, sequence)", generated_ddl)
+        self.assertIn("UNIQUE(owner_id, operation_key)", generated_ddl)
 
         rls_sql = "\n".join(schema.rls_statements)
         for tbl in schema.tenant_tables:
