@@ -87,6 +87,18 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/axe-audit" --no-audit --no-fund axe-core jsdom
           AXE_HOME="$RUNNER_TEMP/axe-audit" node --experimental-vm-modules tools/accessibility_audit.mjs dashboard/index.html dashboard/app.html dashboard/connected.html
 
+      - name: Install pinned generated-app browser QA tooling
+        if: runner.os == 'Linux' && matrix.python-version == '3.13'
+        run: npm ci --prefix tools/generated_app_browser_qa --ignore-scripts --no-audit --no-fund
+
+      - name: Audit generated-app browser QA dependencies
+        if: runner.os == 'Linux' && matrix.python-version == '3.13'
+        run: npm audit --prefix tools/generated_app_browser_qa --audit-level=moderate
+
+      - name: Run generated-app Chromium journeys and repair regression
+        if: runner.os == 'Linux' && matrix.python-version == '3.13'
+        run: npm test --prefix tools/generated_app_browser_qa
+
       - name: Dependency security check (truthful audit, stdlib only)
         shell: bash
         run: |

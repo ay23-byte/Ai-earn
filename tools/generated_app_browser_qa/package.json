@@ -1,0 +1,13 @@
+{
+  "name": "@ai-earn/generated-app-browser-qa",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Real Chromium tests against generated website and SaaS applications served over HTTP",
+  "scripts": {
+    "test": "python3 -m unittest -v test_generated_apps"
+  },
+  "devDependencies": {
+    "@sparticuz/chromium": "158.0.1",
+    "puppeteer-core": "26.0.0"
+  }
+}
