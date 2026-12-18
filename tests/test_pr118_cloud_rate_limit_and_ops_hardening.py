@@ -157,7 +157,20 @@ class TestCloudRateLimitOpsAndErrorHardening(unittest.TestCase):
                     headers={**origin, "X-CSRF-Token": csrf},
                 )
                 self.assertEqual(registration.status_code, 201, registration.text)
-                payload = {"checks": [{"id": "browser_console_errors", "status": "passed", "evidence": "No preview errors."}], "screenshots": []}
+                payload = {
+                    "checks": [
+                        {
+                            "id": "browser_console_errors",
+                            "status": "passed",
+                            "evidence": "No preview errors.",
+                        }
+                    ],
+                    "screenshots": [],
+                    "specification_revision_id": "0" * 32,
+                    "specification_revision_hash": "0" * 64,
+                    "package_sha256": "0" * 64,
+                    "observation_source": "sandboxed_data_preview",
+                }
                 denied = client.post(path, json=payload, headers={**origin, "Idempotency-Key": "qa-missing-csrf"})
                 self.assertEqual(denied.status_code, 403)
                 self.assertEqual(denied.json()["error"]["code"], "csrf_rejected")

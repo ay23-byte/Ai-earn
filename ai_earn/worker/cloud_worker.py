@@ -217,7 +217,7 @@ class _SqliteWorkerStore:
         # Do not let sqlite3 create a permissively-mode'd file or follow a
         # substituted symlink. Worker job payloads and results are sensitive,
         # so use the same owner-only file checks as the primary state DB.
-        from ..auth_storage import StorageError
+        from ..auth_storage import StorageError, _current_euid
         from ..state_storage import StateStorageError, _PrivateFiles
 
         files = _PrivateFiles(self._path)
@@ -234,7 +234,10 @@ class _SqliteWorkerStore:
                     files.path.lstat()
             if os.name == "posix":
                 info = files.path.lstat()
-                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+                current_euid = _current_euid()
+                if current_euid is None:
+                    raise StateStorageError("Worker database owner cannot be verified.")
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != current_euid:
                     raise StateStorageError("Worker database must be a regular file owned by the current user.")
                 if stat.S_IMODE(info.st_mode) != 0o600:
                     # Existing versions used sqlite3's default creation mode.
