@@ -1,6 +1,6 @@
 # Backup and Recovery — Ai-earn
 
-> **P0.3 schema-v39 / SQLite worker-backup addendum (2026-12-11):** This candidate advances the state schema to v39, so a fresh v1→v39 migration chain contains 38 protected `before-v2.sqlite3` … `before-v39.sqlite3` backups. The v39 lifecycle tables are owner-scoped and are checked by migration/integrity tests; this slice does not include the lifecycle API or generation-worker dispatch.
+> **P0.3 schema-v39 / SQLite worker-backup addendum (2026-12-18):** This candidate advances the state schema to v39, so a fresh v1→v39 migration chain contains 38 protected `before-v2.sqlite3` … `before-v39.sqlite3` backups. The v39 lifecycle tables are owner-scoped and are checked by migration/integrity tests; this slice does not include the lifecycle API or generation-worker dispatch.
 >
 > The SQLite CloudWorker companion database is a separate file (`<state-db-stem>.worker.sqlite3`, e.g. `state.worker.sqlite3`). `python -m tools.sqlite_worker_backup --state-db "$AI_EARN_STATE_DB" --destination /private/worker-backup.sqlite3 --confirm` copies it to a new private path; `--verify <path>` checks SQLite integrity, foreign keys, required tables/columns, row counts and SHA-256. A restore-copy uses `--source <verified-copy> --destination <new-private-path> --confirm`; neither operation overwrites. Stop the API/worker first. This copies one SQLite file only and is **not** coordinated with the main state/auth/artifact/workspace stores; no real-data restore or live PostgreSQL drill is claimed.
 >
