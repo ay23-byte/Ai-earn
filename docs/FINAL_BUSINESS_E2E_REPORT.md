@@ -3,7 +3,9 @@
 **Report date:** 2026-12-07 (UTC)
 **Current PR/test candidate:** `64a97f81593a77ba8c783dca6e24f36946702c15`
 **Code-fix commit:** `f6c48e5703607dec1a9c5374668bb738358b1553`
-**Status:** **Configured local/CI automation passes on the candidate; complete real-service/customer-journey acceptance is NOT VERIFIED.**
+**Status at that candidate snapshot:** **Configured local/CI automation passes on the candidate; complete real-service/customer-journey acceptance is NOT VERIFIED.**
+
+> **Historical evidence warning:** This PR #122 candidate and its test counts are not current branch or deployment evidence. The current checkout is documented in `TESTING.md` and `COMPLETION_LEDGER.md`; no local result proves real customer acceptance or live operation.
 
 ## Current automated evidence
 

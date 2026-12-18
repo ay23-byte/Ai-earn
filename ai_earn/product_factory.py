@@ -16,6 +16,7 @@ downloadable ZIP package stored privately on disk and registered in
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import ast
 import csv
 import hashlib
@@ -24,11 +25,12 @@ import io
 import json
 import re
 import secrets
+import threading
 import tomllib
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 
 from .auth import AccessDenied, AuthService
 from .app_generator import ApplicationGenerator
@@ -99,6 +101,8 @@ _STAGES = frozenset({
 _MAX_PACKAGE_BYTES = 10 * 1024 * 1024  # 10 MB cap
 _MAX_FACTORY_SPEC_BYTES = 8000
 _MAX_JOB_ATTEMPTS = 5
+_FACTORY_JOB_LEASE_SECONDS = 120
+_FACTORY_JOB_HEARTBEAT_INTERVAL_SECONDS = 30.0
 _SECRET_PATTERNS = (
     re.compile(r"BEGIN\s+PRIVATE\s+KEY"),
     re.compile(r"sk-[A-Za-z0-9]{20,}"),
@@ -109,6 +113,21 @@ _PLACEHOLDER_LEAK_RE = re.compile(r"\b(?:TODO|FIXME|TBD|XXX|LOREM\s+IPSUM|PLACEH
 
 
 class ProductFactoryError(Exception):
+    """A factory operation was refused or could not proceed."""
+
+
+class FitGateRefusal(ProductFactoryError):
+    """Generation refused because the disclosed fit is not validly acknowledged.
+
+    Carries a stable ``code`` so the refusal is distinguishable from any generic
+    factory validation error (FR-023), and so the API can surface it without
+    matching on message text.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
     """Invalid specification, QA failure, or unsafe path."""
 
 
@@ -1155,6 +1174,105 @@ def _factory_payload_from_specification(
     return payload
 
 
+_FIT_ACKNOWLEDGED = "fit_acknowledged"
+
+
+def _current_blocking_fit(model: Any) -> dict[str, dict[str, str]]:
+    """Return the blocking set for ``model`` or refuse the generation.
+
+    Fails closed: any error, or an evaluation that is not evaluable, refuses
+    rather than defaulting to "fully supported" (FR-027). Nothing here can
+    invent a fit — a missing evaluator is a refusal, not an empty blocking set.
+    """
+    from .product_fit import (
+        FitEvaluationMalformed,
+        FitEvaluationUnavailable,
+        evaluate_fit,
+        to_acknowledgment_fit,
+    )
+    from .product_specifications import _normalize_current_fit
+
+    try:
+        evaluation = evaluate_fit(model)
+        if evaluation.get("evaluable") is not True:
+            raise FitGateRefusal(
+                "fit_evaluation_unavailable",
+                "Fit evaluation is unavailable for this revision, so generation cannot proceed.",
+            )
+        return _normalize_current_fit(to_acknowledgment_fit(evaluation))
+    except FitGateRefusal:
+        raise
+    except FitEvaluationUnavailable as exc:
+        raise FitGateRefusal("fit_evaluation_unavailable", str(exc)) from exc
+    except FitEvaluationMalformed as exc:
+        raise FitGateRefusal("fit_evaluation_malformed", str(exc)) from exc
+    except Exception as exc:  # fail closed on anything unexpected
+        raise FitGateRefusal(
+            "fit_evaluation_malformed",
+            "The fit evaluation could not be determined, so generation is refused.",
+        ) from exc
+
+
+def _require_acknowledged_fit(
+    conn: Any,
+    owner: str,
+    *,
+    specification_id: str,
+    revision_id: str,
+    content_hash: str,
+    model: Any,
+) -> None:
+    """Enforce the generation gate for this exact revision.
+
+    A fully supported revision needs no acknowledgment. A blocking revision needs
+    a stored acknowledgment whose confirmed details still equal the current
+    blocking set for the same revision and hash, so editing the specification
+    re-blocks generation (FR-021, FR-024).
+    """
+    blocking = _current_blocking_fit(model)
+    if not blocking:
+        return
+    row = conn.execute(
+        "SELECT content_hash, details_json FROM product_specification_events "
+        "WHERE owner_id=? AND specification_id=? AND revision_id=? AND event_type=? "
+        "ORDER BY id DESC LIMIT 1",
+        (owner, specification_id, revision_id, _FIT_ACKNOWLEDGED),
+    ).fetchone()
+    if row is None:
+        raise FitGateRefusal(
+            "fit_acknowledgement_required",
+            "This revision has disclosed fit gaps that the owner has not acknowledged.",
+        )
+    if not hmac.compare_digest(str(row["content_hash"]), content_hash):
+        raise FitGateRefusal(
+            "fit_acknowledgement_stale",
+            "The acknowledgment does not cover the current specification revision.",
+        )
+    try:
+        details = json.loads(row["details_json"])
+        acknowledged = details["acknowledged"]
+    except (TypeError, ValueError, KeyError) as exc:
+        raise FitGateRefusal(
+            "fit_acknowledgement_stale",
+            "The stored fit acknowledgment is unreadable, so generation is refused.",
+        ) from exc
+    if details.get("confirmed") is not True:
+        raise FitGateRefusal(
+            "fit_acknowledgement_stale",
+            "The stored fit acknowledgment was not owner-confirmed.",
+        )
+    submitted = {
+        entry["requirement_id"]: {"status": entry["status"], "missing": entry["missing"]}
+        for entry in acknowledged
+        if isinstance(entry, dict) and set(entry) >= {"requirement_id", "status", "missing"}
+    }
+    if submitted != blocking:
+        raise FitGateRefusal(
+            "fit_acknowledgement_stale",
+            "The acknowledged fit no longer matches the current fit evaluation; re-acknowledge before generating.",
+        )
+
+
 class ProductFactory:
     """Deterministic artifact factory gated by an owner-approved specification revision."""
 
@@ -1172,7 +1290,6 @@ class ProductFactory:
         self._files = ProductFiles(auth, state)
         self._deliverables = ProductDeliverables(auth, state)
         self._versions = ProductVersions(auth, state)
-
     @staticmethod
     def _approved_specification_snapshot(
         conn: Any,
@@ -1240,6 +1357,14 @@ class ProductFactory:
         ).fetchone()
         if approval is None or approval["event_type"] != "revision_approved" or not hmac.compare_digest(approval["content_hash"], expected_hash):
             raise ProductFactoryError("Explicit owner approval of this exact specification revision is required.")
+        _require_acknowledged_fit(
+            conn,
+            owner,
+            specification_id=specification_id,
+            revision_id=revision_id,
+            content_hash=revision["content_hash"],
+            model=model,
+        )
         return root, revision, model
 
     def create_job(
@@ -1417,6 +1542,161 @@ class ProductFactory:
                 ).fetchall()
             return [self._row_to_dict(r) for r in rows]
 
+    def _record_build_artifact_effect(
+        self,
+        token: str,
+        job_id: str,
+        lease_id: str,
+        *,
+        qa_report: dict[str, Any],
+        package_ref: str,
+        package_sha256: str,
+        status: str,
+    ) -> dict[str, Any]:
+        """Persist a job-scoped artifact receipt before/after the external store write.
+
+        ``prepared`` is durable before calling ArtifactStore. A replay can therefore
+        compare the deterministic reference and digest if the process stops after
+        storage accepted the object but before the factory or worker lease settles.
+        """
+        if status not in {"prepared", "accepted"}:
+            raise ProductFactoryError("Invalid Product Factory artifact-effect status.")
+        effect = {
+            "effect_key": "product_factory_package_v1",
+            "status": status,
+            "artifact_ref_sha256": hashlib.sha256(package_ref.encode("utf-8")).hexdigest(),
+            "package_sha256": package_sha256,
+        }
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            row = conn.execute(
+                "SELECT qa_report_json FROM product_jobs "
+                "WHERE id=? AND owner_id=? AND lease_id=? AND stage='generating' AND status='running'",
+                (job_id, owner, lease_id),
+            ).fetchone()
+            if row is None:
+                raise ProductFactoryError("Product Factory build lease was lost before artifact reconciliation.")
+            try:
+                current_report = json.loads(row["qa_report_json"] or "{}")
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise StateStorageError("Stored Product Factory effect receipt is invalid.") from exc
+            if not isinstance(current_report, dict):
+                raise StateStorageError("Stored Product Factory effect receipt is invalid.")
+            prior = current_report.get("artifact_effect")
+            if prior is not None:
+                if (
+                    not isinstance(prior, dict)
+                    or prior.get("effect_key") != effect["effect_key"]
+                    or prior.get("status") not in {"prepared", "accepted"}
+                    or not hmac.compare_digest(str(prior.get("artifact_ref_sha256") or ""), effect["artifact_ref_sha256"])
+                    or not hmac.compare_digest(str(prior.get("package_sha256") or ""), package_sha256)
+                ):
+                    raise ProductFactoryError(
+                        "A prior package effect conflicts with this build; refusing to overwrite or duplicate it."
+                    )
+                if prior["status"] == "accepted":
+                    effect["status"] = "accepted"
+
+            recorded_report = dict(qa_report)
+            recorded_report["artifact_effect"] = effect
+            cur = conn.execute(
+                "UPDATE product_jobs SET qa_report_json=?, updated_at=? "
+                "WHERE id=? AND owner_id=? AND lease_id=? AND stage='generating' AND status='running'",
+                (
+                    json.dumps(recorded_report, ensure_ascii=True),
+                    now,
+                    job_id,
+                    owner,
+                    lease_id,
+                ),
+            )
+            if cur.rowcount != 1:
+                raise ProductFactoryError("Product Factory build lease was lost before recording its artifact effect.")
+        return recorded_report
+
+    def _put_build_package_once(
+        self,
+        *,
+        owner_id: str,
+        namespace: str,
+        filename: str,
+        package_bytes: bytes,
+        package_sha256: str,
+    ) -> str:
+        """Write a deterministic package once, or verify/reuse the accepted object."""
+        expected_ref = self._artifact_store.ref_for(owner_id, namespace, filename)
+        if self._artifact_store.exists(owner_id, expected_ref):
+            existing = self._artifact_store.get_bytes(owner_id, expected_ref)
+            if not hmac.compare_digest(hashlib.sha256(existing).hexdigest(), package_sha256):
+                raise ProductFactoryError(
+                    "A different package already occupies this factory-job artifact key; refusing to overwrite it."
+                )
+            return expected_ref
+
+        create_once = getattr(self._artifact_store, "put_bytes_if_absent", None)
+        if not callable(create_once):
+            raise ProductFactoryError(
+                "ArtifactStore does not support atomic write-once package creation; refusing an unsafe overwrite."
+            )
+        created = create_once(owner_id, namespace, filename, package_bytes)
+        if type(created) is not bool:
+            raise ProductFactoryError("ArtifactStore returned an invalid write-once result.")
+        if not created:
+            if not self._artifact_store.exists(owner_id, expected_ref):
+                raise ProductFactoryError(
+                    "ArtifactStore rejected package creation but the existing object could not be reconciled."
+                )
+            existing = self._artifact_store.get_bytes(owner_id, expected_ref)
+            if not hmac.compare_digest(hashlib.sha256(existing).hexdigest(), package_sha256):
+                raise ProductFactoryError(
+                    "A different package already occupies this factory-job artifact key; refusing to overwrite it."
+                )
+            return expected_ref
+
+        stored = self._artifact_store.get_bytes(owner_id, expected_ref)
+        if not hmac.compare_digest(hashlib.sha256(stored).hexdigest(), package_sha256):
+            raise ProductFactoryError("Stored package digest does not match the accepted build effect.")
+        return expected_ref
+
+    def _renew_build_job_lease(self, token: str, job_id: str, lease_id: str) -> bool:
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
+            renewed = conn.execute(
+                "UPDATE product_jobs SET leased_until=?, updated_at=? "
+                "WHERE id=? AND owner_id=? AND lease_id=? AND stage='generating' AND status='running'",
+                (now + _FACTORY_JOB_LEASE_SECONDS, now, job_id, owner, lease_id),
+            )
+            return int(renewed.rowcount) == 1
+
+    @contextmanager
+    def _build_job_lease_heartbeat(
+        self, token: str, job_id: str, lease_id: str
+    ) -> Iterator[threading.Event]:
+        """Renew the factory lease while deterministic generation or storage is in progress."""
+        stop = threading.Event()
+        lease_lost = threading.Event()
+        interval = _FACTORY_JOB_HEARTBEAT_INTERVAL_SECONDS
+
+        def keep_factory_lease() -> None:
+            while not stop.wait(interval):
+                try:
+                    renewed = self._renew_build_job_lease(token, job_id, lease_id)
+                except Exception:
+                    renewed = False
+                if not renewed:
+                    lease_lost.set()
+                    return
+
+        heartbeat = threading.Thread(
+            target=keep_factory_lease,
+            name=f"factory-lease-{job_id[:8]}",
+            daemon=True,
+        )
+        heartbeat.start()
+        try:
+            yield lease_lost
+        finally:
+            stop.set()
+            heartbeat.join(timeout=max(1.0, interval + 1.0))
+
     def run_job(self, token: str, job_id: str) -> dict[str, Any]:
         """Claim job lease, build deliverables, run QA checks, save ZIP package, and register files."""
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
@@ -1454,27 +1734,82 @@ class ProductFactory:
                 raise StateStorageError("Factory job specification JSON is invalid.") from exc
             if stored_spec != canonical_spec:
                 raise ProductFactoryError("Factory job payload differs from its approved specification revision.")
-            if row["stage"] not in {"generation_queued", "failed"}:
-                raise ProductFactoryError(f"Job in stage '{row['stage']}' cannot be started.")
-            if int(row["attempts"] or 0) >= _MAX_JOB_ATTEMPTS:
-                raise ProductFactoryError(f"Maximum retry attempts ({_MAX_JOB_ATTEMPTS}) reached for this job.")
-            attempt_num = int(row["attempts"] or 0) + 1
-            lease_id = secrets.token_hex(16)
-            conn.execute(
-                "UPDATE product_jobs SET stage='generating', status='running', attempts=?, lease_id=?, leased_until=?, error_detail='', updated_at=? WHERE id=? AND owner_id=?",
-                (attempt_num, lease_id, now + 120, now, job_id, owner),
-            )
-            product = conn.execute(
-                "SELECT * FROM products WHERE id=? AND owner_id=?",
-                (row["product_id"], owner),
-            ).fetchone()
-            product_dict = dict(product)
-            job_type = row["product_type"]
-            spec = json.loads(row["spec_json"])
-            approved_revision_id = binding["revision_id"]
-            approved_revision_hash = binding["revision_hash"]
-            acceptance_criteria = list(approved_model.acceptance_criteria)
+            replay_completed = bool(row["package_path"]) and row["status"] == "completed"
+            if replay_completed:
+                # The worker may have lost its lease after this durable package
+                # and QA binding were committed. Verify and return that receipt;
+                # do not claim another factory attempt or repeat the artifact write.
+                pass
+            else:
+                expired_factory_lease = (
+                    row["stage"] == "generating"
+                    and bool(row["lease_id"])
+                    and row["leased_until"] is not None
+                    and int(row["leased_until"]) <= now
+                )
+                if row["stage"] not in {"generation_queued", "failed"} and not expired_factory_lease:
+                    raise ProductFactoryError(f"Job in stage '{row['stage']}' cannot be started.")
+                if int(row["attempts"] or 0) >= _MAX_JOB_ATTEMPTS:
+                    raise ProductFactoryError(f"Maximum retry attempts ({_MAX_JOB_ATTEMPTS}) reached for this job.")
+                attempt_num = int(row["attempts"] or 0) + 1
+                lease_id = secrets.token_hex(16)
+                if expired_factory_lease:
+                    claim_condition = "stage='generating' AND lease_id=? AND leased_until<=?"
+                    claim_state: tuple[Any, ...] = (row["lease_id"], now)
+                else:
+                    claim_condition = "stage=? AND status=?"
+                    claim_state = (row["stage"], row["status"])
+                claimed = conn.execute(
+                    "UPDATE product_jobs SET stage='generating', status='running', attempts=?, lease_id=?, leased_until=?, error_detail='', updated_at=? "
+                    f"WHERE id=? AND owner_id=? AND {claim_condition}",
+                    (attempt_num, lease_id, now + _FACTORY_JOB_LEASE_SECONDS, now, job_id, owner, *claim_state),
+                )
+                if claimed.rowcount != 1:
+                    raise ProductFactoryError("Factory build lease was concurrently claimed; refusing duplicate work.")
+                product = conn.execute(
+                    "SELECT * FROM products WHERE id=? AND owner_id=?",
+                    (row["product_id"], owner),
+                ).fetchone()
+                product_dict = dict(product)
+                job_type = row["product_type"]
+                spec = json.loads(row["spec_json"])
+                approved_revision_id = binding["revision_id"]
+                approved_revision_hash = binding["revision_hash"]
+                acceptance_criteria = list(approved_model.acceptance_criteria)
 
+        if replay_completed:
+            verified = self.verify_package(token, job_id)
+            if verified.get("verified") is not True:
+                raise ProductFactoryError("Completed factory package could not be reconciled from durable evidence.")
+            return self.get_job(token, job_id)
+        with self._build_job_lease_heartbeat(token, job_id, lease_id) as lease_lost:
+            return self._run_claimed_build(
+                token,
+                job_id,
+                lease_id,
+                product_dict=product_dict,
+                job_type=job_type,
+                spec=spec,
+                approved_revision_id=approved_revision_id,
+                approved_revision_hash=approved_revision_hash,
+                acceptance_criteria=acceptance_criteria,
+                lease_lost=lease_lost,
+            )
+
+    def _run_claimed_build(
+        self,
+        token: str,
+        job_id: str,
+        lease_id: str,
+        *,
+        product_dict: dict[str, Any],
+        job_type: str,
+        spec: dict[str, Any],
+        approved_revision_id: str,
+        approved_revision_hash: str,
+        acceptance_criteria: list[str],
+        lease_lost: threading.Event,
+    ) -> dict[str, Any]:
         try:
             version_history = self._versions.list(token, product_dict["id"])
             package_bytes, main_name, main_mime, extra_qa = self._build_and_qa_package(
@@ -1510,67 +1845,129 @@ class ProductFactory:
             })
         except Exception as exc:
             with _authorized_transaction(self._auth, self._state, token) as (conn, owner_id, now2):
-                conn.execute(
+                failed = conn.execute(
                     "UPDATE product_jobs SET stage='failed', status='failed', error_detail=?, updated_at=? WHERE id=? AND owner_id=? AND lease_id=?",
                     (str(exc)[:900], now2, job_id, owner_id, lease_id),
                 )
-                conn.execute(
-                    "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
-                    (now2, owner_id, "factory_job_failed", "product_factory_job", job_id),
-                )
+                if failed.rowcount == 1:
+                    conn.execute(
+                        "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                        (now2, owner_id, "factory_job_failed", "product_factory_job", job_id),
+                    )
             raise ProductFactoryError(str(exc)) from exc
 
-        # Persist package privately under owner-scoped ArtifactStore
+        # The ArtifactStore key is scoped to this owner/product/factory job so a
+        # retry cannot overwrite another build. Persist its intent before the
+        # write, then read back and hash-check any accepted object on replay.
         slug = _safe_slug(product_dict["title"])
         pkg_name = f"{slug}-v{product_dict['version']}.zip"
-        pkg_ref = self._artifact_store.put_bytes(
-            product_dict["owner_id"],
-            product_dict["id"],
-            pkg_name,
-            package_bytes,
+        package_namespace = f"{product_dict['id']}/factory_jobs/{job_id}"
+        pkg_ref = self._artifact_store.ref_for(
+            product_dict["owner_id"], package_namespace, pkg_name
         )
-        pkg_hash = hashlib.sha256(package_bytes).digest()
+        package_sha256 = hashlib.sha256(package_bytes).hexdigest()
+        pkg_hash = bytes.fromhex(package_sha256)
 
-        # Register in ProductDeliverables + ProductFiles cleanly with deterministic per-attempt operation keys
-        op_base = f"factory_{job_id[:16]}_a{attempt_num}"
-        self._deliverables.add(
-            token,
-            product_dict["id"],
-            pkg_name,
-            len(package_bytes),
-            "application/zip",
-            operation_key=f"{op_base}_deliv"[:128],
-            file_hash=pkg_hash,
-        )
-        self._files.add(
-            token,
-            product_dict["id"],
-            main_name,
-            len(package_bytes),
-            main_mime,
-            operation_key=f"{op_base}_file"[:128],
-            file_hash=pkg_hash,
-        )
+        try:
+            if lease_lost.is_set():
+                raise ProductFactoryError(
+                    "Product Factory build lease was lost before artifact acceptance; retry will reconcile the package effect."
+                )
+            qa_report = self._record_build_artifact_effect(
+                token,
+                job_id,
+                lease_id,
+                qa_report=qa_report,
+                package_ref=pkg_ref,
+                package_sha256=package_sha256,
+                status="prepared",
+            )
+            if lease_lost.is_set():
+                raise ProductFactoryError(
+                    "Product Factory build lease was lost before the write-once artifact call; retry will reconcile the package effect."
+                )
+            pkg_ref = self._put_build_package_once(
+                owner_id=product_dict["owner_id"],
+                namespace=package_namespace,
+                filename=pkg_name,
+                package_bytes=package_bytes,
+                package_sha256=package_sha256,
+            )
+            if lease_lost.is_set():
+                raise ProductFactoryError(
+                    "Product Factory build lease was lost after artifact acceptance; retry will reconcile the package effect."
+                )
+            qa_report = self._record_build_artifact_effect(
+                token,
+                job_id,
+                lease_id,
+                qa_report=qa_report,
+                package_ref=pkg_ref,
+                package_sha256=package_sha256,
+                status="accepted",
+            )
 
-        next_stage = "quality_review" if qa_report.get("server_passed") else "failed"
-        with _authorized_transaction(self._auth, self._state, token) as (conn, owner_id, now3):
-            conn.execute(
-                "UPDATE product_jobs SET stage=?, status=?, qa_report_json=?, package_path=?, updated_at=? WHERE id=? AND owner_id=? AND lease_id=?",
-                (
-                    next_stage,
-                    "completed" if qa_report.get("server_passed") else "failed",
-                    json.dumps(qa_report, ensure_ascii=True),
-                    pkg_ref,
-                    now3,
-                    job_id,
-                    owner_id,
-                    lease_id,
-                ),
+            # state_operations enforces owner-scoped request-hash idempotency.
+            # Keep these keys stable across worker/factory lease attempts; a
+            # content change under the same job key is rejected as a conflict.
+            operation_base = f"factory_{job_id}_build"
+            self._deliverables.add(
+                token,
+                product_dict["id"],
+                pkg_name,
+                len(package_bytes),
+                "application/zip",
+                operation_key=f"{operation_base}_deliverable",
+                file_hash=pkg_hash,
             )
-            conn.execute(
-                "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
-                (now3, owner_id, "factory_job_completed" if qa_report.get("server_passed") else "factory_job_failed", "product_factory_job", job_id),
+            self._files.add(
+                token,
+                product_dict["id"],
+                main_name,
+                len(package_bytes),
+                main_mime,
+                operation_key=f"{operation_base}_file",
+                file_hash=pkg_hash,
             )
+
+            next_stage = "quality_review" if qa_report.get("server_passed") else "failed"
+            with _authorized_transaction(self._auth, self._state, token) as (conn, owner_id, now3):
+                saved = conn.execute(
+                    "UPDATE product_jobs SET stage=?, status=?, qa_report_json=?, package_path=?, updated_at=? WHERE id=? AND owner_id=? AND lease_id=? AND stage='generating' AND status='running'",
+                    (
+                        next_stage,
+                        "completed" if qa_report.get("server_passed") else "failed",
+                        json.dumps(qa_report, ensure_ascii=True),
+                        pkg_ref,
+                        now3,
+                        job_id,
+                        owner_id,
+                        lease_id,
+                    ),
+                )
+                if saved.rowcount != 1:
+                    raise ProductFactoryError(
+                        "Product Factory build lease was lost before the result was committed; retry will reconcile its effect."
+                    )
+                conn.execute(
+                    "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                    (now3, owner_id, "factory_job_completed" if qa_report.get("server_passed") else "factory_job_failed", "product_factory_job", job_id),
+                )
+        except Exception as exc:
+            with _authorized_transaction(self._auth, self._state, token) as (conn, owner_id, now4):
+                failed = conn.execute(
+                    "UPDATE product_jobs SET stage='failed', status='failed', error_detail=?, updated_at=? "
+                    "WHERE id=? AND owner_id=? AND lease_id=? AND stage='generating' AND status='running'",
+                    (str(exc)[:900], now4, job_id, owner_id, lease_id),
+                )
+                if failed.rowcount == 1:
+                    conn.execute(
+                        "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
+                        (now4, owner_id, "factory_job_failed", "product_factory_job", job_id),
+                    )
+            if isinstance(exc, ProductFactoryError):
+                raise
+            raise ProductFactoryError(str(exc)) from exc
         return self.get_job(token, job_id)
 
     def retry_job(self, token: str, job_id: str, *, spec: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1634,6 +2031,65 @@ class ProductFactory:
             if row is None:
                 raise AccessDenied("Access denied.")
             return self._row_to_dict(row), owner
+
+    def _package_export_context(
+        self, token: str, job_id: str
+    ) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
+        """Read package metadata and refuse a stale QA-to-approved-revision binding."""
+        with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
+            row = conn.execute(
+                "SELECT * FROM product_jobs WHERE id=? AND owner_id=?",
+                (job_id, owner),
+            ).fetchone()
+            if row is None:
+                raise AccessDenied("Access denied.")
+            binding_row = conn.execute(
+                "SELECT * FROM product_specification_job_bindings WHERE job_id=? AND owner_id=?",
+                (job_id, owner),
+            ).fetchone()
+            job = self._row_to_dict(row)
+            if binding_row is None:
+                return job, owner, None
+
+            binding = dict(binding_row)
+            root, _revision, _model = self._approved_specification_snapshot(
+                conn,
+                owner,
+                product_id=row["product_id"],
+                product_type=row["product_type"],
+                specification_id=binding["specification_id"],
+                revision_id=binding["revision_id"],
+                expected_hash=binding["revision_hash"],
+            )
+            if root["product_id"] != row["product_id"] or root["product_type"] != row["product_type"]:
+                raise ProductFactoryError("Factory job no longer matches its approved specification revision binding.")
+
+            qa = job.get("qa_report")
+            if (
+                not isinstance(qa, dict)
+                or qa.get("specification_revision_id") != binding["revision_id"]
+                or not isinstance(qa.get("specification_revision_hash"), str)
+                or not hmac.compare_digest(qa["specification_revision_hash"], binding["revision_hash"])
+            ):
+                raise ProductFactoryError(
+                    "Product QA specification revision binding does not match the current approved revision."
+                )
+            return job, owner, binding
+
+    @staticmethod
+    def _assert_manifest_revision_binding(manifest: Mapping[str, Any], binding: Mapping[str, Any] | None) -> None:
+        if binding is None:
+            return
+        revision = manifest.get("specification_revision")
+        if (
+            not isinstance(revision, dict)
+            or revision.get("id") != binding.get("revision_id")
+            or not isinstance(revision.get("sha256"), str)
+            or not hmac.compare_digest(revision["sha256"], str(binding.get("revision_hash") or ""))
+        ):
+            raise ProductFactoryError(
+                "Package MANIFEST.json specification revision binding does not match the current approved revision."
+            )
 
     def _bound_job_context(self, token: str, job_id: str) -> tuple[dict[str, Any], str, dict[str, Any], ProductSpecification, str]:
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, _now):
@@ -1814,10 +2270,62 @@ class ProductFactory:
         *,
         checks: list[dict[str, Any]],
         screenshots: list[dict[str, Any]] | None = None,
+        specification_revision_id: str | None = None,
+        specification_revision_hash: str | None = None,
+        package_sha256: str | None = None,
+        observation_source: str | None = None,
     ) -> dict[str, Any]:
-        """Record owner-browser observations after the verified package was previewed."""
-        _job, _owner, binding, model, _qa_json = self._bound_job_context(token, job_id)
+        """Record owner-browser observations against the exact job/revision/package.
+
+        API callers provide the binding they observed before running browser checks
+        and declare an allow-listed owner-claimed observation_source. The service
+        verifies the binding, not browser provenance. Internal callers may omit
+        those declarations, but persisted evidence is always bound to the current
+        owner-scoped job, approved revision, and verified package digest.
+        """
+        _job, _owner, binding, _model, _qa_json = self._bound_job_context(token, job_id)
+        expected_binding = (
+            specification_revision_id,
+            specification_revision_hash,
+            package_sha256,
+        )
+        if any(value is not None for value in expected_binding):
+            if not all(isinstance(value, str) and value for value in expected_binding):
+                raise ProductFactoryError("Browser QA must include the exact specification revision and package digest together.")
+            if (
+                specification_revision_id != binding["revision_id"]
+                or not hmac.compare_digest(str(specification_revision_hash), binding["revision_hash"])
+            ):
+                raise ProductFactoryError("The specification revision changed since browser QA was captured; reload Product QA.")
+        if observation_source is not None:
+            allowed_sources = {
+                "sandboxed_data_preview",
+                "generated_application_chromium",
+                "manual_owner_review",
+            }
+            if not isinstance(observation_source, str) or observation_source not in allowed_sources:
+                raise ProductFactoryError("Browser QA observation_source is not allowed.")
+            submitted_ids = {
+                item.get("id") for item in checks if isinstance(item, dict)
+            } if isinstance(checks, list) else set()
+            browser_check_ids = {
+                "browser_console_errors",
+                "browser_interactions",
+                "browser_accessibility",
+                "browser_responsiveness",
+                "browser_navigation",
+                "browser_performance",
+            }
+            has_browser_observations = bool(submitted_ids & browser_check_ids)
+            has_manual_observation = "human_review_plan" in submitted_ids
+            if observation_source == "manual_owner_review":
+                if has_browser_observations or not has_manual_observation:
+                    raise ProductFactoryError("manual_owner_review must contain only the owner manual-review check.")
+            elif has_manual_observation or not has_browser_observations:
+                raise ProductFactoryError("Browser observations must use a browser observation_source, not manual_owner_review.")
         verification = self.verify_package(token, job_id)
+        if package_sha256 is not None and not hmac.compare_digest(package_sha256, verification["package_sha256"]):
+            raise ProductFactoryError("The package digest changed since browser QA was captured; reload Product QA.")
         with _authorized_transaction(self._auth, self._state, token) as (conn, owner, now):
             row = conn.execute(
                 "SELECT * FROM product_jobs WHERE id=? AND owner_id=?",
@@ -1855,31 +2363,26 @@ class ProductFactory:
                 screenshots or [],
                 acceptance_criteria=list(current_model.acceptance_criteria),
             )
-            has_browser_evidence = any(
-                isinstance(item, dict) and item.get("status") in {"passed", "failed"}
-                for item in updated.get("browser_tests", [])
-            )
             has_human_evidence = any(
                 isinstance(item, dict) and item.get("id") == "human_review_plan"
                 for item in updated.get("tests", [])
             )
-            review_sources = []
-            if row["product_type"] == "website_asset" and has_browser_evidence:
-                review_sources.append("authenticated_owner_sandboxed_preview")
-            if has_human_evidence:
-                review_sources.append("authenticated_owner_manual_deliverable_review")
+            declared_source = observation_source or "internal_service_unattributed"
             updated["browser_review"] = {
-                "source": "+".join(review_sources) or "authenticated_owner_review",
+                "source": declared_source,
+                "observation_source": observation_source,
                 "recorded_at": now,
+                "job_id": job_id,
                 "specification_revision_id": binding["revision_id"],
                 "specification_revision_hash": binding["revision_hash"],
                 "package_sha256": verification["package_sha256"],
                 "acceptance_hash": updated["acceptance_hash"],
                 "evidence_note": (
-                    "Browser checks cover only the authenticated dashboard's sandboxed, data-only preview renderer; generated project code is not executed or validated by those browser checks. Server project tests run separately in the Linux namespace sandbox. "
-                    if row["product_type"] == "website_asset" and has_browser_evidence else ""
+                    "Owner-claimed; this does not independently attest to browser execution."
+                    if observation_source is not None else
+                    "Internal service call; browser provenance is not independently attested."
                 ) + (
-                    "The owner separately attests to a manual review of the verified package against the exact approved-revision criteria; this is not automated verification."
+                    " Owner attests to manual review of the verified package; this is not automated verification."
                     if has_human_evidence else ""
                 ),
             }
@@ -1893,7 +2396,7 @@ class ProductFactory:
             ):
                 raise ProductFactoryError("Updated QA evidence is inconsistent with the approved specification or required gates.")
             updated_json = json.dumps(updated, ensure_ascii=True, separators=(",", ":"))
-            if len(updated_json) > 15_000:
+            if len(updated_json) > 15_800:
                 raise ProductFactoryError("Product QA report exceeds the safe report-size budget.")
             conn.execute(
                 "UPDATE product_jobs SET qa_report_json=?, status='completed', updated_at=? WHERE id=? AND owner_id=?",
@@ -1905,6 +2408,105 @@ class ProductFactory:
             )
             saved = conn.execute("SELECT * FROM product_jobs WHERE id=? AND owner_id=?", (job_id, owner)).fetchone()
         return self._row_to_dict(saved)
+
+    def read_browser_qa(self, token: str, job_id: str) -> dict[str, Any] | None:
+        """Read persisted owner-browser observations only while their binding is current."""
+        job, _owner, binding, _model, _qa_json = self._bound_job_context(token, job_id)
+        qa = job.get("qa_report")
+        if not isinstance(qa, dict):
+            raise ProductFactoryError("The Product QA report is invalid.")
+        review = qa.get("browser_review")
+        if review is None:
+            existing_tests = qa.get("tests", [])
+            has_unbound_observations = any(
+                isinstance(item, dict)
+                and (
+                    str(item.get("id", "")).startswith("browser_")
+                    or item.get("id") == "human_review_plan"
+                )
+                and item.get("status") in {"passed", "failed"}
+                for item in existing_tests
+            ) if isinstance(existing_tests, list) else False
+            if has_unbound_observations:
+                raise ProductFactoryError("Stored browser observations are missing their job/revision/package binding; record them again.")
+            return None
+        if not isinstance(review, dict):
+            raise ProductFactoryError("Stored browser QA binding is invalid; rerun Product QA.")
+
+        verification = self.verify_package(token, job_id)
+        current_job, _current_owner, current_binding, current_model, _current_qa_json = self._bound_job_context(token, job_id)
+        current_qa = current_job.get("qa_report")
+        current_review = current_qa.get("browser_review") if isinstance(current_qa, dict) else None
+        if (
+            binding["revision_id"] != current_binding["revision_id"]
+            or not hmac.compare_digest(binding["revision_hash"], current_binding["revision_hash"])
+            or not isinstance(current_qa, dict)
+            or not isinstance(current_review, dict)
+            or current_review != review
+        ):
+            raise ProductFactoryError("Browser QA evidence changed while it was being read; reload Product QA.")
+        if (
+            current_review.get("job_id") != job_id
+            or current_review.get("specification_revision_id") != current_binding["revision_id"]
+            or not hmac.compare_digest(str(current_review.get("specification_revision_hash") or ""), current_binding["revision_hash"])
+            or not hmac.compare_digest(str(current_review.get("package_sha256") or ""), verification["package_sha256"])
+            or current_qa.get("specification_revision_id") != current_binding["revision_id"]
+            or not hmac.compare_digest(str(current_qa.get("specification_revision_hash") or ""), current_binding["revision_hash"])
+            or not hmac.compare_digest(str(current_qa.get("package_sha256") or ""), verification["package_sha256"])
+            or not hmac.compare_digest(str(current_review.get("acceptance_hash") or ""), str(current_qa.get("acceptance_hash") or ""))
+        ):
+            raise ProductFactoryError("Browser QA evidence is stale for the current Product Factory job, specification revision, or package digest.")
+        if not qa_report_valid_for_approval(
+            current_qa,
+            product_type=current_job["product_type"],
+            revision_id=current_binding["revision_id"],
+            revision_hash_value=current_binding["revision_hash"],
+            acceptance_criteria=list(current_model.acceptance_criteria),
+            require_passed=False,
+        ):
+            raise ProductFactoryError("Stored browser QA evidence is inconsistent with the approved revision.")
+
+        stored_browser_tests = current_qa.get("browser_tests", [])
+        stored_tests = current_qa.get("tests")
+        if (
+            not isinstance(stored_browser_tests, list)
+            or not isinstance(stored_tests, list)
+            or any(not isinstance(item, dict) for item in stored_browser_tests)
+        ):
+            raise ProductFactoryError("Stored browser-QA checks are invalid.")
+        report_browser_tests = [
+            dict(item)
+            for item in stored_tests
+            if isinstance(item, dict)
+            and isinstance(item.get("id"), str)
+            and item["id"].startswith("browser_")
+        ]
+        if [dict(item) for item in stored_browser_tests if isinstance(item, dict)] != report_browser_tests:
+            raise ProductFactoryError("Stored browser-QA checks do not match the persisted Product QA report.")
+        checks = [
+            dict(item)
+            for item in stored_browser_tests
+            if isinstance(item, dict) and item.get("status") in {"passed", "failed"}
+        ]
+        if not any(item.get("id") == "human_review_plan" for item in checks):
+            checks.extend(
+                dict(item)
+                for item in current_qa.get("tests", [])
+                if isinstance(item, dict)
+                and item.get("id") == "human_review_plan"
+                and item.get("status") in {"passed", "failed"}
+            )
+        if not checks:
+            raise ProductFactoryError("Stored browser QA binding has no persisted observations.")
+        return {
+            "job_id": job_id,
+            "specification_revision_id": current_binding["revision_id"],
+            "specification_revision_hash": current_binding["revision_hash"],
+            "package_sha256": verification["package_sha256"],
+            "acceptance_hash": current_qa["acceptance_hash"],
+            "checks": checks,
+            "browser_review": dict(current_review),
+        }
 
     def preview_safe_repair(self, token: str, job_id: str, check_id: str) -> dict[str, Any]:
         """Produce an uncommitted diff for an allow-listed repair recipe."""
@@ -1938,8 +2540,11 @@ class ProductFactory:
         check_id: str,
         confirmed: bool,
         confirmation_sha256: str,
+        repair_number: int | None = None,
     ) -> dict[str, Any]:
-        """Apply only a server-allow-listed repair after explicit owner confirmation, then retest."""
+        """Apply an allow-listed, owner-confirmed repair and preserve its durable sequence number."""
+        if repair_number is not None and (type(repair_number) is not int or not 1 <= repair_number <= 5):
+            raise ProductFactoryError("repair_number must be an integer between 1 and 5.")
         if confirmed is not True or not isinstance(confirmation_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", confirmation_sha256):
             raise ProductFactoryError("An explicit owner approval of the exact repair diff is required.")
         job, owner, binding, model, original_qa_json = self._bound_job_context(token, job_id)
@@ -1986,9 +2591,14 @@ class ProductFactory:
             "reproducible_manifest": bool(next((item["passed"] for item in new_qa["tests"] if item["id"] == "manifest_checksums"), False)),
         })
         new_qa["repair_history"] = [dict(item) for item in qa.get("repair_history", []) if isinstance(item, dict)][-1:]
-        new_qa = add_repair_to_report(new_qa, repair, retest_passed=bool(new_qa.get("server_passed")))
+        new_qa = add_repair_to_report(
+            new_qa,
+            repair,
+            retest_passed=bool(new_qa.get("server_passed")),
+            repair_number=repair_number,
+        )
         product = self._products.get(token, job["product_id"])
-        repair_number = len(new_qa.get("repair_history", []))
+        repair_number = repair_number or len(new_qa.get("repair_history", []))
         package_name = f"{_safe_slug(product['title'])}-v{product['version']}-qa{repair_number}.zip"
         package_ref = self._artifact_store.put_bytes(product["owner_id"], product["id"], package_name, new_package_bytes)
         operation_base = f"factory_{job_id[:16]}_repair{repair_number}"
@@ -2039,8 +2649,8 @@ class ProductFactory:
         return self.get_job(token, job_id)
 
     def verify_package(self, token: str, job_id: str) -> dict[str, Any]:
-        """Verify archived ZIP integrity, required files, and MANIFEST.json SHA-256 checksums."""
-        job, owner_id = self._get_job_and_owner(token, job_id)
+        """Verify archived ZIP integrity, required files, manifest checksums, and revision binding."""
+        job, owner_id, binding = self._package_export_context(token, job_id)
         pkg_str = job.get("package_path") or ""
         if not pkg_str:
             raise ProductFactoryError("No package generated for this job.")
@@ -2054,7 +2664,13 @@ class ProductFactory:
         qa = dict(job.get("qa_report") or {})
         actual_pkg_sha = hashlib.sha256(pkg_bytes).hexdigest()
         expected_pkg_sha = qa.get("package_sha256")
-        if expected_pkg_sha and actual_pkg_sha != expected_pkg_sha:
+        if binding is not None and (
+            not isinstance(expected_pkg_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_pkg_sha)
+        ):
+            raise ProductFactoryError("Package QA report has no valid SHA-256 digest for its revision binding.")
+        if expected_pkg_sha and (
+            not isinstance(expected_pkg_sha, str) or not hmac.compare_digest(actual_pkg_sha, expected_pkg_sha)
+        ):
             raise ProductFactoryError("Package SHA-256 mismatch against recorded QA report.")
 
         try:
@@ -2084,6 +2700,7 @@ class ProductFactory:
                     raise ProductFactoryError("Invalid MANIFEST.json in archive.") from exc
                 if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), dict):
                     raise ProductFactoryError("MANIFEST.json missing valid 'files' map.")
+                self._assert_manifest_revision_binding(manifest, binding)
                 if qa.get("spec_hash") and manifest.get("spec_hash") != qa.get("spec_hash"):
                     raise ProductFactoryError("MANIFEST.json spec_hash mismatch.")
                 manifest_files = manifest["files"]
@@ -2178,16 +2795,66 @@ class ProductFactory:
         return self.get_job(token, job_id)
 
     def read_package_bytes(self, token: str, job_id: str, *, verify: bool = True) -> tuple[bytes, str]:
-        if verify:
-            self.verify_package(token, job_id)
-        job, owner_id = self._get_job_and_owner(token, job_id)
+        verification = self.verify_package(token, job_id) if verify else None
+        job, owner_id, binding = self._package_export_context(token, job_id)
         pkg_str = job.get("package_path") or ""
         if not pkg_str:
             raise ProductFactoryError("No package generated for this job.")
         try:
-            return self._artifact_store.get_bytes(owner_id, pkg_str), self._artifact_store.display_name(pkg_str)
+            package_bytes = self._artifact_store.get_bytes(owner_id, pkg_str)
         except ArtifactStoreError as exc:
             raise ProductFactoryError(str(exc)) from exc
+
+        qa = job.get("qa_report")
+        expected_package_sha = qa.get("package_sha256") if isinstance(qa, dict) else None
+        if binding is not None and (
+            not isinstance(expected_package_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_package_sha)
+        ):
+            raise ProductFactoryError("Package QA report has no valid SHA-256 digest for its revision binding.")
+        actual_package_sha = hashlib.sha256(package_bytes).hexdigest()
+        if isinstance(expected_package_sha, str) and re.fullmatch(r"[0-9a-f]{64}", expected_package_sha):
+            if not hmac.compare_digest(actual_package_sha, expected_package_sha):
+                raise ProductFactoryError("Returned package bytes do not match the SHA-256 digest recorded in Product QA.")
+        if verification is not None and not hmac.compare_digest(
+            actual_package_sha, str(verification.get("package_sha256") or "")
+        ):
+            raise ProductFactoryError("Package bytes changed during download verification.")
+
+        if not verify and binding is not None:
+            try:
+                with zipfile.ZipFile(io.BytesIO(package_bytes), "r") as archive:
+                    manifest = json.loads(archive.read("MANIFEST.json").decode("utf-8"))
+            except (KeyError, OSError, UnicodeDecodeError, ValueError, zipfile.BadZipFile) as exc:
+                raise ProductFactoryError("Package manifest cannot be verified against its revision binding.") from exc
+            if not isinstance(manifest, dict):
+                raise ProductFactoryError("Package manifest cannot be verified against its revision binding.")
+            self._assert_manifest_revision_binding(manifest, binding)
+
+        current_job, current_owner, current_binding = self._package_export_context(token, job_id)
+        bindings_match = (
+            binding is None and current_binding is None
+            or binding is not None
+            and current_binding is not None
+            and binding.get("specification_id") == current_binding.get("specification_id")
+            and binding.get("revision_id") == current_binding.get("revision_id")
+            and hmac.compare_digest(str(binding.get("revision_hash") or ""), str(current_binding.get("revision_hash") or ""))
+        )
+        current_qa = current_job.get("qa_report")
+        current_package_sha = current_qa.get("package_sha256") if isinstance(current_qa, dict) else None
+        digest_binding_unchanged = (
+            hmac.compare_digest(current_package_sha, expected_package_sha)
+            if isinstance(current_package_sha, str) and isinstance(expected_package_sha, str)
+            else current_package_sha == expected_package_sha
+        )
+        if (
+            current_owner != owner_id
+            or current_job.get("package_path") != pkg_str
+            or not bindings_match
+            or not isinstance(current_qa, dict)
+            or not digest_binding_unchanged
+        ):
+            raise ProductFactoryError("Package or approved specification revision binding changed during download.")
+        return package_bytes, self._artifact_store.display_name(pkg_str)
 
     def _build_and_qa_package(
         self,

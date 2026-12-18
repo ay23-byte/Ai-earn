@@ -478,7 +478,8 @@
           <button type="button" role="tab" id="specTabDesign" aria-controls="specPaneDesign" aria-selected="false" data-spec-tab="design" tabindex="-1">UI design</button>
           <button type="button" role="tab" id="specTabTechnology" aria-controls="specPaneTechnology" aria-selected="false" data-spec-tab="technology" tabindex="-1">Technology</button>
           <button type="button" role="tab" id="specTabControls" aria-controls="specPaneControls" aria-selected="false" data-spec-tab="controls" tabindex="-1">Requirements</button>
-          <button type="button" role="tab" id="specTabApproval" aria-controls="specPaneApproval" aria-selected="false" data-spec-tab="approval">Review &amp; approve</button>
+          <button type="button" role="tab" id="specTabFit" aria-controls="specPaneFit" aria-selected="false" data-spec-tab="fit" tabindex="-1">Fit &amp; delivery</button>
+          <button type="button" role="tab" id="specTabApproval" aria-controls="specPaneApproval" aria-selected="false" data-spec-tab="approval" tabindex="-1">Review &amp; approve</button>
           <button type="button" role="tab" id="specTabHistory" aria-controls="specPaneHistory" aria-selected="false" data-spec-tab="history" tabindex="-1">Revision history</button>
         </div>
 
@@ -576,8 +577,26 @@
             </div>
           </section>
 
+          <section class="spec-pane" id="specPaneFit" role="tabpanel" aria-labelledby="specTabFit" data-spec-pane="fit" hidden>
+            <h3>8 · Template fit and delivery evidence</h3>
+            <p class="muted">Fit is a deterministic comparison of this immutable revision with the template the generator will select. A blocking item describes functionality that will be absent; an acknowledgment records that you reviewed those exact gaps. Fit does not validate demand, legal compliance, a live provider, or the quality of a generated application.</p>
+            <h4>Draft provenance</h4>
+            <div id="specGenerationProvenance" class="rows" role="status" aria-live="polite"><div class="empty">Draft provenance is not loaded.</div></div>
+            <h4>Current revision fit</h4>
+            <p id="specFitStatus" class="spec-validation-warnings" role="status" aria-live="polite">Fit evaluation is not loaded. Acknowledgment stays disabled.</p>
+            <div id="specFitEvaluation" class="rows"></div>
+            <div id="specFitRequirements" class="rows"><div class="empty">Fit requirements have not been evaluated.</div></div>
+            <div id="specFitAcknowledgmentForm" class="spec-factory-queue">
+              <h4>Review and acknowledge the exact blocking set</h4>
+              <p class="muted">Acknowledgment does not make unsupported features available or authorize a build. Save edited requirements as a new revision and review its fit before acknowledgment.</p>
+              <p id="specFitAckStatus" class="muted" role="status" aria-live="polite">No acknowledgment has been recorded for this revision.</p>
+              <label class="spec-confirm"><input type="checkbox" id="specFitAcknowledgeConfirm" disabled> I reviewed the blocking requirements and their missing functionality for the exact revision and hash shown above.</label>
+              <div class="form-actions"><button type="button" class="button primary" id="specFitAcknowledgeButton" disabled>Acknowledge these fit gaps</button></div>
+            </div>
+          </section>
+
           <section class="spec-pane" id="specPaneApproval" role="tabpanel" aria-labelledby="specTabApproval" data-spec-pane="approval" hidden>
-            <h3>8 · Sufficiency and explicit owner approval</h3>
+            <h3>9 · Sufficiency and explicit owner approval</h3>
             <p class="muted">Review the immutable revision hash before approval. Approval does not execute tools, create source code, or start a product build.</p>
             <p id="specUnsavedNotice" class="muted" role="status" aria-live="polite" hidden></p>
             <p id="specGenerationIntegrityNotice" class="spec-validation-warnings" role="status" aria-live="polite" hidden></p>
@@ -602,7 +621,7 @@
         </form>
 
         <section class="spec-pane" id="specPaneHistory" role="tabpanel" aria-labelledby="specTabHistory" data-spec-pane="history" hidden>
-          <h3>9 · Immutable revision history</h3>
+          <h3>10 · Immutable revision history</h3>
           <div id="specHistoryList" class="live-record-list"><div class="empty">Load a specification to view revision history.</div></div>
           <div id="specHistoryDetail" class="spec-history-detail" aria-live="polite" hidden></div>
         </section>
@@ -652,7 +671,7 @@
         <div id="factoryJobsList" class="live-record-list space-top-sm"><div class="empty">Sign in to view prior factory job history.</div></div>
         <section id="productQaStudio" class="product-qa-studio space-top-sm" hidden aria-labelledby="productQaStudioTitle">
           <div class="qa-studio-heading">
-            <div><p class="eyebrow">Exact approved revision · isolated preview</p><h3 id="productQaStudioTitle">Product Preview &amp; QA Studio</h3><p id="productQaStudioRevision" class="muted"></p></div>
+            <div><p class="eyebrow">Exact approved revision · isolated preview</p><h3 id="productQaStudioTitle">Product Preview &amp; QA Studio</h3><p id="productQaStudioRevision" class="muted qa-binding-identity"></p></div>
             <button type="button" class="button ghost" id="productQaCloseButton">Close QA Studio</button>
           </div>
           <p id="productQaStudioNotice" class="notice" role="status" aria-live="polite">The preview is data-only. Forms do not write to production data.</p>

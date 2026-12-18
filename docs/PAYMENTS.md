@@ -1,6 +1,8 @@
 # Payments — Ai-earn (2026-11-22; local payment boundary)
 
-**Status:** Local finance records and sandbox provider HMAC workflows are implemented; **live provider transactions remain blocked** and no card data is stored. Razorpay is selected as the future live-provider evaluation target, but it is not an approved or verified merchant integration; Razorpay/Stripe flows in this repository remain sandbox-only. PR #69 adds server-side payment verification guardrails.
+**Status:** Local finance records and sandbox provider HMAC workflows are implemented; **live provider transactions remain blocked** and no card data is stored. Razorpay is selected as the future live-provider evaluation target, but it is not an approved or verified merchant integration; Razorpay/Stripe flows in this repository remain sandbox-only. PR #69 added server-side payment verification guardrails.
+
+> **Historical control-record note:** This 2026-11-22 document describes its dated payment boundary and PR #69 test context. The live-payment gate remains blocked in current code, but current release evidence is in `TESTING.md`/`COMPLETION_LEDGER.md`; this document is not production approval or proof of settlement.
 
 ## Current finance and verification behavior (after PR #69)
 

@@ -4,7 +4,9 @@
 **Repository:** `ay23-byte/Ai-earn` (public; default branch `main`)
 **Current Arena branch:** `arena/b4db1f98-ai-earn` (active session branch; local-only remote ref not found)
 **Audited candidate:** `59679c7226862ec38494af7b43b9bb165c1e2ac0` (`59679c7`)
-**Release state:** automated staging/release foundations pass; no published release/tag; hosted public launch, physical acceptance, independent pentest, pilot and live payments remain blocked/pending.
+**Release state at that snapshot:** automated staging/release foundations passed; no published release/tag; hosted public launch, physical acceptance, independent pentest, pilot and live payments remained blocked/pending.
+
+> **Historical baseline warning:** This audit is tied to its 2026-12-07 SHA/PR #122 state. It does not describe the current local branch or prove a present deployment. See `TESTING.md` and `COMPLETION_LEDGER.md` for bounded current-worktree evidence.
 
 ## Executive summary
 

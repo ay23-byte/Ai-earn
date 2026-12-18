@@ -2618,7 +2618,7 @@ let qaPreviewAssetsPromise = null;
 let qaStudioOpenGeneration = 0;
 const qaPreviewReadyWaiters = new Map();
 const qaPreviewResultsWaiters = new Map();
-const QA_PREVIEW_RUNTIME_HASH = "sha256-VZtLCmPCmfP1J9sUcgWhe64zNyMCoHu9QvcvpyBkTWE=";
+const QA_PREVIEW_RUNTIME_HASH = "sha256-Eqz7QHpUCXn5aLzXnGgUzT1hrvBFm9lTM++WD+ddRIg=";
 const QA_PREVIEW_CSS_HASH = "sha256-ExLjijXKEdYrz92TpOmCa6bGTMSAQJz3rqzpEm4u34c=";
 
 function qaCancelPendingPreviewWork() {
@@ -2789,6 +2789,63 @@ function qaRenderPreviewRoute(routePath) {
   }
 }
 
+function qaBrowserEvidenceBinding(model) {
+  const qa = model && model.qa_report && typeof model.qa_report === "object" ? model.qa_report : {};
+  const binding = {
+    specification_revision_id: model?.specification_revision_id,
+    specification_revision_hash: model?.specification_revision_hash,
+    package_sha256: qa.package_sha256,
+  };
+  if (Object.values(binding).some((value) => typeof value !== "string" || !value.trim())) {
+    throw new Error("The exact job, specification revision, or package digest is unavailable; reload Product QA.");
+  }
+  if (!/^[0-9a-f]{64}$/.test(binding.specification_revision_hash) || !/^[0-9a-f]{64}$/.test(binding.package_sha256)) {
+    throw new Error("The current specification or package digest is malformed; reload Product QA.");
+  }
+  return binding;
+}
+
+async function qaRecordAndReadBrowserEvidence(jobId, model, checks, observationSource) {
+  const endpoint = "/api/v1/workspace/factory/jobs/" + encodeURIComponent(jobId) + "/browser-qa";
+  const binding = qaBrowserEvidenceBinding(model);
+  const allowedSources = new Set(["sandboxed_data_preview", "generated_application_chromium", "manual_owner_review"]);
+  if (!allowedSources.has(observationSource)) throw new Error("A supported owner-claimed browser evidence source is required.");
+  await apiJson(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": apiState.csrf, "Idempotency-Key": liveIdempotencyKey() },
+    body: JSON.stringify({ checks, screenshots: [], ...binding, observation_source: observationSource }),
+  });
+  const readback = await apiJson(endpoint);
+  const evidence = readback && readback.evidence;
+  const review = evidence && evidence.browser_review;
+  if (
+    !evidence
+    || evidence.job_id !== jobId
+    || evidence.specification_revision_id !== binding.specification_revision_id
+    || evidence.specification_revision_hash !== binding.specification_revision_hash
+    || evidence.package_sha256 !== binding.package_sha256
+    || !review
+    || review.job_id !== jobId
+    || review.specification_revision_id !== binding.specification_revision_id
+    || review.specification_revision_hash !== binding.specification_revision_hash
+    || review.package_sha256 !== binding.package_sha256
+    || review.observation_source !== observationSource
+    || !String(review.evidence_note || "").toLowerCase().includes("owner-claimed")
+    || !Array.isArray(evidence.checks)
+  ) {
+    throw new Error("Persisted browser QA evidence did not read back against the exact job, revision, and package.");
+  }
+  const savedById = new Map(evidence.checks.map((item) => [item.id, item]));
+  for (const check of checks) {
+    const saved = savedById.get(check.id);
+    const failure = check.status === "failed" ? String(check.failure_details || "") : "";
+    if (!saved || saved.status !== check.status || saved.evidence !== check.evidence || saved.failure_details !== failure) {
+      throw new Error("Persisted browser QA observations did not match the submitted check results.");
+    }
+  }
+  return evidence;
+}
+
 function qaRenderHumanReview(model) {
   const host = $("productQaHumanReview");
   if (!host) return;
@@ -2802,6 +2859,20 @@ function qaRenderHumanReview(model) {
     return;
   }
   const qa = model.qa_report || {};
+  let binding;
+  try { binding = qaBrowserEvidenceBinding(model); }
+  catch (_) {
+    host.append(qaNode("p", "qa-notice", "Owner review is unavailable because the exact job, approved revision, or package digest is missing."));
+    return;
+  }
+  host.append(qaNode(
+    "p",
+    "muted qa-binding-identity",
+    "Exact review binding · job " + jobId
+      + " · approved revision " + binding.specification_revision_id
+      + " · revision SHA-256 " + binding.specification_revision_hash
+      + " · package SHA-256 " + binding.package_sha256,
+  ));
   const reviewCheck = (Array.isArray(qa.tests) ? qa.tests : []).find((item) => item.id === "human_review_plan");
   if (reviewCheck?.status === "passed") {
     host.append(qaItem("Owner human-review sign-off", "passed", reviewCheck.evidence, "", ""));
@@ -2839,11 +2910,7 @@ function qaRenderHumanReview(model) {
     if (!form.reportValidity() || !confirm.checked || !qaStudioViewIsCurrent(generation, model, jobId)) return;
     const checks = [{ id: "human_review_plan", status: "passed", evidence: note.value.trim().slice(0, 200), failure_details: "" }];
     try {
-      await apiJson("/api/v1/workspace/factory/jobs/" + encodeURIComponent(jobId) + "/browser-qa", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": apiState.csrf, "Idempotency-Key": liveIdempotencyKey() },
-        body: JSON.stringify({ checks, screenshots: [] }),
-      });
+      await qaRecordAndReadBrowserEvidence(jobId, model, checks, "manual_owner_review");
       if (!qaStudioViewIsCurrent(generation, model, jobId)) return;
       showToast("Owner review evidence recorded for the exact approved revision.", "success");
       await Promise.all([openProductQaStudio(jobId), refreshEarnOsEngines()]);
@@ -2861,7 +2928,13 @@ async function qaRenderStudio(model) {
   const acceptanceGate = qa.acceptance_gate || {};
   const browserGate = qa.browser_gate || {};
   studio.hidden = false;
-  setText("productQaStudioRevision", "Job " + model.job_id + " · revision " + model.specification_revision_id + " · SHA-256 " + String(model.specification_revision_hash || "").slice(0, 16) + "…");
+  setText(
+    "productQaStudioRevision",
+    "Job " + model.job_id
+      + " · approved revision " + model.specification_revision_id
+      + " · revision SHA-256 " + String(model.specification_revision_hash || "not recorded")
+      + " · package SHA-256 " + String(qa.package_sha256 || "not recorded"),
+  );
   const summary = $("productQaStudioSummary");
   if (summary) {
     summary.replaceChildren();
@@ -3015,11 +3088,7 @@ async function runProductPreviewBrowserChecks() {
     throw new Error("The isolated preview returned malformed browser evidence.");
   }
   try {
-    await apiJson("/api/v1/workspace/factory/jobs/" + encodeURIComponent(jobId) + "/browser-qa", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-CSRF-Token": apiState.csrf, "Idempotency-Key": liveIdempotencyKey() },
-      body: JSON.stringify({ checks, screenshots: [] }),
-    });
+    await qaRecordAndReadBrowserEvidence(jobId, model, checks, "sandboxed_data_preview");
   } catch (error) {
     if (!qaStudioViewIsCurrent(generation, model, jobId)) return;
     throw error;
@@ -3315,10 +3384,15 @@ async function refreshEarnOsEngines() {
     jobsEl.innerHTML = jobs.length
       ? jobs.map((j) => {
           const qa = j.qa_report || {};
+          const revisionId = String(qa.specification_revision_id || "");
+          const revisionHash = String(qa.specification_revision_hash || "");
+          const packageSha256 = String(qa.package_sha256 || "");
+          const downloadLabel = "Download job " + j.id + ", approved revision " + revisionId
+            + ", revision SHA-256 " + revisionHash + ", package SHA-256 " + packageSha256;
           const checks = Array.isArray(qa.checks)
             ? qa.checks.map((c) => escapeHtml((c.name || "check") + ":" + (c.passed ? "ok" : "fail"))).join(", ")
             : "";
-          const qaStatus = qa.passed ? "QA PASSED" : qa.status === "pending_browser" ? "SERVER + ACCEPTANCE PASSED · PREVIEW BROWSER QA PENDING" : qa.status === "pending_review" ? "OWNER REVIEW PENDING" : qa.qa_version === 2 ? "QA FAILED / UNVERIFIED" : "QA NOT RUN";
+          const qaStatus = qa.passed ? "QA PASSED" : qa.status === "pending_browser" ? "SERVER + ACCEPTANCE PASSED · PREVIEW BROWSER QA PENDING" : qa.status === "pending_review" ? (qa.server_passed === true ? "SERVER QA PASSED · " : "") + (qa.browser_gate && qa.browser_gate.status === "not_run" ? "PREVIEW BROWSER QA NOT RUN · " : "") + "ACCEPTANCE / OWNER REVIEW PENDING" : qa.qa_version === 2 ? "QA FAILED / UNVERIFIED" : "QA NOT RUN";
           return '<article class="live-record"><div class="live-record-main"><strong>' + escapeHtml(j.product_type) + " · " + escapeHtml(j.stage) + "</strong>" +
             "<small>Status: " + escapeHtml(j.status) + " · Attempts: " + escapeHtml(String(j.attempts || 0)) + " · " + escapeHtml(qaStatus) + "</small>" +
             (checks || j.error_detail
@@ -3326,6 +3400,9 @@ async function refreshEarnOsEngines() {
               : "") +
             "</div>" +
             '<div class="live-record-actions">' +
+            (j.stage === "generation_queued" && j.status === "queued" && j.has_package === false
+              ? '<button type="button" class="button primary" data-job-act="run" data-job-id="' + escapeHtml(j.id) + '" data-job-stage="' + escapeHtml(j.stage) + '" data-job-status="' + escapeHtml(j.status) + '">Start build</button>'
+              : "") +
             (j.has_package
               ? '<button type="button" class="button primary" data-job-qa-open="' + escapeHtml(j.id) + '">Open Preview &amp; QA Studio</button>'
               : "") +
@@ -3333,7 +3410,7 @@ async function refreshEarnOsEngines() {
               ? '<button type="button" class="button ghost" data-job-act="verify" data-job-id="' + escapeHtml(j.id) + '">Verify ZIP</button>'
               : "") +
             (j.has_package
-              ? '<a class="button ghost" href="/api/v1/workspace/factory/jobs/' + encodeURIComponent(j.id) + '/download" download>Download ZIP</a>'
+              ? '<a class="button ghost" href="/api/v1/workspace/factory/jobs/' + encodeURIComponent(j.id) + '/download" download data-job-download="' + escapeHtml(j.id) + '" data-job-revision-id="' + escapeHtml(revisionId) + '" data-job-revision-hash="' + escapeHtml(revisionHash) + '" data-package-sha256="' + escapeHtml(packageSha256) + '" aria-label="' + escapeHtml(downloadLabel) + '">Download exact QA-bound ZIP</a>'
               : "") +
             "</div></article>";
         }).join("")
@@ -3440,9 +3517,13 @@ async function refreshEarnOsEngines() {
   const agentSelect = $("orchAgentSelect");
   if (agentSelect && agentsRes && Array.isArray(agentsRes.agents) && agentsRes.agents.length) {
     const prevVal = agentSelect.value;
-    agentSelect.innerHTML = agentsRes.agents.map((a) =>
-      '<option value="' + escapeHtml(a.agent_name) + '">' + escapeHtml(a.role || a.agent_name) + " (" + escapeHtml(a.tier) + ")</option>"
-    ).join("");
+    agentSelect.innerHTML = agentsRes.agents.map((a) => {
+      const unavailable = a.execution_semantics === "consent_only_no_action"
+        ? " · consent only; no action"
+        : (a.execution_available === false ? " · not implemented" : "");
+      return '<option value="' + escapeHtml(a.agent_name) + '">' + escapeHtml(a.role || a.agent_name) +
+        " (" + escapeHtml(a.tier) + escapeHtml(unavailable) + ")</option>";
+    }).join("");
     if (prevVal && [...agentSelect.options].some((o) => o.value === prevVal)) agentSelect.value = prevVal;
   }
 
@@ -3474,7 +3555,7 @@ async function refreshEarnOsEngines() {
             "<small>Status: " + escapeHtml(r.status) + retryMeta + (r.error_detail ? " · " + escapeHtml(r.error_detail) : "") + "</small></div>" +
             '<div class="live-record-actions">' +
             (r.status === "approval_required"
-              ? '<button type="button" class="button primary" data-orch-approve="' + escapeHtml(r.id) + '" data-orch-token="' + escapeHtml(r.approval_token || "") + '">Approve consequential run</button>' +
+              ? '<button type="button" class="button primary" data-orch-approve="' + escapeHtml(r.id) + '" data-orch-token="' + escapeHtml(r.approval_token || "") + '">Record consent (no execution)</button>' +
                 '<button type="button" class="button ghost" data-orch-cancel="' + escapeHtml(r.id) + '">Cancel</button>'
               : "") +
             (canRetry
@@ -3537,6 +3618,23 @@ async function refreshEarnOsEngines() {
     ];
     if (rows.length) intEl.innerHTML = rows.join("");
   }
+}
+
+function agentDispatchNotice(run) {
+  const status = run && typeof run.status === "string" ? run.status : "";
+  if (!status) return { message: "Agent dispatch returned no run status.", type: "error" };
+  if (status === "approval_required") {
+    return { message: "Approval required. The run is awaiting consent; no action was executed.", type: "info" };
+  }
+  if (status === "completed") return { message: "Agent run completed.", type: "success" };
+  if (status === "failed") {
+    const detail = typeof run.error_detail === "string" && run.error_detail.trim()
+      ? ": " + run.error_detail.trim()
+      : ".";
+    return { message: "Agent run failed" + detail, type: "error" };
+  }
+  if (status === "blocked_emergency") return { message: "Agent run blocked by emergency stop.", type: "error" };
+  return { message: "Agent run status: " + status + ".", type: "info" };
 }
 
 function initEarnOsEngines() {
@@ -3804,6 +3902,44 @@ function initEarnOsEngines() {
       const btn = e.target.closest("[data-job-act]");
       if (!btn || !apiState.account) return;
       const act = btn.dataset.jobAct;
+      if (act === "run") {
+        const jobId = btn.dataset.jobId || "";
+        if (
+          !jobId
+          || btn.dataset.jobStage !== "generation_queued"
+          || btn.dataset.jobStatus !== "queued"
+        ) return;
+        const confirmation = "Start build for Product Factory job " + jobId + "? This runs generation and server-side QA for the already-approved specification revision. It does not approve the product for sale, publish it, or export it.";
+        if (!window.confirm(confirmation)) return;
+        btn.disabled = true;
+        btn.textContent = "Starting build…";
+        try {
+          const result = await apiJson("/api/v1/workspace/factory/jobs/" + encodeURIComponent(jobId) + "/run", {
+            method: "POST",
+            headers: hdrs(),
+            body: "{}",
+          });
+          const job = result && result.job ? result.job : {};
+          if (job.id !== jobId) throw new Error("The build response did not match the selected factory job.");
+          const qa = job.qa_report && typeof job.qa_report === "object" ? job.qa_report : {};
+          if (job.stage === "quality_review" && qa.server_passed === true) {
+            const pending = [];
+            if (qa.browser_gate && qa.browser_gate.status === "not_run") pending.push("preview browser QA has not run");
+            else if (qa.status === "pending_browser") pending.push("preview browser QA remains pending");
+            if (qa.status === "pending_review") pending.push("acceptance and owner review remain pending");
+            else if (qa.status === "pending_browser") pending.push("owner review remains pending");
+            showToast("Build completed; server-side QA passed. " + (pending.length ? pending.join("; ") + "." : "See Product QA Studio for the current review state."), "success");
+          } else {
+            showToast("Build did not pass server-side QA. Review this job's checks before taking further action.", "error");
+          }
+          await refreshEarnOsEngines();
+        } catch (err) {
+          showToast(err.message, "error");
+          btn.disabled = false;
+          btn.textContent = "Start build";
+        }
+        return;
+      }
       if (act !== "verify") return;
       try {
         await apiJson("/api/v1/workspace/factory/jobs/" + encodeURIComponent(btn.dataset.jobId) + "/" + encodeURIComponent(act), {
@@ -4077,12 +4213,13 @@ function initEarnOsEngines() {
       try { payloadObj = JSON.parse($("orchPayloadInput").value || "{}"); }
       catch (_) { showToast("Invalid payload JSON.", "error"); return; }
       try {
-        await apiJson("/api/v1/workspace/agents/run", {
+        const result = await apiJson("/api/v1/workspace/agents/run", {
           method: "POST",
           headers: hdrs(),
           body: JSON.stringify({ agent_name: $("orchAgentSelect").value, payload: payloadObj }),
         });
-        showToast("Agent dispatched.", "success");
+        const notice = agentDispatchNotice(result && result.run);
+        showToast(notice.message, notice.type);
         await refreshEarnOsEngines();
       } catch (err) { showToast(err.message, "error"); }
     });
@@ -4160,7 +4297,7 @@ function initEarnOsEngines() {
             headers: hdrs(),
             body: JSON.stringify({ approval_token: btn.dataset.orchToken }),
           });
-          showToast("Consequential agent run approved.", "success");
+          showToast("Consent recorded. No agent action was executed.", "success");
           await refreshEarnOsEngines();
         } catch (err) { showToast(err.message, "error"); }
       } else if (cancelBtn) {

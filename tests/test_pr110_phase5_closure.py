@@ -24,12 +24,60 @@ class TestPhase5ReleaseGate(unittest.TestCase):
     def test_evaluate_phase5_closure_passes_on_repo(self) -> None:
         report = evaluate_phase5_closure()
         self.assertTrue(report["ok"], json.dumps(report, indent=2))
-        self.assertEqual(report["checks"]["schema_parity"]["schema_version"], 36)
+        # v39 adds two owner-scoped lifecycle tables and their RLS policies.
+        # Keep exact counts so PostgreSQL parity drift cannot be absorbed by a range.
+        self.assertEqual(report["checks"]["schema_parity"]["schema_version"], 39)
         self.assertEqual(report["checks"]["schema_parity"]["auth_tables"], 4)
-        self.assertEqual(report["checks"]["schema_parity"]["state_tables"], 86)
+        self.assertEqual(report["checks"]["schema_parity"]["state_tables"], 90)
+        self.assertEqual(report["checks"]["schema_parity"]["rls_tables"], 88)
+        self.assertEqual(
+            report["checks"]["phase5_artifacts"]["total_required"],
+            len(REQUIRED_PHASE5_PATHS),
+        )
+        self.assertEqual(len(REQUIRED_PHASE5_PATHS), len(set(REQUIRED_PHASE5_PATHS)))
         self.assertTrue(report["checks"]["live_payments_gate"]["live_blocked"])
         self.assertFalse(report["checks"]["live_payments_gate"]["live_ready"])
         self.assertEqual(report["checks"]["phase5_artifacts"]["missing"], [])
+        self.assertTrue(
+            {
+                "ai_earn/backup.py",
+                "ai_earn/storage/sqlite_backend.py",
+                "tests/test_pr104_storage_abstraction.py",
+                "ai_earn/doctor_cli.py",
+                "tests/test_doctor_cli.py",
+                "tests/test_state_storage.py",
+                "tests/test_recovery_drill.py",
+                "tests/test_state_recovery_comparison.py",
+                "tests/test_state_crash_recovery.py",
+                "tests/test_pr121_e2e_journeys_and_schema_parity.py",
+                "ai_earn/worker/backup.py",
+                "tools/sqlite_worker_backup.py",
+                "tests/test_sqlite_worker_backup.py",
+                "tools/phase5_release_gate.py",
+                "tools/release_bundle.py",
+                "tools/launch_readiness.py",
+                "ai_earn/production_readiness.py",
+                "tools/production_deploy_gate.py",
+                "tools/security_verification.py",
+                "tools/security_check.py",
+                "tests/test_pr110_phase5_closure.py",
+                "tests/test_pr111_production_deployment.py",
+                "tests/test_pr113_security_pentest_readiness.py",
+                "tests/test_pr114_launch_readiness.py",
+                "tests/test_pr115_release_bundle.py",
+                "tests/test_production_readiness.py",
+                "ai_earn/lifecycle_states.py",
+                "ai_earn/migrations/v37.py",
+                "ai_earn/migrations/v38.py",
+                "ai_earn/migrations/v39.py",
+                "ai_earn/worker/__init__.py",
+                "tests/test_migration_modules.py",
+                "tests/test_pr105_postgres_persistence.py",
+                "tests/test_state_migration_v37.py",
+                "tests/test_state_migration_v38.py",
+                "tests/test_state_migration_v39.py",
+            }.issubset(REQUIRED_PHASE5_PATHS)
+        )
         self.assertTrue(report["checks"]["workflow_gates"]["ok"])
         self.assertEqual(release_gate_cli(["--json"]), 0)
 

@@ -1,12 +1,15 @@
-# Backup and Recovery — Ai-earn (2026-12-10, schema v36 candidate)
+# Backup and Recovery — Ai-earn (schema v39; single-store scope and operational limits)
 
-**Status:** Experimental, local SQLite + Cloud PostgreSQL/S3 PITR. No auto-repair. **Do not delete or overwrite files blindly.** M15 adds `health --with-backups` and a disposable restore drill; Phase 5 adds `tools/postgres_backup_drill.py` and S3 versioning recovery.
+> **Latest repository-status correction — session date 2026-12-11; raw GitHub metadata 2026-12-18:** PR #146 merged the schema-v39 and SQLite worker-companion backup scope; remote `main` is `01d679e27ea3b7ca13f952780785f7d46ee32045`. The v38 reference below is the pre-merge checkpoint and remains true only for PR #145's earlier candidate. The worker companion-file copy is separate from auth/state/artifact/workspace stores; no coordinated multi-store backup or real-data restore drill is established. Post-merge disposable Cloud Staging restore checks passed, but they are not an operational restore or proof of deployment. Raw merge timestamps conflict with the supplied session date; see [`MAIN_CI_EVIDENCE.md`](MAIN_CI_EVIDENCE.md).
+
+**Historical pre-PR-146 status snapshot:** Experimental, local SQLite + Cloud PostgreSQL/S3 recovery. No auto-repair. **Do not delete or overwrite files blindly.** M15 introduced the local health/restore checks; Phase 5 added `tools/postgres_backup_drill.py` and S3 versioning recovery. At that checkpoint, the mixed local worktree's SQLite state guidance was v39 while fetched `origin/main` and Feature 006 PR #145's exact candidate were v38. The local tests did not attest PR #145 or a live managed-service recovery. Local worker and development-engine companion stores require separate handling below.
 
 ## What is backed up
 
 - **Auth DB:** `AI_EARN_AUTH_DB` (`auth.sqlite3`) – single account expected; `recovery_hash` rotation on `replace_recovery_code`/`recover`.
-- **State DB:** `AI_EARN_STATE_DB` (`state.sqlite3`, v1→v36) plus 35 `before-v*.sqlite3` backups (`before-v2.sqlite3` … `before-v36.sqlite3`) created by `tracker init`/`migrate_to_v*`. The v35 AI execution ledger and v36 distribution/deployment records are in this database.
-- **Development engine:** When AI Development tools are enabled, `AI_EARN_DEV_STATE_DB` and `AI_EARN_DEV_WORKSPACE_ROOT` contain separate project/job metadata and workspace files. They are not included in the main StateStorage backup, export, or account-deletion flow. Back up and protect them separately; this candidate does not provide a coordinated restore/deletion drill for these companion paths.
+- **State DB:** `AI_EARN_STATE_DB` (`state.sqlite3`, v1→v39 in the mixed local worktree) plus 38 `before-v*.sqlite3` backups (`before-v2.sqlite3` … `before-v39.sqlite3`) created by `tracker init`/`migrate_to_v*`. The v35 AI execution ledger, v36 distribution/deployment records, v37 fit-acknowledgment event, v38 generation/attempt ledgers, and v39 product lifecycle snapshot/event ledgers are in this database. At the pre-merge checkpoint, PR #145's exact Feature 006 candidate and fetched main were v38, with 37 backups; PR #146 later merged v39, so v39 is now on remote main. Do not confuse the historical #145 candidate with current main.
+- **SQLite CloudWorker companion DB:** When `CloudWorker` is backed by SQLite, it stores `agent_schedules` and `worker_jobs` in `AI_EARN_STATE_DB` with the suffix `.worker.sqlite3` (for example, `state.sqlite3` → `state.worker.sqlite3`). This database is not part of the main state migration-backup count or main StateStorage backup. `tools/sqlite_worker_backup.py` provides a verified, owner-private copy/restore-to-new-path operation. It is separate from and not atomically coordinated with the state DB, auth DB, or artifact store.
+- **Development engine:** When AI Development tools are enabled, `AI_EARN_DEV_STATE_DB` and `AI_EARN_DEV_WORKSPACE_ROOT` contain separate project/job metadata and workspace files. They are not included in the main StateStorage backup, export, or account-deletion flow. Back up and protect them separately; there is not yet a coordinated restore/deletion drill for these paths.
 - **Snapshots:** `dashboard-snapshot-*.json` beside state DB (counts only, no titles/tokens; 1 MB cap; never overwrite).
 
 ## How backups are made (current code)
@@ -17,7 +20,14 @@
   3. `source.backup(destination)` (SQLite online backup), verifies destination.
   4. Leaves partial file on failure for inspection; never replaces.
 - **Migrations:** `migrate_to_vN` does `backup_to` **while holding write lock**, then DDL, then verification, all in one `transaction`. New files start at v1.
-- **Health backup check:** `python -m ai_earn health --json --with-backups` reports `backups: {count, expected:35, status:ok|incomplete}` for a fresh v36 database when state is `ok`; otherwise `not_checked`.
+- **Health backup check:** `python -m ai_earn health --json --with-backups` reports `backups: {count, expected:38, status:ok|incomplete}` for a fresh v39 database when state is `ok`; otherwise `not_checked`. The expected count is derived from `LATEST_SCHEMA_VERSION - 1`, not a hard-coded release number. This check covers only the main state migration chain, not the worker companion DB or artifact/workspace files.
+- **SQLite worker copy:** stop the API and worker before taking a coordinated local backup. Then copy/verify the worker DB to a new private path:
+  ```sh
+  python -m tools.sqlite_worker_backup --state-db "$AI_EARN_STATE_DB" \
+    --destination "$AI_EARN_STATE_DB.worker-backup.sqlite3" --confirm
+  python -m tools.sqlite_worker_backup --verify "$AI_EARN_STATE_DB.worker-backup.sqlite3"
+  ```
+  For a restore drill, use `--source <verified-worker-copy> --destination <new-private-path> --confirm`; never restore over an existing worker DB. Restore the main state, worker DB, auth DB, and artifact set from the same quiesced backup window before restarting services. The tool verifies SQLite `quick_check`, foreign keys, required worker tables/columns, row counts, and SHA-256 for that file only; it does not prove consistency with other stores. PostgreSQL worker tables use the PostgreSQL PITR/restore drill instead.
 
 ## How restores work (manual, human-approved)
 
@@ -44,41 +54,45 @@
 - `python -m ai_earn doctor --check-stale` / `python -m ai_earn doctor --check-stale --json` / `AI_EARN_AUTH_BACKUP=/path/to/backup.sqlite3 python -m ai_earn health --json` — read-only stale check comparing `auth_audit MAX(occurred_at)` between primary `AI_EARN_AUTH_DB` and backup `AI_EARN_AUTH_BACKUP` (also `AI_EARN_STATE_BACKUP` for state). Returns `stale` when backup older (requires `replace_recovery_code` + session revocation), `ok` when current, `not_checked` when no backup path.
 - JSON never contains passwords, tokens, or recovery codes.
 
-## Recovery drills (M15, disposable)
+## Recovery drills (disposable)
 
-- Temp DBs + `os._exit` before/after commit (already in `test_state_crash_recovery`, `test_task_queue`, `test_task_workflows`, `test_durable_sandbox_payments`, `test_health`), plus `compare_snapshot` divergent tests.
-- **Manual drill on disposable copy (M15 runbook):**
+- Temp DBs + `os._exit` before/after commit are covered by `test_state_crash_recovery`, `test_task_queue`, `test_task_workflows`, `test_durable_sandbox_payments`, and `test_health`, plus divergent `compare_snapshot` tests. The dedicated SQLite worker-store copy/restore behavior is covered by `tests/test_sqlite_worker_backup.py`.
+- **Manual coordinated local copy drill:** stop every API/worker process first. Use a private disposable directory and SQLite's online-backup APIs for live DB files; copy the migration chain only after quiescing the application. This example deliberately verifies a copy and does not replace live data:
   ```sh
-  # POSIX
   tmp=$(mktemp -d) && chmod 700 "$tmp"
-  cp "$AI_EARN_STATE_DB" "$tmp/state.sqlite3"
-  cp "$AI_EARN_AUTH_DB" "$tmp/auth.sqlite3"
+  AI_EARN_DRILL_DIR="$tmp" python -c "import os; from pathlib import Path; from ai_earn.state_storage import StateStorage; StateStorage(Path(os.environ['AI_EARN_STATE_DB']), create=False).backup_to(Path(os.environ['AI_EARN_DRILL_DIR'])/'state.sqlite3', confirmed=True)"
+  AI_EARN_DRILL_DIR="$tmp" python -c "import os; from pathlib import Path; from ai_earn.backup import create_auth_backup; create_auth_backup(Path(os.environ['AI_EARN_AUTH_DB']), Path(os.environ['AI_EARN_DRILL_DIR'])/'auth.sqlite3', confirmed=True)"
+  python -m tools.sqlite_worker_backup --state-db "$AI_EARN_STATE_DB" \
+    --destination "$tmp/state.worker.sqlite3" --confirm
+  for f in "$(dirname "$AI_EARN_STATE_DB")"/before-v*.sqlite3; do
+    [ -f "$f" ] && cp -- "$f" "$tmp/"
+  done
   AI_EARN_AUTH_DB="$tmp/auth.sqlite3" AI_EARN_STATE_DB="$tmp/state.sqlite3" python -m ai_earn health --json --with-backups
   AI_EARN_AUTH_DB="$tmp/auth.sqlite3" AI_EARN_STATE_DB="$tmp/state.sqlite3" python -m ai_earn doctor --json
-  # Verify backup chain
-  ls -1 "$tmp"/before-v*.sqlite3 2>/dev/null | wc -l  # expect 29 after fresh init (LATEST 30)
-  # Exercise backup_to to new path (never overwrites)
-  python -c "from pathlib import Path, os; from ai_earn.state_storage import StateStorage; s=StateStorage(Path(os.environ['AI_EARN_STATE_DB']), create=False); s.backup_to(Path(os.environ['AI_EARN_STATE_DB']+'.bak2'), confirmed=True)"
-  AI_EARN_AUTH_DB="$tmp/auth.sqlite3" AI_EARN_STATE_DB="$tmp/state.sqlite3.bak2" python -m ai_earn health --json
+  python -m tools.sqlite_worker_backup --verify "$tmp/state.worker.sqlite3"
+  # Restore/copy drill to new names only; never overwrite an existing DB.
+  python -m tools.sqlite_worker_backup --source "$tmp/state.worker.sqlite3" \
+    --destination "$tmp/restored.worker.sqlite3" --confirm
+  python -m tools.sqlite_worker_backup --verify "$tmp/restored.worker.sqlite3"
   rm -rf "$tmp"
   ```
-  Windows PowerShell equivalent uses `Join-Path $env:TEMP` + `python -c` with `pathlib`.
-- **CI drill:** `tests/test_health.py` (9 tests) does the same on `TemporaryDirectory` with `StateStorage(..., create=True)` → `migrate_to_v30` → `health` + `health --with-backups` + `backup_to(new_path)` verification.
-- Real-data recovery remains unverified; no existing user DB has been migrated (per `PHASE_STATUS.md`).
+  On Windows, use a fresh directory created by `create_private_directory`, invoke the same Python entrypoints from PowerShell, and retain its protected ACL. Do not use `cp`/`Copy-Item` for active SQLite DB files. The exercise above does not include local artifacts or development-engine databases/workspaces; those require separate coordinated copies. A passing local drill is not a real-data or managed-service restore.
+- **CI and local checks:** `tests/test_health.py` covers the main StateStorage health/backup contract; migration-v37/v38/v39 tests cover migration behavior; `tests/test_sqlite_worker_backup.py` covers companion-store backup/restore-copy, private modes, integrity, and no-overwrite behavior. PR #146 merged the scoped v39/worker-backup implementation; its exact-head acceptance group passed **15 tests, no skips**, and the post-merge PostgreSQL/RLS gate passed. The earlier mixed-worktree P0.3 group passed **11 tests, no skips** (4.645s) and is retained as historical local evidence. These checks do not establish a real-data or coordinated multi-store restore drill.
+- Real-data recovery remains unverified; no existing user DB, Windows ACL, or managed PostgreSQL restore has been independently validated here.
 
 ## Retention & encryption (P0-3, 2026-11-17)
 
-- **Chain forever:** Keep `before-v*.sqlite3` forever until explicit user deletion; they are the migration audit trail (29 files for LATEST 30). Git ignores `*.sqlite3*` so they never commit. `prune_backups()` and `list_prunable_backups()` never return this chain — defense in depth even if a `*.backup-*` glob matched.
+- **Chain forever:** Keep `before-v*.sqlite3` forever until explicit user deletion; they are the migration audit trail (`LATEST_SCHEMA_VERSION - 1`, currently 38 files for the mixed worktree's v39). Git ignores `*.sqlite3*` so they never commit. `prune_backups()` and `list_prunable_backups()` never return this chain — defense in depth even if a `*.backup-*` glob matched.
 - **Ephemeral prunable set:** Only `*.backup-*`, `*.bak`, `*.bak.*`, and `dashboard-snapshot-*.json` are prunable. `state.sqlite3` / `auth.sqlite3` and encrypted `*.enc`/`*.age` are never pruned automatically.
 - **Never auto-delete:** No automatic deletion on init/migration/health. User runs dry-run first:
   ```python
   from pathlib import Path
   from ai_earn.backup import prune_backups, backup_retention_status
-  backup_retention_status(Path("/private/dir"))  # chain 29 expected, prunable counts
+  backup_retention_status(Path("/private/dir"))  # chain LATEST_SCHEMA_VERSION - 1 expected (currently 38 locally)
   prune_backups(Path("/private/dir"), keep=7, dry_run=True)   # review would_delete
   prune_backups(Path("/private/dir"), keep=7, dry_run=False, confirmed=True)  # actually delete oldest
   ```
-  `keep=29+7` mental model: 29 chain (protected forever) + 7 newest ephemeral kept; `prune_backups(keep=7)` keeps 7 ephemeral newest, oldest deleted. `prune_backups` never overwrites, requires `confirmed=True` when `dry_run=False`, and refuses to delete chain/main DBs.
+  The protected local v39 chain contains `LATEST_SCHEMA_VERSION - 1` files (currently 38); `prune_backups(keep=7)` keeps the 7 newest ephemeral copies, deleting only older ephemeral files. `prune_backups` never overwrites, requires `confirmed=True` when `dry_run=False`, and refuses to delete the migration chain/main DBs.
 - **Plaintext until vault:** `dashboard-snapshot-*.json` + `*.sqlite3` and `*.backup-*` remain plaintext 0600 (POSIX) / explicit ACL (Windows) until age/libsodium or OS keychain approved. Do not store backups on shared/synced drives.
 - **STUB authenticated encryption (stdlib only, NOT production-grade):** `ai_earn.backup.encrypt_backup(path, key=bytes, confirmed=True)` and `decrypt_backup(enc_path, dest, key=...)` provide an HMAC-SHA256 authenticated, PBKDF2-derived keystream wrapper so disposable drills can prove `backup_to -> encrypt (.enc/.age) -> decrypt -> StateStorage verify / integrity_check` without new deps. Never logs keys, never overwrites, 50 MB cap. Real deployment must replace with `age` or `libsodium sealed box` + OS keychain (`AI_EARN_BACKUP_KEY_{key_id}` or `AI_EARN_BACKUP_KEY` env, 32..256 chars via `secrets.validate_secret`). Alternate `suffix=".age"` accepted for docs parity.
   ```python
@@ -129,7 +143,7 @@ When running in cloud/staging mode (`AI_EARN_STORAGE_BACKEND=postgres`, `AI_EARN
 - **Private S3 Versioning & Retention:** Enable bucket versioning and `BlockPublicAcls` / `BlockPublicPolicy` on `AI_EARN_S3_BUCKET` so object deletions or overwrites can be rolled back to the matching database PITR timestamp.
 - **Automated Backup & Restore Verification Drill (`tools/postgres_backup_drill.py`):**
   ```sh
-  # Readiness check (WAL level, schema v36, FORCE ROW LEVEL SECURITY across all tenant tables)
+  # Readiness check (WAL level, schema version from the selected checkout—v39 on current main/PR #146; v38 only on historical PR #145 candidate—FORCE ROW LEVEL SECURITY across tenant tables)
   AI_EARN_POSTGRES_DSN="postgresql://postgres:...@host:5432/ai_earn_staging" \
     python -m tools.postgres_backup_drill --json
 

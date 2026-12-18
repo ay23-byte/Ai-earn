@@ -9,6 +9,25 @@ from typing import Any, Iterator
 from .backend import AuthStoreProtocol, StateStoreProtocol, schema_version, table_columns
 
 
+def sqlite_quick_check(connection: Any) -> tuple[str, ...]:
+    """Run SQLite's quick structural check through the SQLite storage boundary."""
+    return tuple(str(row[0]) for row in connection.execute("PRAGMA quick_check").fetchall())
+
+
+def sqlite_has_foreign_key_violations(connection: Any) -> bool:
+    """Return whether SQLite reports a foreign-key violation."""
+    return connection.execute("PRAGMA foreign_key_check").fetchone() is not None
+
+
+def sqlite_user_table_names(connection: Any) -> tuple[str, ...]:
+    """List user-defined SQLite tables without exposing catalog SQL to callers."""
+    rows = connection.execute(
+        "SELECT name FROM sqlite_master "
+        "WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+    ).fetchall()
+    return tuple(str(row[0]) for row in rows)
+
+
 class SqliteDatabaseBackend:
     """DatabaseBackend wrapping local AuthStorage and StateStorage instances."""
 

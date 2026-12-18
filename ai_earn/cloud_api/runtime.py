@@ -200,9 +200,17 @@ def build_cloud_app_from_env(environ: Mapping[str, str] | None = None) -> Any:
     sec = load_cloud_security_config(env)
     auth_store, state_store = create_storage_stores(env, use_pool=True)
     artifact_store = resolve_artifact_store(env)
+    from ..generation.provider_factory import generation_provider_from_env
+
+    generation_provider = generation_provider_from_env()
     obs = ObservabilityCollector()
     auth_service = AuthService(auth_store)
-    worker = CloudWorker(state_store, artifact_store=artifact_store, observability=obs)
+    worker = CloudWorker(
+        state_store,
+        artifact_store=artifact_store,
+        generation_provider=generation_provider,
+        observability=obs,
+    )
     agent_hub = LocalAgentHub(state_store)
 
     def _close_stores() -> None:
@@ -215,6 +223,7 @@ def build_cloud_app_from_env(environ: Mapping[str, str] | None = None) -> Any:
         auth_service,
         state_store,
         artifact_store=artifact_store,
+        generation_provider=generation_provider,
         worker=worker,
         agent_hub=agent_hub,
         security_config=sec,

@@ -26,14 +26,59 @@ class TestReleaseBundleAndPromotionHardening(unittest.TestCase):
         self.assertTrue(manifest["ok"])
         self.assertEqual(manifest["schema_version"], LATEST_SCHEMA_VERSION)
         self.assertEqual(manifest["postgres_parity"]["auth_tables"], 4)
-        self.assertEqual(manifest["postgres_parity"]["state_tables"], 86)
-        self.assertGreaterEqual(manifest["postgres_parity"]["rls_tables"], 84)
+        # v39 adds two owner-scoped lifecycle tables and their RLS policies.
+        self.assertEqual(manifest["postgres_parity"]["state_tables"], 90)
+        self.assertEqual(manifest["postgres_parity"]["rls_tables"], 88)
+        self.assertEqual(len(CRITICAL_RELEASE_ARTIFACTS), 151)
+        self.assertEqual(len(CRITICAL_RELEASE_ARTIFACTS), len(set(CRITICAL_RELEASE_ARTIFACTS)))
         self.assertTrue(manifest["live_blocked"])
         self.assertFalse(manifest["ready_for_public_launch"])
         self.assertIn("payment_configuration_approved", manifest["public_launch_blockers"])
         self.assertIn("operational_readiness_confirmed", manifest["public_launch_blockers"])
         self.assertEqual(manifest["missing_artifacts"], [])
         self.assertEqual(set(manifest["artifact_digests"].keys()), set(CRITICAL_RELEASE_ARTIFACTS))
+        self.assertTrue(
+            {
+                "ai_earn/migrations/v37.py",
+                "ai_earn/migrations/v38.py",
+                "ai_earn/connectors/safe_http.py",
+                "ai_earn/generation/routes.py",
+                "tests/test_safe_http.py",
+                "tools/staging_http.py",
+                "tools/audit_e2e_demo.py",
+                "tests/test_staging_http_clients.py",
+                "ai_earn/worker/backup.py",
+                "ai_earn/worker/__init__.py",
+                "ai_earn/backup.py",
+                "ai_earn/storage/sqlite_backend.py",
+                "tests/test_pr104_storage_abstraction.py",
+                "ai_earn/doctor_cli.py",
+                "tests/test_doctor_cli.py",
+                "tests/test_state_storage.py",
+                "tests/test_recovery_drill.py",
+                "tests/test_state_recovery_comparison.py",
+                "tests/test_state_crash_recovery.py",
+                "tests/test_pr121_e2e_journeys_and_schema_parity.py",
+                "docs/REQUIREMENTS.md",
+                "docs/SECURITY_REVIEW.md",
+                "tools/release_bundle.py",
+                "tools/phase5_release_gate.py",
+                "tools/launch_readiness.py",
+                "ai_earn/production_readiness.py",
+                "tools/production_deploy_gate.py",
+                "tools/security_verification.py",
+                "tools/security_check.py",
+                "tests/test_pr110_phase5_closure.py",
+                "tests/test_pr111_production_deployment.py",
+                "tests/test_pr113_security_pentest_readiness.py",
+                "tests/test_pr114_launch_readiness.py",
+                "tests/test_pr115_release_bundle.py",
+                "tests/test_production_readiness.py",
+                "tools/sqlite_worker_backup.py",
+                "tests/test_sqlite_worker_backup.py",
+                "tests/test_generation_acceptance.py",
+            }.issubset(manifest["artifact_digests"])
+        )
         self.assertEqual(len(str(manifest["bundle_digest_sha256"])), 64)
 
         verified = verify_release_manifest(manifest, expected_sha=str(manifest["git"]["commit"]))

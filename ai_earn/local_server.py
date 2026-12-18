@@ -60,14 +60,23 @@ class EarnOSHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
 
-    def __init__(self, address, handler, auth, state, metrics, dashboard_root):
+    def __init__(self, address, handler, auth, state, metrics, dashboard_root, *, generation_provider=None):
         host = address[0] if isinstance(address, tuple) and address else ""
         if host not in {"127.0.0.1", "localhost", "::1"}:
             raise ValueError("Earn OS may only bind to loopback.")
         self.auth_service = auth
         self.state_storage = state
         self.dashboard_metrics = metrics
-        self.workspace_api = WorkspaceAPI(auth, state)
+        # Resolved from the environment unless one is injected. `None` is a real
+        # answer: with no provider configured, generation answers 409 rather than
+        # silently picking a stub. A misconfiguration raises here, at startup,
+        # instead of failing on the first generation request.
+        if generation_provider is None:
+            from .generation.provider_factory import generation_provider_from_env
+
+            generation_provider = generation_provider_from_env()
+        self.generation_provider = generation_provider
+        self.workspace_api = WorkspaceAPI(auth, state, generation_provider=generation_provider)
         self.development_engine = configured_engine()
         self.ai_api = AIWorkspaceAPI(
             auth,
@@ -94,7 +103,7 @@ class EarnOSHandler(BaseHTTPRequestHandler):
         # Avoid writing request paths, query strings, account identifiers or cookies.
         sys.stderr.write("Earn OS local HTTP request handled.\n")
 
-    def _headers(self, status: int, content_type: str, length: int, extra=None):
+    def _headers(self, status: int, content_type: str, length: int, extra=None, csp=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(length))
@@ -104,7 +113,15 @@ class EarnOSHandler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
-        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'sha256-VZtLCmPCmfP1J9sUcgWhe64zNyMCoHu9QvcvpyBkTWE='; style-src 'self' 'unsafe-inline' 'sha256-ExLjijXKEdYrz92TpOmCa6bGTMSAQJz3rqzpEm4u34c='; img-src 'self' data:; connect-src 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+        # ``csp`` replaces the default rather than adding a second header: two CSP
+        # headers are combined by the browser, which would silently turn the
+        # generation routes' deliberately minimal policy into something stricter than
+        # documented -- or, worse, mask a mistake in which one applies.
+        self.send_header(
+            "Content-Security-Policy",
+            csp
+            or "default-src 'self'; script-src 'self' 'sha256-Eqz7QHpUCXn5aLzXnGgUzT1hrvBFm9lTM++WD+ddRIg='; style-src 'self' 'unsafe-inline' 'sha256-ExLjijXKEdYrz92TpOmCa6bGTMSAQJz3rqzpEm4u34c='; img-src 'self' data:; connect-src 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+        )
         for key, value in (extra or []):
             self.send_header(key, value)
         self.end_headers()
@@ -274,6 +291,47 @@ class EarnOSHandler(BaseHTTPRequestHandler):
                         self.wfile.write(payload_or_err)
                     else:
                         self._send_json(status, cast(dict, payload_or_err))
+                    return
+                if len(parts) >= 7 and parts[3] == "generation" and parts[5] == "files":
+                    # The path is one URL segment, percent-encoded by the client, so
+                    # a nested "app/api.py" needs no invented separator. routes.py
+                    # unquotes and rejects anything that re-introduces one.
+                    status, body_or_err, extra = self.server.workspace_api.generation_file(
+                        token, parts[4], parts[6] if len(parts) == 7 else "/".join(parts[6:])
+                    )
+                    if status == 200 and isinstance(body_or_err, bytes):
+                        self._headers(
+                            200,
+                            extra.get("Content-Type", "text/plain; charset=utf-8"),
+                            len(body_or_err),
+                            [("ETag", extra["ETag"])] if "ETag" in extra else [],
+                            csp=extra.get("Content-Security-Policy"),
+                        )
+                        self.wfile.write(body_or_err)
+                    else:
+                        self._send_json(status, cast(dict, body_or_err))
+                    return
+                if len(parts) == 6 and parts[3] == "generation" and parts[5] == "preview":
+                    status, body_or_err, extra = self.server.workspace_api.generation_preview(
+                        token, parts[4]
+                    )
+                    if status == 200 and isinstance(body_or_err, bytes):
+                        self._headers(
+                            200,
+                            extra.get("Content-Type", "text/html; charset=utf-8"),
+                            len(body_or_err),
+                            [
+                                (name, extra[name])
+                                for name in ("X-Preview-Session", "X-Preview-Isolation")
+                                if name in extra
+                            ],
+                            # The sandbox CSP drops scripts regardless of what the
+                            # generated application served (contracts §5).
+                            csp=extra.get("Content-Security-Policy"),
+                        )
+                        self.wfile.write(body_or_err)
+                    else:
+                        self._send_json(status, cast(dict, body_or_err))
                     return
                 if path == "/api/v1/workspace/customers/export.csv":
                     status, csv_or_err = self.server.workspace_api.customers_csv(token)

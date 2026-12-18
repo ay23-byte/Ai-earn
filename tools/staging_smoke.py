@@ -4,58 +4,30 @@
 from __future__ import annotations
 
 import argparse
-from http.cookiejar import CookieJar
 import json
 import secrets
 import sys
 import time
 from typing import Any
-from urllib.error import HTTPError
-from urllib.request import HTTPCookieProcessor, Request, build_opener
 
-
-def _request_json(
-    opener: Any,
-    method: str,
-    url: str,
-    *,
-    payload: dict[str, Any] | None = None,
-    headers: dict[str, str] | None = None,
-) -> tuple[int, dict[str, Any]]:
-    data = None if payload is None else json.dumps(payload).encode("utf-8")
-    req_headers = dict(headers or {})
-    if data is not None:
-        req_headers.setdefault("Content-Type", "application/json")
-    req = Request(url, data=data, method=method, headers=req_headers)
-    try:
-        with opener.open(req, timeout=15) as resp:
-            raw = resp.read().decode("utf-8")
-            return resp.status, json.loads(raw)
-    except HTTPError as exc:
-        raw = exc.read().decode("utf-8", errors="replace")
-        try:
-            body = json.loads(raw)
-        except Exception:
-            body = {"raw": raw}
-        return exc.code, body
-
-
-def _request_bytes(opener: Any, url: str) -> tuple[int, bytes]:
-    req = Request(url, method="GET")
-    try:
-        with opener.open(req, timeout=15) as resp:
-            return resp.status, resp.read()
-    except HTTPError as exc:
-        return exc.code, exc.read()
+from tools.staging_http import (
+    build_staging_opener,
+    origin_from_staging_base_url,
+    request_bytes as _request_bytes,
+    request_json as _request_json,
+    validate_staging_base_url,
+    validate_staging_origin,
+)
 
 
 def run_smoke(base_url: str, *, origin: str | None = None) -> dict[str, Any]:
-    base = base_url.rstrip("/")
-    eff_origin = (origin or base).rstrip("/")
+    base = validate_staging_base_url(base_url)
+    eff_origin = validate_staging_origin(origin) if origin is not None else origin_from_staging_base_url(base)
 
-    # 1. Health & readiness checks + security headers
-    opener_a = build_opener(HTTPCookieProcessor(CookieJar()))
-    opener_b = build_opener(HTTPCookieProcessor(CookieJar()))
+    # This operator-run disposable-staging client ignores ambient proxies and
+    # refuses redirects; it is not the runtime outbound transport.
+    opener_a = build_staging_opener()
+    opener_b = build_staging_opener()
 
     st, hz = _request_json(opener_a, "GET", f"{base}/healthz")
     assert st == 200 and hz["ok"] is True, f"/healthz failed: {st} {hz}"
@@ -150,6 +122,43 @@ def run_smoke(base_url: str, *, origin: str | None = None) -> dict[str, Any]:
         headers={**headers_a, "Idempotency-Key": f"sspec-approve-{suffix}"},
     )
     assert st == 200, f"Approve product specification failed: {st} {approval_response}"
+
+    # Generation is gated on the owner confirming the disclosed fit. Read the
+    # disclosure, then acknowledge exactly what it reports. The smoke must drive
+    # the real control rather than skip it, otherwise it would prove nothing
+    # about the gate it exercises.
+    st, fit_response = _request_json(
+        opener_a,
+        "GET",
+        f"{base}/api/v1/workspace/product-specifications/{specification['id']}/fit",
+        headers=headers_a,
+    )
+    assert st == 200, f"Read fit evaluation failed: {st} {fit_response}"
+    disclosed = fit_response["data"]["fit"]
+    blocking = [
+        {
+            "requirement_id": item["requirement_id"],
+            "status": item["status"],
+            "missing": item["missing"],
+        }
+        for item in disclosed["requirements"]
+        if item["status"] in ("partially_supported", "unsupported")
+    ]
+    if blocking:
+        st, ack_response = _request_json(
+            opener_a,
+            "POST",
+            f"{base}/api/v1/workspace/product-specifications/{specification['id']}/fit/acknowledge",
+            payload={
+                "revision_id": disclosed["revision_id"],
+                "content_hash": disclosed["revision_hash"],
+                "blocking_requirements": blocking,
+                "confirmed": True,
+            },
+            headers={**headers_a, "Idempotency-Key": f"sspec-fit-ack-{suffix}"},
+        )
+        assert st == 201, f"Acknowledge disclosed fit failed: {st} {ack_response}"
+
     st, fjob = _request_json(
         opener_a,
         "POST",
@@ -179,8 +188,9 @@ def run_smoke(base_url: str, *, origin: str | None = None) -> dict[str, Any]:
     )
     assert st == 200, f"Approve failed: {st}"
 
-    # 6. Enqueue worker job & wait for separate Worker container to build into MinIO
-    st, wjob = _request_json(
+    # 6. Generic AI consent must not authorize a worker job. ProductFactory
+    # verifies the exact approved specification binding when the worker runs it.
+    st, rejected_job = _request_json(
         opener_a,
         "POST",
         f"{base}/api/v1/worker/jobs",
@@ -191,7 +201,17 @@ def run_smoke(base_url: str, *, origin: str | None = None) -> dict[str, Any]:
         },
         headers=headers_a,
     )
-    assert st == 201, f"Enqueue worker job failed: {st} {wjob}"
+    assert st == 400, f"Generic AI approval must not authorize worker jobs: {st} {rejected_job}"
+
+    # Enqueue & wait for the separate Worker container to build into MinIO.
+    st, wjob = _request_json(
+        opener_a,
+        "POST",
+        f"{base}/api/v1/worker/jobs",
+        payload={"job_type": "product_build", "payload": {"factory_job_id": fjob_id}},
+        headers=headers_a,
+    )
+    assert st == 201, f"Enqueue approved specification-bound factory job failed: {st} {wjob}"
     wjob_id = wjob["data"]["job_id"]
 
     deadline = time.time() + 45.0

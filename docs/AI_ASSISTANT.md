@@ -1,4 +1,4 @@
-# AI Assistant and tool execution — current behavior (2026-12-10)
+# AI Assistant and tool execution — current behavior
 
 ## Draft generation
 
@@ -18,6 +18,10 @@ The generic catalog still contains business descriptions for reading or drafting
 - Consequential generic proposals can create an owner-scoped durable approval record. `ApprovalQueue.decide(..., confirmed=True)` records consent only; it does not call a business handler.
 - The compatibility `ToolRegistry.execute()` path fails closed for these tools, even after an approval. It does not report synthetic success.
 - Business-action and production/payment execution are explicitly disabled in `GET /api/v1/ai/status`.
+
+### Durable CloudWorker boundary
+
+CloudWorker executes owner-scoped sync/reconciliation work and Product Factory builds, but it cannot publish to a marketplace. Generic `ai_approvals` IDs are rejected at worker enqueue: a consent for a different preview tool is never a worker capability. A product build is authorized by Product Factory's current, exact owner-approved specification revision. External marketplace publication stays in the owner-authenticated marketplace flow, which rechecks the approved QA package/revision and records provider read-back or a manual export; a background worker cannot impersonate the owner to confirm publication.
 
 ### Isolated development tools: explicit authenticated dispatch
 

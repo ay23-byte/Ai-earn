@@ -25,6 +25,7 @@ os.environ["DATABASE_PATH"] = str(Path(_TEMP.name) / "test.sqlite3")
 from app.server import application
 from app.settings import APP
 from app.database import connect, initialize
+from app.security import create_session, create_user
 
 
 def call(path: str, method: str = "GET", payload: dict | None = None, *, cookies: dict | None = None, csrf: str = ""):
@@ -166,5 +167,69 @@ class GeneratedApplicationTests(unittest.TestCase):
 
         status, _headers, _raw = call("/api/admin/overview", "GET")
         self.assertIn(status, (401, 403))
+
+    def test_student_management_coursework_is_private_and_admin_reviewable(self):
+        if APP["id"] != "online_course_platform":
+            self.skipTest("This template does not provide the student coursework workflow")
+
+        def register(email: str, name: str):
+            status, headers, _body = call("/register")
+            self.assertEqual(status, 200)
+            cookies = cookies_from(headers)
+            status, headers, raw = call(
+                "/api/auth/register", "POST",
+                {"name": name, "email": email, "password": "Synthetic-Student-Password-123"},
+                cookies=cookies, csrf=cookies["csrf"],
+            )
+            self.assertEqual(status, 201, raw)
+            cookies.update(cookies_from(headers))
+            return json.loads(raw)["user"], cookies
+
+        first, first_cookies = register("student-one@example.test", "Synthetic Student One")
+        self.assertEqual(first["role"], "student")
+        status, _headers, page = call("/coursework", cookies=first_cookies)
+        self.assertEqual(status, 200)
+        self.assertIn(b'data-record-kind="coursework"', page)
+        status, _headers, raw = call(
+            "/api/records", "POST",
+            {"kind": "coursework", "name": "Lab Reflection", "description": "Synthetic coursework submission."},
+            cookies=first_cookies, csrf=first_cookies["csrf"],
+        )
+        self.assertEqual(status, 201, raw)
+        status, _headers, raw = call("/api/records?kind=coursework", cookies=first_cookies)
+        self.assertEqual(status, 200, raw)
+        first_items = json.loads(raw)["items"]
+        self.assertEqual([item["name"] for item in first_items], ["Lab Reflection"])
+        self.assertNotIn("owner_display_name", first_items[0])
+
+        _second, second_cookies = register("student-two@example.test", "Synthetic Student Two")
+        status, _headers, raw = call("/api/records?kind=coursework", cookies=second_cookies)
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(json.loads(raw)["items"], [])
+
+        admin = create_user(
+            "admin@example.test", "Synthetic Administrator", "Synthetic-Admin-Password-123", role="admin"
+        )
+        _session, admin_csrf, admin_headers = create_session(admin["id"])
+        admin_cookies = cookies_from(admin_headers)
+        self.assertEqual(admin_cookies["csrf"], admin_csrf)
+        status, _headers, page = call("/coursework", cookies=admin_cookies)
+        self.assertEqual(status, 403)
+        status, _headers, page = call("/admin", cookies=admin_cookies)
+        self.assertEqual(status, 200)
+        self.assertIn(b'data-record-kind="coursework"', page)
+        status, _headers, raw = call(
+            "/api/records", "POST",
+            {"kind": "coursework", "name": "Admin-created work", "description": "Administrators review but do not submit student coursework."},
+            cookies=admin_cookies, csrf=admin_cookies["csrf"],
+        )
+        self.assertEqual(status, 403, raw)
+        status, _headers, raw = call("/api/records?kind=coursework", cookies=admin_cookies)
+        self.assertEqual(status, 200, raw)
+        reviewed = json.loads(raw)["items"]
+        self.assertEqual(len(reviewed), 1)
+        self.assertEqual(reviewed[0]["owner_display_name"], "Synthetic Student One")
+        status, _headers, _raw = call("/api/admin/overview", cookies=admin_cookies)
+        self.assertEqual(status, 200)
 '''
     return {"tests/test_generated_application.py": source.encode("utf-8")}

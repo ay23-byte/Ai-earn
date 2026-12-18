@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path, PurePosixPath
 import re
+import threading
 from typing import Mapping, Protocol, runtime_checkable
 
 
@@ -39,6 +40,20 @@ class ArtifactStore(Protocol):
     """Backend-neutral binary artifact storage scoped to an owner_id."""
 
     def put_bytes(self, owner_id: str, namespace: str, filename: str, data: bytes) -> str: ...
+
+    def put_bytes_if_absent(self, owner_id: str, namespace: str, filename: str, data: bytes) -> bool:
+        """Atomically create an object without replacing an existing reference."""
+        ...
+
+    def ref_for(self, owner_id: str, namespace: str, filename: str) -> str:
+        """Return the ref ``put_bytes`` would assign, without writing.
+
+        Refs are backend-specific (an absolute path locally, a bucket URI on S3),
+        so callers that need to address an object they have not written yet must
+        ask the store rather than construct one. The result equals the return
+        value of a ``put_bytes`` call with the same arguments.
+        """
+        ...
 
     def get_bytes(self, owner_id: str, ref: str) -> bytes: ...
 
@@ -92,7 +107,7 @@ class LocalArtifactStore:
             raise ArtifactStoreError("Artifact path escapes owner artifacts directory.") from exc
         return candidate
 
-    def put_bytes(self, owner_id: str, namespace: str, filename: str, data: bytes) -> str:
+    def _target_path(self, owner_id: str, namespace: str, filename: str) -> Path:
         safe_owner = _validate_segment(owner_id, label="owner_id")
         ns_parts = _validate_namespace(namespace)
         safe_file = _validate_segment(filename, label="filename")
@@ -100,15 +115,41 @@ class LocalArtifactStore:
         target_dir = root / safe_owner
         for part in ns_parts:
             target_dir = target_dir / part
-        target_dir.mkdir(parents=True, exist_ok=True)
         target = (target_dir / safe_file).resolve()
         owner_root = (root / safe_owner).resolve()
         try:
             target.relative_to(owner_root)
         except ValueError as exc:
             raise ArtifactStoreError("Artifact path escapes owner artifacts directory.") from exc
+        return target
+
+    def put_bytes(self, owner_id: str, namespace: str, filename: str, data: bytes) -> str:
+        target = self._target_path(owner_id, namespace, filename)
+        target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
         return str(target)
+
+    def put_bytes_if_absent(self, owner_id: str, namespace: str, filename: str, data: bytes) -> bool:
+        """Create an artifact using O_EXCL so concurrent retries cannot overwrite it."""
+        target = self._target_path(owner_id, namespace, filename)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            return False
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(bytes(data))
+                stream.flush()
+                os.fsync(stream.fileno())
+        except OSError as exc:
+            # Leave any partial object in place: the retry path will detect its
+            # digest mismatch rather than silently overwrite ambiguous bytes.
+            raise ArtifactStoreError("Failed to persist a write-once artifact.") from exc
+        return True
+
+    def ref_for(self, owner_id: str, namespace: str, filename: str) -> str:
+        return str(self._target_path(owner_id, namespace, filename))
 
     def get_bytes(self, owner_id: str, ref: str) -> bytes:
         path = self._resolve_owner_ref(owner_id, ref)
@@ -139,40 +180,56 @@ class InMemoryArtifactStore:
 
     def __init__(self) -> None:
         self._objects: dict[str, bytes] = {}
+        self._lock = threading.Lock()
 
     def _prefix(self, owner_id: str) -> str:
         safe_owner = _validate_segment(owner_id, label="owner_id")
         return f"mem://tenants/{safe_owner}/"
 
-    def put_bytes(self, owner_id: str, namespace: str, filename: str, data: bytes) -> str:
+    def ref_for(self, owner_id: str, namespace: str, filename: str) -> str:
         prefix = self._prefix(owner_id)
         ns_parts = _validate_namespace(namespace)
         safe_file = _validate_segment(filename, label="filename")
         key_path = "/".join((*ns_parts, safe_file)) if ns_parts else safe_file
-        ref = f"{prefix}{key_path}"
-        self._objects[ref] = bytes(data)
+        return f"{prefix}{key_path}"
+
+    def put_bytes(self, owner_id: str, namespace: str, filename: str, data: bytes) -> str:
+        ref = self.ref_for(owner_id, namespace, filename)
+        with self._lock:
+            self._objects[ref] = bytes(data)
         return ref
+
+    def put_bytes_if_absent(self, owner_id: str, namespace: str, filename: str, data: bytes) -> bool:
+        ref = self.ref_for(owner_id, namespace, filename)
+        with self._lock:
+            if ref in self._objects:
+                return False
+            self._objects[ref] = bytes(data)
+            return True
 
     def get_bytes(self, owner_id: str, ref: str) -> bytes:
         prefix = self._prefix(owner_id)
         if not isinstance(ref, str) or not ref.startswith(prefix):
             raise ArtifactStoreError("Artifact reference escapes owner scope.")
-        if ref not in self._objects:
-            raise ArtifactStoreError("Artifact object does not exist.")
-        return self._objects[ref]
+        with self._lock:
+            if ref not in self._objects:
+                raise ArtifactStoreError("Artifact object does not exist.")
+            return self._objects[ref]
 
     def exists(self, owner_id: str, ref: str) -> bool:
         try:
             prefix = self._prefix(owner_id)
         except ArtifactStoreError:
             return False
-        return isinstance(ref, str) and ref.startswith(prefix) and ref in self._objects
+        with self._lock:
+            return isinstance(ref, str) and ref.startswith(prefix) and ref in self._objects
 
     def delete(self, owner_id: str, ref: str) -> bool:
         prefix = self._prefix(owner_id)
         if not isinstance(ref, str) or not ref.startswith(prefix):
             raise ArtifactStoreError("Artifact reference escapes owner scope.")
-        return self._objects.pop(ref, None) is not None
+        with self._lock:
+            return self._objects.pop(ref, None) is not None
 
     def display_name(self, ref: str) -> str:
         return PurePosixPath(ref).name

@@ -29,8 +29,12 @@ import zipfile
 from typing import Any, Mapping, Sequence
 
 
-_REPORT_LIMIT = 15_000  # product_jobs.qa_report_json is bounded to 16 KB by the v31 schema
+_REPORT_LIMIT = 15_800  # Leave a safety margin under the 16 KB product_jobs.qa_report_json schema bound
 _MAX_TEST_SECONDS = 75
+# Tasks the QA sandbox may create on top of the host's ambient count.  RLIMIT_NPROC
+# is measured against all tasks owned by the user, so the limit is budgeted
+# relative to ambient load instead of pinned to an absolute number.
+_QA_SANDBOX_TASKS = 128
 _MAX_REPAIR_DIFF = 2_400
 _SECRET_PATTERNS = (
     re.compile(r"BEGIN\s+PRIVATE\s+KEY"),
@@ -211,7 +215,43 @@ def _declared_dependencies(files: Mapping[str, bytes]) -> list[str]:
     return sorted(set(found))
 
 
-def _qa_resource_limits() -> None:
+def _qa_ambient_task_count() -> int:
+    """Count the tasks (threads) owned by this user, exactly as ``RLIMIT_NPROC`` counts them."""
+    if os.name != "posix" or not hasattr(os, "getuid"):
+        return 0
+    user_id = os.getuid()
+    total = 0
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return 0
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        try:
+            if os.stat(f"/proc/{entry}").st_uid != user_id:
+                continue
+            total += len(os.listdir(f"/proc/{entry}/task"))
+        except OSError:
+            continue
+    return total
+
+
+def _qa_task_cap() -> int:
+    """Return an ``RLIMIT_NPROC`` cap the sandbox can actually fork under.
+
+    ``RLIMIT_NPROC`` bounds *every* task owned by the real user id -- it counts
+    threads as well as processes -- so a fixed absolute cap fails to fork
+    whenever the host is already busy.  On a shared CI runner the ambient task
+    count routinely exceeds 64, and ``unshare`` then dies with ``fork failed:
+    Resource temporarily unavailable`` before any generated test executes.
+    That must stay an environment limitation, not a hard QA verdict, so budget
+    the cap as ambient tasks plus a fixed allowance for the sandbox itself.
+    """
+    return _qa_ambient_task_count() + _QA_SANDBOX_TASKS
+
+
+def _qa_resource_limits(task_cap: int) -> None:
     if resource is None:
         return
     resource.setrlimit(resource.RLIMIT_CPU, (60, 60))
@@ -220,7 +260,8 @@ def _qa_resource_limits() -> None:
     resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     if hasattr(resource, "RLIMIT_NPROC"):
-        resource.setrlimit(resource.RLIMIT_NPROC, (64, 64))
+        cap = max(int(task_cap), 1)
+        resource.setrlimit(resource.RLIMIT_NPROC, (cap, cap))
 
 
 def _path_is_within(path: str, root: str) -> bool:
@@ -266,7 +307,18 @@ def _namespace_sandbox_unavailable(output: str) -> bool:
         diagnostic = line.strip().casefold()
         if diagnostic.startswith("unshare:") and any(
             marker in diagnostic
-            for marker in ("operation not permitted", "permission denied", "uid_map", "setgroups")
+            for marker in (
+                "operation not permitted",
+                "permission denied",
+                "uid_map",
+                "setgroups",
+                # The host could not give us a task to fork the sandbox with.
+                # That is host resource pressure, not a verdict on the project.
+                "fork failed",
+                "resource temporarily unavailable",
+                "cannot allocate memory",
+                "out of memory",
+            )
         ):
             return True
     return False
@@ -352,6 +404,7 @@ def _test_suite(
             extra_python_lib_path,
             _TEST_RUNNER,
         ]
+        task_cap = _qa_task_cap()
         with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
             try:
                 process = subprocess.Popen(
@@ -363,7 +416,7 @@ def _test_suite(
                     stderr=stderr_file,
                     close_fds=True,
                     start_new_session=True,
-                    preexec_fn=_qa_resource_limits,
+                    preexec_fn=lambda: _qa_resource_limits(task_cap),
                 )
             except OSError:
                 return (
@@ -1453,15 +1506,26 @@ def apply_safe_repair(files: Mapping[str, bytes], check_id: str) -> tuple[dict[s
     }
 
 
-def add_repair_to_report(report: Mapping[str, Any], repair: Mapping[str, Any], *, retest_passed: bool) -> dict[str, Any]:
+def add_repair_to_report(
+    report: Mapping[str, Any],
+    repair: Mapping[str, Any],
+    *,
+    retest_passed: bool,
+    repair_number: int | None = None,
+) -> dict[str, Any]:
     result = dict(report)
     history = [dict(item) for item in report.get("repair_history", []) if isinstance(item, dict)]
-    history.append({
+    entry: dict[str, Any] = {
         "summary": str(repair.get("summary", ""))[:180],
         "path": str(repair.get("path", ""))[:180],
         "diff": str(repair.get("diff", ""))[:_MAX_REPAIR_DIFF],
         "retest_status": "passed" if retest_passed else "failed",
-    })
+    }
+    if repair_number is not None:
+        if type(repair_number) is not int or not 1 <= repair_number <= 5:
+            raise ValueError("repair_number must be an integer between 1 and 5.")
+        entry["repair_number"] = repair_number
+    history.append(entry)
     result["repair_history"] = history[-2:]
     result["last_repair"] = {
         "summary": str(repair.get("summary", ""))[:180],

@@ -12,13 +12,17 @@ import unittest
 from unittest.mock import patch
 
 from ai_earn.account_deletion import confirm_deletion, prepare_deletion_backup
+from ai_earn.ai_api import AIWorkspaceAPI
 from ai_earn.auth import AccessDenied, AuthService
 from ai_earn.auth_storage import AuthStorage
 from ai_earn.data_export import export_user_data
 from ai_earn.product_factory import ProductFactory, ProductFactoryError
 from ai_earn.product_qa import (
+    _QA_SANDBOX_TASKS,
     _SANDBOX_SETUP,
     _namespace_sandbox_unavailable,
+    _qa_ambient_task_count,
+    _qa_task_cap,
     _normalized_project_files,
     _sandbox_python_runtime_paths,
     _secret_scan,
@@ -34,7 +38,12 @@ from ai_earn.product_specification_model import (
     legacy_revision_hash,
     ProductSpecificationValidationError,
 )
-from ai_earn.product_specifications import ProductSpecificationEngine, ProductSpecificationError
+from ai_earn.product_fit import to_acknowledgment_fit
+from ai_earn.product_specifications import (
+    ProductSpecificationEngine,
+    ProductSpecificationError,
+    _normalize_current_fit,
+)
 from ai_earn.products import Products
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage, StateStorageError, _check_integrity
 from ai_earn.storage.artifact_store import InMemoryArtifactStore
@@ -68,6 +77,46 @@ class ProductQASandboxRuntimeTests(unittest.TestCase):
         self.assertFalse(_namespace_sandbox_unavailable(
             "Generated test failed with PermissionError"
         ))
+
+    def test_sandbox_fork_exhaustion_is_classified_as_unverified(self) -> None:
+        # A busy host -- e.g. a shared CI runner -- fails to fork the sandbox
+        # before any generated test runs.  That is host resource pressure and
+        # must stay unverified, never a failing verdict on the project.
+        for diagnostic in (
+            "unshare: fork failed: Resource temporarily unavailable",
+            "unshare: fork failed: Cannot allocate memory",
+            "unshare: clone failed: Resource temporarily unavailable",
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                self.assertTrue(_namespace_sandbox_unavailable(diagnostic))
+
+    def test_genuine_test_failures_are_not_classified_as_unverified(self) -> None:
+        for diagnostic in (
+            "FAIL: test_add (tests.test_generated_application)",
+            "ERROR: test_div (tests.test_generated_application)",
+            "Ran 3 tests in 0.120s",
+            "Generated test cases failed inside the Linux QA sandbox",
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                self.assertFalse(_namespace_sandbox_unavailable(diagnostic))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the product QA sandbox is Linux-only")
+    def test_task_cap_exceeds_the_ambient_task_count(self) -> None:
+        # RLIMIT_NPROC bounds every task owned by the user, so a fixed absolute
+        # cap cannot fork on a busy host.  The cap must clear ambient load.
+        ambient = _qa_ambient_task_count()
+        cap = _qa_task_cap()
+
+        self.assertGreater(ambient, 0)
+        self.assertGreater(cap, ambient)
+        self.assertGreaterEqual(cap - ambient, 32)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the product QA sandbox is Linux-only")
+    def test_task_cap_is_relative_to_ambient_load(self) -> None:
+        with patch("ai_earn.product_qa._qa_ambient_task_count", return_value=1_000):
+            self.assertEqual(_qa_task_cap(), 1_000 + _QA_SANDBOX_TASKS)
+        with patch("ai_earn.product_qa._qa_ambient_task_count", return_value=10):
+            self.assertEqual(_qa_task_cap(), 10 + _QA_SANDBOX_TASKS)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "the product QA namespace sandbox is Linux-only")
     def test_host_denied_user_namespace_is_reported_as_unverified(self) -> None:
@@ -214,6 +263,7 @@ class ProductSpecificationTests(unittest.TestCase):
             research_engine=self.research,
             product_factory=self.factory,
         )
+        self.engine.set_fit_evaluator_from_module()
 
     def _create(self, *, product_type: str = "website_asset", key: str = "spec_create_case", product_id: str | None = None) -> dict:
         return self.engine.create(
@@ -221,6 +271,34 @@ class ProductSpecificationTests(unittest.TestCase):
             idea="Create a practical study planner for high-school students with quizzes and weekly progress tracking.",
             product_type=product_type,
             product_id=self.product_id if product_id is None else product_id,
+            operation_key=key,
+        )
+
+    def _acknowledge(self, specification: dict, *, key: str) -> dict:
+        """Confirm the disclosed fit for this revision.
+
+        Generation now requires this for any blocking revision, so tests that
+        exercise the generation path acknowledge first rather than the control
+        being bypassed. A fully supported revision needs no acknowledgment and is
+        returned unchanged.
+        """
+        from ai_earn.product_fit import to_acknowledgment_fit
+        from ai_earn.product_specifications import _normalize_current_fit
+
+        fit = self.engine.fit_evaluation(self.alice, specification["id"])
+        blocking = _normalize_current_fit(to_acknowledgment_fit(fit))
+        if not blocking:
+            return specification
+        return self.engine.acknowledge_fit(
+            self.alice,
+            specification["id"],
+            revision_id=specification["revision_id"],
+            content_hash=specification["content_hash"],
+            blocking_requirements=[
+                {"requirement_id": requirement_id, **entry}
+                for requirement_id, entry in blocking.items()
+            ],
+            confirmed=True,
             operation_key=key,
         )
 
@@ -233,6 +311,72 @@ class ProductSpecificationTests(unittest.TestCase):
             confirmed=True,
             operation_key=key,
         )
+
+    def test_ai_structured_product_draft_from_natural_language_is_editable(self) -> None:
+        class _StructuredProvider:
+            prompt = ""
+
+            def generate(self, prompt: str) -> dict[str, str]:
+                self.prompt = prompt
+                return {
+                    "output": json.dumps({
+                        "product_name": "AI Study Planner Draft",
+                        "description": "A structured, editable planner for students to plan weekly study sessions.",
+                        "features": [{
+                            "name": "Weekly study plan",
+                            "description": "Organize study activities by week.",
+                            "priority": "must",
+                            "requirements": ["Users can create a weekly plan."],
+                            "included": True,
+                        }],
+                    }),
+                    "model": "synthetic-structured-model",
+                }
+
+        class _Assistant:
+            def __init__(self) -> None:
+                self.provider = _StructuredProvider()
+
+            @staticmethod
+            def provider_info() -> dict[str, str]:
+                return {"provider": "synthetic-local", "model": "synthetic-structured-model"}
+
+        assistant = _Assistant()
+        AIWorkspaceAPI(
+            self.auth,
+            self.state,
+            assistant=assistant,
+            product_specifications=self.engine,
+        )
+        idea = "Build an accessible study planner for high-school students with weekly goals and progress tracking."
+        drafted = self.engine.create(
+            self.alice,
+            idea=idea,
+            product_type="website_asset",
+            product_id=self.product_id,
+            operation_key="spec_ai_structured_draft",
+        )
+
+        self.assertIn(idea, assistant.provider.prompt)
+        self.assertEqual(drafted["generation"]["mode"], "model_structured")
+        self.assertEqual(drafted["generation"]["provider"], "synthetic-local")
+        self.assertEqual(drafted["generation"]["model"], "synthetic-structured-model")
+        self.assertEqual(drafted["generation"]["verification"], "draft_unverified")
+        self.assertEqual(drafted["content"]["product_name"], "AI Study Planner Draft")
+        self.assertEqual(drafted["approval_status"], "pending")
+
+        edited = self.engine.patch(
+            self.alice,
+            drafted["id"],
+            patch={"product_name": "Owner-edited Study Planner"},
+            operation_key="spec_ai_structured_owner_edit",
+            expected_revision_id=drafted["revision_id"],
+            expected_hash=drafted["content_hash"],
+        )
+        self.assertEqual(edited["generation"]["mode"], "owner_edit")
+        self.assertEqual(edited["content"]["product_name"], "Owner-edited Study Planner")
+        self.assertEqual(edited["provenance"]["product_name"]["source"], "owner_decision")
+        self.assertEqual(edited["approval_status"], "pending")
 
     def test_qa_file_normalization_and_secret_scan_avoid_package_false_positives(self) -> None:
         normalized = _normalized_project_files({
@@ -509,6 +653,7 @@ class ProductSpecificationTests(unittest.TestCase):
         legacy_factory_spec = self.engine.get(self.alice, approved_spec["id"])
         self.assertEqual(legacy_factory_spec["content_hash"], legacy_factory_hash)
         approved = self._approve(legacy_factory_spec, key="spec_legacy_hash_factory_approve")
+        approved = self._acknowledge(approved, key="spec_legacy_hash_factory_ack")
         queued = self.engine.queue_factory_job(
             self.alice,
             approved["id"],
@@ -699,6 +844,28 @@ class ProductSpecificationTests(unittest.TestCase):
             operation_key="spec_api_approve",
         )
         self.assertEqual(status, 200, approval)
+        # Generation requires the disclosed fit to be acknowledged first; the
+        # route refuses otherwise (contracts §4).
+        blocking_fit = _normalize_current_fit(
+            to_acknowledgment_fit(api.product_specifications.fit_evaluation(self.alice, item["id"]))
+        )
+        if blocking_fit:
+            status, acknowledged = api.dispatch(
+                "POST",
+                f"/api/v1/workspace/product-specifications/{item['id']}/fit/acknowledge",
+                self.alice,
+                {
+                    "revision_id": item["revision_id"],
+                    "content_hash": item["content_hash"],
+                    "blocking_requirements": [
+                        {"requirement_id": requirement_id, **entry}
+                        for requirement_id, entry in blocking_fit.items()
+                    ],
+                    "confirmed": True,
+                },
+                operation_key="spec_api_fit_ack",
+            )
+            self.assertEqual(status, 201, acknowledged)
         status, queued = api.dispatch(
             "POST",
             f"/api/v1/workspace/product-specifications/{item['id']}/factory-job",
@@ -787,6 +954,7 @@ class ProductSpecificationTests(unittest.TestCase):
                 operation_key="spec_factory_gate_unapproved",
             )
         approved = self._approve(spec, key="spec_factory_gate_approve")
+        approved = self._acknowledge(approved, key="spec_factory_gate_ack")
         job = self.engine.queue_factory_job(
             self.alice,
             approved["id"],

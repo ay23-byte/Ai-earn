@@ -75,7 +75,9 @@ def _parse_body(environ: Mapping[str, Any]) -> dict[str, Any]:
     stream = environ.get("wsgi.input")
     if stream is None:
         raise RequestError(400, "Request body is missing.")
-    payload = stream.read(length + 1)
+    # WSGI input may be a live socket stream. Reading length + 1 waits for a
+    # byte beyond the HTTP body when the client keeps its connection open.
+    payload = stream.read(length)
     if len(payload) > MAX_REQUEST_BYTES or len(payload) != length:
         raise RequestError(400, "Request body length does not match its header.")
     content_type = str(environ.get("CONTENT_TYPE", "")).split(";", 1)[0].strip().lower()

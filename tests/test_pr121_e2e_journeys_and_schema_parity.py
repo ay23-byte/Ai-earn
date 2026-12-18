@@ -361,6 +361,30 @@ class Phases5To8CloudE2EJourneysTests(unittest.TestCase):
                 headers={**hdr_a, "Idempotency-Key": "e2e-spec-approve-1"},
             )
             self.assertEqual(approval.status_code, 200, approval.text)
+            # Generation is gated on the owner confirming the disclosed fit.
+            fit = client_a.get(
+                f"/api/v1/workspace/product-specifications/{specification['id']}/fit",
+                headers=hdr_a,
+            )
+            self.assertEqual(fit.status_code, 200, fit.text)
+            disclosed = fit.json()["data"]["fit"]
+            blocking = [
+                {"requirement_id": i["requirement_id"], "status": i["status"], "missing": i["missing"]}
+                for i in disclosed["requirements"]
+                if i["status"] in ("partially_supported", "unsupported")
+            ]
+            if blocking:
+                ack = client_a.post(
+                    f"/api/v1/workspace/product-specifications/{specification['id']}/fit/acknowledge",
+                    json={
+                        "revision_id": disclosed["revision_id"],
+                        "content_hash": disclosed["revision_hash"],
+                        "blocking_requirements": blocking,
+                        "confirmed": True,
+                    },
+                    headers={**hdr_a, "Idempotency-Key": "e2e-spec-fit-ack-1"},
+                )
+                self.assertEqual(ack.status_code, 201, ack.text)
             fjob = client_a.post(
                 f"/api/v1/workspace/product-specifications/{specification['id']}/factory-job",
                 json={"revision_id": specification["revision_id"], "content_hash": specification["content_hash"]},
@@ -369,25 +393,9 @@ class Phases5To8CloudE2EJourneysTests(unittest.TestCase):
             self.assertEqual(fjob.status_code, 201, fjob.text)
             fjob_id = fjob.json()["data"]["job"]["id"]
 
-            appr_prop = client_a.post(
-                "/api/v1/ai/proposals",
-                json={"tool_name": "publish_service", "args": {"service_id": svc_id}},
-                headers={**hdr_a, "Idempotency-Key": "e2e-appr-1"},
-            )
-            self.assertEqual(appr_prop.status_code, 201, appr_prop.text)
-            appr_id = appr_prop.json()["data"]["proposal"]["approval_id"]
-            self.assertEqual(
-                client_a.post(
-                    f"/api/v1/ai/approvals/{appr_id}/decision",
-                    json={"decision": "approved", "confirmed": True},
-                    headers={**hdr_a, "Idempotency-Key": "e2e-appr-ok-1"},
-                ).status_code,
-                200,
-            )
-
             wjob = client_a.post(
                 "/api/v1/worker/jobs",
-                json={"job_type": "product_build", "payload": {"factory_job_id": fjob_id}, "approval_id": appr_id},
+                json={"job_type": "product_build", "payload": {"factory_job_id": fjob_id}},
                 headers=hdr_a,
             )
             self.assertEqual(wjob.status_code, 201, wjob.text)
@@ -518,14 +526,25 @@ class Phases5To8CloudE2EJourneysTests(unittest.TestCase):
 
 
 class Phase9SchemaParityAndBackupDRTests(unittest.TestCase):
-    def test_v36_sqlite_postgres_schema_and_rls_parity(self) -> None:
+    def test_latest_sqlite_postgres_schema_and_rls_parity(self) -> None:
         schema = build_postgres_schema()
         self.assertEqual(schema.state_version, LATEST_SCHEMA_VERSION)
         self.assertEqual(schema.auth_version, 1)
-        self.assertEqual(len(schema.all_state_tables), 86)
-        self.assertEqual(len(schema.tenant_tables), 84)
+        # v38 added generation + attempt tables; v39 adds the two lifecycle
+        # tables. All four carry owner_id and therefore participate in RLS.
+        self.assertEqual(len(schema.all_state_tables), 90)
+        self.assertEqual(len(schema.tenant_tables), 88)
         self.assertEqual(len(schema.auth_tables), 4)
-        self.assertEqual(len(schema.all_state_tables) + len(schema.auth_tables), 90)
+        self.assertEqual(len(schema.all_state_tables) + len(schema.auth_tables), 94)
+        lifecycle_tables = {"product_lifecycles", "product_lifecycle_events"}
+        self.assertTrue(lifecycle_tables <= set(schema.all_state_tables))
+        self.assertTrue(lifecycle_tables <= set(schema.tenant_tables))
+        generated_ddl = "\n".join(schema.state_statements)
+        self.assertIn("CREATE TABLE IF NOT EXISTS product_lifecycles", generated_ddl)
+        self.assertIn("CREATE TABLE IF NOT EXISTS product_lifecycle_events", generated_ddl)
+        self.assertIn("request_hash BYTEA NOT NULL", generated_ddl)
+        self.assertIn("UNIQUE(lifecycle_id, sequence)", generated_ddl)
+        self.assertIn("UNIQUE(owner_id, operation_key)", generated_ddl)
 
         rls_sql = "\n".join(schema.rls_statements)
         for tbl in schema.tenant_tables:

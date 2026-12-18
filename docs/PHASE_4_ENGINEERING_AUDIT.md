@@ -6,6 +6,8 @@
 **Runtime Dependency Profile:** Python 3.11+ standard library only (`requirements-dev.txt` for CI lint/type tools only)  
 **Purpose:** Truthful, code-verified classification of every major Ai-earn subsystem, integration boundaries, broken/missing links, and dependency map prior to PRs 1–8.
 
+> **Historical engineering audit:** This v31 / pre-PR #103 inventory is a point-in-time baseline, not a current code or security inventory. Current schema and worktree evidence are in `STATE_MIGRATIONS.md`, `TESTING.md`, and `COMPLETION_LEDGER.md`.
+
 ---
 
 ## 1. Subsystem Classification Matrix

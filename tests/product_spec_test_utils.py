@@ -7,6 +7,37 @@ from ai_earn.product_factory import ProductFactory
 from ai_earn.product_specifications import ProductSpecificationEngine
 
 
+def acknowledge_disclosed_fit(
+    engine: ProductSpecificationEngine, token: str, specification: dict[str, Any], *, operation_prefix: str
+) -> dict[str, Any]:
+    """Confirm the disclosed fit for an approved revision before generating.
+
+    Generation refuses a blocking revision until its disclosed fit is
+    acknowledged, so every generation helper goes through this. A fully supported
+    revision needs no acknowledgment and is returned unchanged.
+    """
+    from ai_earn.product_fit import to_acknowledgment_fit
+    from ai_earn.product_specifications import _normalize_current_fit
+
+    blocking = _normalize_current_fit(
+        to_acknowledgment_fit(engine.fit_evaluation(token, specification["id"]))
+    )
+    if not blocking:
+        return specification
+    return engine.acknowledge_fit(
+        token,
+        specification["id"],
+        revision_id=specification["revision_id"],
+        content_hash=specification["content_hash"],
+        blocking_requirements=[
+            {"requirement_id": requirement_id, **entry}
+            for requirement_id, entry in blocking.items()
+        ],
+        confirmed=True,
+        operation_key=operation_prefix + "_fit_ack",
+    )
+
+
 def approved_specification(
     auth: Any,
     state: Any,
@@ -31,6 +62,7 @@ def approved_specification(
         research_engine=research_engine,
         product_factory=active_factory,
     )
+    engine.set_fit_evaluator_from_module()
     result = engine.create(
         token,
         idea=brief,
@@ -56,6 +88,9 @@ def approved_specification(
         content_hash=result["content_hash"],
         confirmed=True,
         operation_key=operation_prefix + "_approve",
+    )
+    result = acknowledge_disclosed_fit(
+        engine, token, result, operation_prefix=operation_prefix
     )
     return engine, result
 

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import secrets
 import sqlite3
+import stat
 import threading
 import time
 from typing import Any, Callable, Iterator
@@ -14,7 +16,6 @@ from typing import Any, Callable, Iterator
 from ..agent_orchestrator import AgentOrchestrator, classify_failure
 from ..ai_assistant import ApprovalQueue
 from ..auth import _token_hash
-from ..marketplace_engine import MarketplaceEngine
 from ..observability import ObservabilityCollector
 from ..opportunity_intel import OpportunityIntelService
 from ..product_factory import ProductFactory
@@ -27,11 +28,16 @@ SUPPORTED_JOB_TYPES = frozenset(
         "opportunity_sync",
         "financial_reconciliation",
         "product_build",
-        "marketplace_publish",
         "scheduled_cycle",
+        # Feature 004 (PR A): AI-authored project generation. Dispatched by
+        # _run_job_action; the generation record owns status and cancellation.
+        "product_generation",
     }
 )
-CONSEQUENTIAL_JOB_TYPES = frozenset({"product_build", "marketplace_publish"})
+# CloudWorker has no direct external-publish action. Product builds already
+# require an exact owner-approved specification; marketplace publication stays
+# on the owner-authenticated, package-bound publication workflow.
+CONSEQUENTIAL_JOB_TYPES: frozenset[str] = frozenset()
 
 _SQLITE_WORKER_DDL = (
     """CREATE TABLE IF NOT EXISTS agent_schedules (
@@ -204,11 +210,43 @@ class _SqliteWorkerStore:
     """Dedicated companion SQLite store for worker tables (keeps state.sqlite3 schema isolated)."""
 
     def __init__(self, path: Path) -> None:
-        self._path = Path(path)
+        self._path = Path(path).expanduser()
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self._path, timeout=30.0, isolation_level="IMMEDIATE")
+        # Do not let sqlite3 create a permissively-mode'd file or follow a
+        # substituted symlink. Worker job payloads and results are sensitive,
+        # so use the same owner-only file checks as the primary state DB.
+        from ..auth_storage import StorageError
+        from ..state_storage import StateStorageError, _PrivateFiles
+
+        files = _PrivateFiles(self._path)
+        try:
+            try:
+                files.path.lstat()
+            except FileNotFoundError:
+                try:
+                    files.create_exclusive()
+                except StateStorageError:
+                    # Another process may have won the first-create race. Only
+                    # accept that outcome if the resulting file independently
+                    # passes the complete private-path verification below.
+                    files.path.lstat()
+            if os.name == "posix":
+                info = files.path.lstat()
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+                    raise StateStorageError("Worker database must be a regular file owned by the current user.")
+                if stat.S_IMODE(info.st_mode) != 0o600:
+                    # Existing versions used sqlite3's default creation mode.
+                    # The parent directory was already validated as private;
+                    # tighten this regular, user-owned file before opening it.
+                    os.chmod(files.path, 0o600, follow_symlinks=False)
+            files._ensure_file()
+            conn = sqlite3.connect(
+                files.path.as_uri() + "?mode=rw", uri=True, timeout=30.0, isolation_level="IMMEDIATE"
+            )
+        except (StateStorageError, StorageError, OSError, sqlite3.Error) as exc:
+            raise CloudWorkerError("Worker database is unavailable or not private.") from exc
         conn.row_factory = sqlite3.Row
         try:
             yield conn
@@ -300,6 +338,7 @@ class CloudWorker:
         state_storage: Any,
         *,
         artifact_store: ArtifactStore | None = None,
+        generation_provider: object | None = None,
         clock: Callable[[], float] | None = None,
         lease_seconds: int = 120,
         poll_interval_seconds: float = 5.0,
@@ -312,6 +351,7 @@ class CloudWorker:
         self._artifact_store: ArtifactStore = (
             artifact_store if artifact_store is not None else LocalArtifactStore()
         )
+        self._generation_provider = generation_provider
         self._clock: Callable[[], float] = clock if clock is not None else time.time
         self._lease_seconds = lease_seconds
         self._poll_interval = float(poll_interval_seconds)
@@ -418,7 +458,9 @@ class CloudWorker:
         if not isinstance(body, dict):
             raise CloudWorkerError("payload must be a JSON object.")
         if approval_id is not None:
-            _validate_owner_id(approval_id)
+            raise CloudWorkerError(
+                "Generic AI consent records cannot authorize CloudWorker jobs. Product builds require an owner-approved specification; external publishing requires the owner-authenticated publication workflow."
+            )
         encoded = json.dumps(body, ensure_ascii=True, separators=(",", ":"))
         ts = int(self._clock())
         avail = ts if available_at is None else int(available_at)
@@ -655,27 +697,17 @@ class CloudWorker:
             )
             return int(cur.rowcount) > 0
 
-    def _check_approval_and_emergency(
+    def _lease_heartbeat_interval_seconds(self) -> float:
+        return max(1.0, min(30.0, self._lease_seconds / 3.0))
+
+    def _check_emergency_stop(
         self,
         worker_auth: _WorkerAuthContext,
-        owner_id: str,
-        job_type: str,
-        approval_id: str | None,
     ) -> tuple[bool, str, str]:
-        """Verify emergency stop and explicit human approval for consequential actions."""
+        """Fail closed when the owner has activated the unified emergency stop."""
         queue = ApprovalQueue(worker_auth, self._state)  # type: ignore[arg-type]
         if queue.is_stopped(worker_auth.token):
             return False, "blocked_emergency", "Emergency stop is active."
-        if job_type not in CONSEQUENTIAL_JOB_TYPES:
-            return True, "ok", ""
-        if not approval_id:
-            return False, "approval_required", "Consequential job requires explicit human approval."
-        try:
-            approval = queue.get(worker_auth.token, approval_id)
-        except Exception:
-            return False, "approval_required", "Approval record not found for owner."
-        if str(approval.get("status")) != "approved":
-            return False, "approval_required", "Approval is not in approved state."
         return True, "ok", ""
 
     def _run_job_action(
@@ -683,6 +715,8 @@ class CloudWorker:
         worker_auth: _WorkerAuthContext,
         job_type: str,
         payload: dict[str, Any],
+        *,
+        worker_job: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         tok = worker_auth.token
         if job_type == "opportunity_sync":
@@ -705,12 +739,39 @@ class CloudWorker:
             return {"reconciliation_run_id": run["id"], "summary": summary}
 
         if job_type == "scheduled_cycle":
+            sync_sources = payload.get("sync_sources", True)
+            force_sync = payload.get("force_sync", False)
+            if type(sync_sources) is not bool or type(force_sync) is not bool:
+                raise CloudWorkerError("Invalid scheduled_cycle flags: sync_sources and force_sync must be JSON booleans.")
             orch = AgentOrchestrator(worker_auth, self._state)  # type: ignore[arg-type]
             return orch.run_scheduled_cycle(
                 tok,
-                sync_sources=bool(payload.get("sync_sources", True)),
-                force_sync=bool(payload.get("force_sync", False)),
+                sync_sources=sync_sources,
+                force_sync=force_sync,
             )
+
+        if job_type == "product_generation":
+            if worker_job is None:
+                raise CloudWorkerError("Product generation must run from a claimed durable worker job.")
+            from ..generation.worker import run_generation_job
+
+            job_id = str(worker_job.get("id") or "")
+            lease_id = str(worker_job.get("lease_id") or "")
+            if not job_id or not lease_id:
+                raise CloudWorkerError("Product generation worker claim is missing its lease fence.")
+            status = run_generation_job(
+                state=self._state,
+                jobs=self._worker_store,
+                job_id=job_id,
+                worker_auth=worker_auth,
+                artifact_store=self._artifact_store,
+                provider=self._generation_provider,
+                claimed_lease_id=lease_id,
+            )
+            return {
+                "generation_id": str(payload.get("generation_id") or ""),
+                "status": status,
+            }
 
         if job_type == "product_build":
             job_id = str(payload.get("factory_job_id") or "")
@@ -724,14 +785,6 @@ class CloudWorker:
                 "package_path": built.get("package_path"),
                 "verified": verified.get("verified"),
             }
-
-        if job_type == "marketplace_publish":
-            listing_id = str(payload.get("listing_id") or "")
-            if not listing_id:
-                raise CloudWorkerError("Invalid marketplace_publish payload: missing listing_id.")
-            engine = MarketplaceEngine(worker_auth, self._state, artifact_store=self._artifact_store)  # type: ignore[arg-type]
-            published = engine.approve_and_publish(tok, listing_id, confirm_publish=True)
-            return {"listing_id": listing_id, "status": published.get("status")}
 
         raise CloudWorkerError("Unsupported worker job_type.")
 
@@ -781,17 +834,14 @@ class CloudWorker:
         lease_id = str(job["lease_id"])
         job_type = str(job["job_type"])
         schedule_id = str(job["schedule_id"]) if job.get("schedule_id") else None
-        approval_id = str(job["approval_id"]) if job.get("approval_id") else None
         attempts = int(job["attempts"])
         max_attempts = int(job["max_attempts"])
         payload = json.loads(str(job.get("payload_json") or "{}"))
         worker_auth = _WorkerAuthContext(owner_id, self._clock)
 
-        allowed, gate_status, gate_reason = self._check_approval_and_emergency(
-            worker_auth, owner_id, job_type, approval_id
-        )
+        allowed, gate_status, gate_reason = self._check_emergency_stop(worker_auth)
         if not allowed:
-            self._finish_job_fenced(
+            finished = self._finish_job_fenced(
                 job_id=job_id,
                 owner_id=owner_id,
                 lease_id=lease_id,
@@ -801,11 +851,72 @@ class CloudWorker:
                 error_detail=gate_reason,
                 result={"gate": gate_status},
             )
+            if not finished:
+                return {"job_id": job_id, "status": "lease_lost"}
             return {"job_id": job_id, "status": gate_status, "reason": gate_reason}
 
         try:
-            result = self._run_job_action(worker_auth, job_type, payload)
-            self._finish_job_fenced(
+            if job_type in {"product_generation", "product_build"}:
+                heartbeat_stop = threading.Event()
+                heartbeat_lost = threading.Event()
+                heartbeat_interval = self._lease_heartbeat_interval_seconds()
+
+                def keep_worker_lease() -> None:
+                    while not heartbeat_stop.wait(heartbeat_interval):
+                        try:
+                            renewed = self.heartbeat(
+                                job_id, owner_id, lease_id, lease_seconds=self._lease_seconds
+                            )
+                        except Exception:
+                            heartbeat_lost.set()
+                            return
+                        if not renewed:
+                            heartbeat_lost.set()
+                            return
+
+                heartbeat_thread = threading.Thread(
+                    target=keep_worker_lease,
+                    name=f"worker-lease-{job_id[:8]}",
+                    daemon=True,
+                )
+                heartbeat_thread.start()
+                try:
+                    result = self._run_job_action(
+                        worker_auth, job_type, payload, worker_job=job
+                    )
+                finally:
+                    heartbeat_stop.set()
+                    heartbeat_thread.join(timeout=max(1.0, heartbeat_interval + 1.0))
+                if result.get("status") == "lease_lost":
+                    return {"job_id": job_id, "status": "lease_lost"}
+                if heartbeat_lost.is_set():
+                    with self._worker_tx(owner_id) as conn:
+                        current_job = conn.execute(
+                            "SELECT status,lease_id FROM worker_jobs WHERE id=? AND owner_id=?",
+                            (job_id, owner_id),
+                        ).fetchone()
+                    if current_job is None or str(current_job["status"]) != "completed":
+                        return {"job_id": job_id, "status": "lease_lost"}
+            else:
+                result = self._run_job_action(worker_auth, job_type, payload)
+            if job_type == "product_generation":
+                # The generation adapter settles this same queue row under its
+                # own lease-fenced transaction. Confirm that durable settlement
+                # rather than attempting a second completion update.
+                with self._worker_tx(owner_id) as conn:
+                    current_job = conn.execute(
+                        "SELECT status FROM worker_jobs WHERE id=? AND owner_id=?",
+                        (job_id, owner_id),
+                    ).fetchone()
+                if current_job is None or str(current_job["status"]) != "completed":
+                    return {"job_id": job_id, "status": "lease_lost"}
+                get_logger().info(
+                    "worker_job_completed",
+                    message=f"Completed worker job {job_type}",
+                    fields={"job_id": job_id, "job_type": job_type, "status": "completed"},
+                )
+                return {"job_id": job_id, "status": "completed", "result": result}
+            finished = self._finish_job_fenced(
                 job_id=job_id,
                 owner_id=owner_id,
                 lease_id=lease_id,
@@ -815,6 +926,8 @@ class CloudWorker:
                 error_detail="",
                 result=result,
             )
+            if not finished:
+                return {"job_id": job_id, "status": "lease_lost"}
             get_logger().info(
                 "worker_job_completed",
                 message=f"Completed worker job {job_type}",
@@ -828,7 +941,7 @@ class CloudWorker:
             ts = int(self._clock())
             if retryable:
                 backoff = min(300, 15 * (2 ** max(0, attempts - 1)))
-                self._finish_job_fenced(
+                finished = self._finish_job_fenced(
                     job_id=job_id,
                     owner_id=owner_id,
                     lease_id=lease_id,
@@ -839,13 +952,15 @@ class CloudWorker:
                     result={},
                     available_at=ts + backoff,
                 )
+                if not finished:
+                    return {"job_id": job_id, "status": "lease_lost", "error": detail}
                 get_logger().warning(
                     "worker_job_failed",
                     message=f"Requeued worker job {job_type}",
                     fields={"job_id": job_id, "job_type": job_type, "status": "requeued"},
                 )
                 return {"job_id": job_id, "status": "requeued", "error": detail}
-            self._finish_job_fenced(
+            finished = self._finish_job_fenced(
                 job_id=job_id,
                 owner_id=owner_id,
                 lease_id=lease_id,
@@ -855,6 +970,8 @@ class CloudWorker:
                 error_detail=detail,
                 result={},
             )
+            if not finished:
+                return {"job_id": job_id, "status": "lease_lost", "error": detail}
             get_logger().error(
                 "worker_job_failed",
                 message=f"Failed worker job {job_type}",

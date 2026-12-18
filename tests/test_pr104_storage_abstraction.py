@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import hashlib
+import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -13,17 +16,19 @@ from unittest.mock import patch
 from ai_earn.auth import AuthService
 from ai_earn.auth_storage import AuthStorage
 from ai_earn.config import ConfigurationError, Settings, load_settings, load_storage_config
-from ai_earn.marketplace_engine import MarketplaceEngine
+from ai_earn.marketplace_engine import EtsyOpenAPIPublisher, MarketplaceEngine
 from ai_earn.product_factory import ProductFactory
 from tests.product_spec_test_utils import approved_factory_job
 from ai_earn.products import Products
 from ai_earn.production_config import validate_production
 from ai_earn.state_authorization import UnitOfWork, _authorized_transaction
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage
+from ai_earn.storage.sqlite_backend import sqlite_user_table_names
 from ai_earn.storage import (
     ArtifactStoreError,
     InMemoryArtifactStore,
     LocalArtifactStore,
+    S3ArtifactStore,
     SqliteDatabaseBackend,
     StorageBackendError,
     adapt_sql,
@@ -132,6 +137,13 @@ class StorageConfigAndDialectTests(unittest.TestCase):
                     offenders.append(f"{rel}:{idx}")
         self.assertEqual(offenders, [])
 
+        # The SQLite-only worker companion backup also delegates its catalog
+        # lookup and integrity PRAGMAs to the storage adapter.
+        worker_backup = root / "worker" / "backup.py"
+        source = worker_backup.read_text(encoding="utf-8")
+        self.assertNotIn("sqlite_master", source)
+        self.assertNotIn("PRAGMA ", source)
+
 
 class BackendAndUnitOfWorkTests(unittest.TestCase):
     def test_unit_of_work_supports_non_sqlite_backend_without_paths_or_pragma(self) -> None:
@@ -203,6 +215,7 @@ class BackendAndUnitOfWorkTests(unittest.TestCase):
                 self.assertIn("actor_id", backend.table_columns(conn, "state_audit"))
                 self.assertEqual(check_integrity(conn), "ok")
                 self.assertIsNotNone(sqlite_application_id(conn))
+                self.assertIn("state_audit", sqlite_user_table_names(conn))
 
 
 class ArtifactStoreTests(unittest.TestCase):
@@ -212,6 +225,10 @@ class ArtifactStoreTests(unittest.TestCase):
         self.assertTrue(mem.exists("owner1", ref1))
         self.assertEqual(mem.get_bytes("owner1", ref1), b"hello-zip")
         self.assertEqual(mem.display_name(ref1), "bundle.zip")
+        write_once_ref = mem.ref_for("owner1", "prod1", "write-once.bin")
+        self.assertTrue(mem.put_bytes_if_absent("owner1", "prod1", "write-once.bin", b"first"))
+        self.assertFalse(mem.put_bytes_if_absent("owner1", "prod1", "write-once.bin", b"second"))
+        self.assertEqual(mem.get_bytes("owner1", write_once_ref), b"first")
         self.assertFalse(mem.exists("owner2", ref1))
         with self.assertRaises(ArtifactStoreError):
             mem.get_bytes("owner2", ref1)
@@ -224,6 +241,10 @@ class ArtifactStoreTests(unittest.TestCase):
             local = LocalArtifactStore(Path(tmp) / "artifacts")
             lref = local.put_bytes("owner1", "prod1", "doc.pdf", b"%PDF-1.4")
             self.assertEqual(local.get_bytes("owner1", lref), b"%PDF-1.4")
+            local_once_ref = local.ref_for("owner1", "prod1", "write-once.bin")
+            self.assertTrue(local.put_bytes_if_absent("owner1", "prod1", "write-once.bin", b"first"))
+            self.assertFalse(local.put_bytes_if_absent("owner1", "prod1", "write-once.bin", b"second"))
+            self.assertEqual(local.get_bytes("owner1", local_once_ref), b"first")
             with self.assertRaises(ArtifactStoreError):
                 local.get_bytes("owner2", lref)
             with self.assertRaises(ArtifactStoreError):
@@ -294,6 +315,151 @@ class ArtifactStoreTests(unittest.TestCase):
             self.assertTrue(published["manual_export_path"].startswith("mem://tenants/"))
             exported = mem_store.get_bytes(owner_id, published["manual_export_path"])
             self.assertIn(b"Cloud Playbook Pack", exported)
+
+    def test_s3_factory_package_is_uploaded_to_fake_etsy_from_artifact_store(self) -> None:
+        class _FakeS3:
+            def __init__(self) -> None:
+                self.objects: dict[tuple[str, str], bytes] = {}
+
+            def put_object(self, *, Bucket: str, Key: str, Body: bytes, **_kwargs: object) -> dict[str, str]:
+                self.objects[(Bucket, Key)] = bytes(Body)
+                return {"ETag": "fake-etag"}
+
+            def get_object(self, *, Bucket: str, Key: str) -> dict[str, object]:
+                return {"Body": io.BytesIO(self.objects[(Bucket, Key)])}
+
+            def head_object(self, *, Bucket: str, Key: str) -> dict[str, int]:
+                return {"ContentLength": len(self.objects[(Bucket, Key)])}
+
+        class _FakeResponse:
+            def __init__(self, body: bytes, status: int = 200) -> None:
+                self.body = body
+                self.status = status
+                self.headers: dict[str, str] = {}
+
+            def getcode(self) -> int:
+                return self.status
+
+            def read(self, limit: int = -1) -> bytes:
+                return self.body if limit < 0 else self.body[:limit]
+
+            def close(self) -> None:
+                return None
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            priv = Path(tmp) / "private"
+            if os.name == "nt":
+                from ai_earn.windows_security import create_private_directory
+                create_private_directory(priv)
+            else:
+                priv.mkdir(mode=0o700)
+            auth_store = AuthStorage(priv / "auth.sqlite3")
+            clock = _FakeClock()
+            with patch("ai_earn.auth.PASSWORD_ITERATIONS", 1000):
+                auth = AuthService(auth_store, clock)
+                auth.register("owner1", "StrongPass!1234")
+                token = auth.login("owner1", "StrongPass!1234")
+            state = StateStorage(priv / "state.sqlite3", create=True, confirmed=True)
+            for version in range(2, LATEST_SCHEMA_VERSION + 1):
+                getattr(state, f"migrate_to_v{version}")(priv / f"before-v{version}.sqlite3", confirmed=True)
+
+            s3_client = _FakeS3()
+            artifact_store = S3ArtifactStore(bucket="ai-earn-test", prefix="candidate", client=s3_client)
+            product_id = Products(auth, state).create(
+                token,
+                "S3 Course Pack",
+                "A synthetic course workbook and lesson pack.",
+                "1.0.0",
+                199900,
+                operation_key="pr104_s3_etsy_product",
+            )
+            factory = ProductFactory(auth, state, artifact_store=artifact_store)
+            _spec_engine, _spec, job = approved_factory_job(
+                auth,
+                state,
+                token,
+                product_id,
+                "pdf_ebook",
+                operation_prefix="pr104_s3_etsy_factory",
+                factory=factory,
+            )
+            built = factory.run_job(token, job["id"])
+            factory.approve_job(token, job["id"])
+            package_bytes = artifact_store.get_bytes(auth.profile(token)["id"], built["package_path"])
+            package_sha256 = built["qa_report"]["package_sha256"]
+            self.assertEqual(hashlib.sha256(package_bytes).hexdigest(), package_sha256)
+
+            upload_bodies: list[bytes] = []
+            remote_state = {"value": "draft"}
+            remote_listing = {
+                "listing_id": "24680",
+                "state": "draft",
+                "url": "https://www.etsy.com/listing/24680",
+                "title": "S3 Course Pack",
+                "description": "A synthetic course workbook and lesson pack.",
+                "price": {"amount": 199900, "divisor": 100, "currency_code": "INR"},
+                "tags": ["education", "course"],
+            }
+
+            def etsy_opener(request: object, timeout: int = 12) -> _FakeResponse:
+                del timeout
+                method = request.get_method()  # type: ignore[attr-defined]
+                url = request.full_url  # type: ignore[attr-defined]
+                if method == "POST" and url.endswith("/listings"):
+                    return _FakeResponse(b'{"listing_id":"24680"}', 201)
+                if method == "POST" and "/files" in url:
+                    body = bytes(request.data or b"")  # type: ignore[attr-defined]
+                    self.assertIn(package_bytes, body)
+                    upload_bodies.append(body)
+                    return _FakeResponse(b'{"listing_file_id":5}', 201)
+                if method == "PATCH" and url.endswith("/24680"):
+                    payload = json.loads(request.data or b"{}")  # type: ignore[attr-defined]
+                    if payload.get("state") == "active":
+                        remote_state["value"] = "active"
+                    return _FakeResponse(b'{"listing_id":"24680","state":"active"}', 200)
+                if method == "GET" and url.endswith("/24680"):
+                    return _FakeResponse(
+                        json.dumps({**remote_listing, "state": remote_state["value"]}).encode("utf-8"),
+                        200,
+                    )
+                raise AssertionError(f"Unexpected fake Etsy request: {method} {url}")
+
+            publisher = EtsyOpenAPIPublisher(
+                shop_id="12345",
+                api_key="fake-key",
+                oauth_token="fake-token",
+                opener=etsy_opener,
+                sleep_fn=lambda _seconds: None,
+            )
+            marketplace = MarketplaceEngine(
+                auth,
+                state,
+                publishers={"etsy": publisher},
+                artifact_store=artifact_store,
+            )
+            listing = marketplace.create_listing_draft(
+                token,
+                product_id=product_id,
+                provider="etsy",
+                title="S3 Course Pack",
+                description="A synthetic course workbook and lesson pack.",
+                tags=["education", "course"],
+                price_paise=199900,
+            )
+            published = marketplace.approve_and_publish(
+                token,
+                listing["id"],
+                confirm_publish=True,
+                publish_active=True,
+                operation_key="pr104_s3_etsy_publish",
+            )
+
+            self.assertEqual(published["status"], "published")
+            self.assertEqual(published["verification"], "externally_confirmed")
+            self.assertTrue(published["evidence"]["file_uploaded"])
+            self.assertEqual(len(upload_bodies), 1)
+            self.assertIn(package_bytes, upload_bodies[0])
+            self.assertEqual(hashlib.sha256(package_bytes).hexdigest(), package_sha256)
 
 
 if __name__ == "__main__":

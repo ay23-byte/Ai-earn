@@ -122,7 +122,7 @@ TEMPLATES: dict[str, ApplicationTemplate] = {
     "online_course_platform": ApplicationTemplate(
         id="online_course_platform",
         name="Online course platform",
-        summary="A course catalog, protected learner workspace, enrollment records, and instructor controls.",
+        summary="A course catalog, protected learner workspace, enrollment and coursework records, administrator review, and instructor controls.",
         auth_enabled=True,
         default_role="student",
         roles=("admin", "instructor", "student"),
@@ -131,12 +131,13 @@ TEMPLATES: dict[str, ApplicationTemplate] = {
             PageDefinition("/", "Overview", "Learn with a clear path", "home"),
             PageDefinition("/courses", "Courses", "Course catalog", "catalog"),
             PageDefinition("/learn", "My learning", "Learner workspace", "workspace", ("admin", "instructor", "student")),
+            PageDefinition("/coursework", "Coursework", "Student coursework", "coursework", ("student",)),
             PageDefinition("/instructor", "Instructor", "Instructor tools", "instructor", ("admin", "instructor")),
             PageDefinition("/admin", "Administration", "Course platform administration", "admin", ("admin",)),
             PageDefinition("/contact", "Contact", "Contact the team", "contact"),
         ),
-        record_kinds=("course", "enrollment", "learning_note"),
-        record_permissions={"course": ("admin", "instructor"), "enrollment": ("student",), "learning_note": ("student", "instructor", "admin")},
+        record_kinds=("course", "enrollment", "learning_note", "coursework"),
+        record_permissions={"course": ("admin", "instructor"), "enrollment": ("student",), "learning_note": ("student", "instructor", "admin"), "coursework": ("student",)},
         seed_records=(
             ("course", "Getting started", "A sample course record. Replace its lesson content before inviting learners."),
             ("course", "Core workflow", "A sample course record. Add reviewed lessons and accessibility notes."),
@@ -215,7 +216,7 @@ def get_template(template_id: str) -> ApplicationTemplate:
 def select_template(specification: Mapping[str, Any]) -> str:
     """Choose a safe supported template from product-specification content."""
     category = str(specification.get("product_category", ""))
-    name = str(specification.get("product_name", ""))
+    name = str(specification.get("product_name") or specification.get("title") or "")
     description = str(specification.get("description", ""))
     problem = str(specification.get("customer_problem", ""))
     roles = specification.get("user_roles") or []
@@ -226,9 +227,16 @@ def select_template(specification: Mapping[str, Any]) -> str:
     for item in roles[:10] if isinstance(roles, list) else []:
         if isinstance(item, dict):
             haystack += " " + str(item.get("name", "")) + " " + str(item.get("description", ""))
+    features = specification.get("features") or []
+    for item in features[:30] if isinstance(features, list) else []:
+        if isinstance(item, dict):
+            haystack += " " + str(item.get("name", "")) + " " + str(item.get("description", ""))
+            requirements = item.get("requirements") or []
+            if isinstance(requirements, list):
+                haystack += " " + " ".join(str(value) for value in requirements[:10])
     for item in journeys[:10] if isinstance(journeys, list) else []:
         if isinstance(item, dict):
-            haystack += " " + str(item.get("name", ""))
+            haystack += " " + str(item.get("name", "")) + " " + str(item.get("persona", ""))
     text = haystack.casefold()
     category_key = category.casefold().replace("-", " ").replace("_", " ")
     explicit = {
@@ -238,6 +246,18 @@ def select_template(specification: Mapping[str, Any]) -> str:
         "saas landing page": "saas_landing_page",
         "admin dashboard": "admin_dashboard",
         "online course platform": "online_course_platform",
+        "education platform": "online_course_platform",
+        "education technology": "online_course_platform",
+        "education technology platform": "online_course_platform",
+        "education saas": "online_course_platform",
+        "edtech": "online_course_platform",
+        "edtech platform": "online_course_platform",
+        "learning management system": "online_course_platform",
+        "student information system": "online_course_platform",
+        "school platform": "online_course_platform",
+        "student management": "online_course_platform",
+        "student management saas": "online_course_platform",
+        "school management system": "online_course_platform",
         "e commerce storefront": "ecommerce_storefront",
         "ecommerce storefront": "ecommerce_storefront",
         "customer portal": "customer_portal",
@@ -247,8 +267,15 @@ def select_template(specification: Mapping[str, Any]) -> str:
         return explicit[category_key]
     rules = (
         ("subscription_saas", ("subscription-based", "subscription saas", "subscription application", "membership platform", "recurring workspace")),
+        ("online_course_platform", (
+            "online course", "course platform", "learning platform", "learning management",
+            "student portal", "student management", "student records", "student information system",
+            "student coursework", "student enrollment", "coursework management", "coursework submission",
+            "school management", "school administration", "school platform", "education technology",
+            "education platform", "educational platform", "e-learning", "edtech", "classroom management",
+            "course enrollment", "course assignments", "teacher portal", "instructor portal", "gradebook",
+        )),
         ("customer_portal", ("customer portal", "client portal", "support portal", "customer account area")),
-        ("online_course_platform", ("online course", "course platform", "learning platform", "learning management", "student portal")),
         ("ecommerce_storefront", ("e-commerce", "ecommerce", "storefront", "online store", "shop platform")),
         ("admin_dashboard", ("admin dashboard", "analytics dashboard", "administrative dashboard")),
         ("professional_portfolio", ("portfolio", "case studies", "professional showcase", "freelance work")),

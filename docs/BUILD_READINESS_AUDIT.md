@@ -5,6 +5,8 @@ Repository: ay23-byte/Ai-earn
 Audited branch baseline: main  
 Audit scope: tracked repository tree, README, phase register, requirements matrix, architecture, testing guide, CLI entrypoint, tracker CLI, status/configuration, and representative auth/state/opportunity/queue modules.
 
+> **Historical audit snapshot:** This 2026-11-05 assessment and its “current release status” describe an earlier baseline. The fetched `origin/main` is `17163c5a737122764967e16ffc7684bde0467fa7` (schema v38); the current local worktree is dirty at `arena/47701250-ai-earn` / `7d1dd9893af782807f38ec9e86204f96a21e2419`. See `TESTING.md` and `COMPLETION_LEDGER.md` for bounded local evidence; no local result establishes deployment or external acceptance.
+
 ## Executive decision
 
 **Current release status: NOT READY for real earning operations or public deployment.**

@@ -26,7 +26,11 @@ from ai_earn.product_research import ProductResearchEngine, ProductResearchError
 from ai_earn.product_specifications import ProductSpecificationEngine
 from ai_earn.product_workspace import ProductIdeas
 from ai_earn.products import Products
-from tests.product_spec_test_utils import approved_factory_job, approved_specification
+from tests.product_spec_test_utils import (
+    acknowledge_disclosed_fit,
+    approved_factory_job,
+    approved_specification,
+)
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage, _check_integrity
 
 
@@ -200,11 +204,16 @@ class PR3ProductFactoryTests(unittest.TestCase):
 
         for ptype in ("pdf_ebook", "spreadsheet_xlsx", "notion_template", "python_tool", "website_asset"):
             with self.subTest(product_type=ptype):
+                idea = (
+                    "A student management SaaS for schools where students submit coursework and administrators review student submissions."
+                    if ptype == "website_asset"
+                    else f"A useful {ptype.replace('_', ' ')} for independent consultants to manage recurring client work."
+                )
                 st, spec_res = self._http(
                     "POST",
                     "/api/v1/workspace/product-specifications",
                     {
-                        "idea": f"A useful {ptype.replace('_', ' ')} for independent consultants to manage recurring client work.",
+                        "idea": idea,
                         "product_type": ptype,
                         "product_id": pid,
                     },
@@ -213,6 +222,26 @@ class PR3ProductFactoryTests(unittest.TestCase):
                 )
                 self.assertEqual(st, 201)
                 specification = spec_res["data"]["specification"]
+                if ptype == "website_asset":
+                    self.assertEqual(specification["content"]["product_category"], "Education technology")
+                    self.assertEqual(specification["generation"]["verification"], "draft_unverified")
+                    self.assertEqual(specification["approval_status"], "pending")
+                    self.assertIn("student", specification["content"]["product_name"].casefold())
+                    st, edit_res = self._http(
+                        "PATCH",
+                        f"/api/v1/workspace/product-specifications/{specification['id']}",
+                        {
+                            "patch": {"description": "Owner-edited student management SaaS specification for coursework review."},
+                            "expected_revision_id": specification["revision_id"],
+                            "expected_hash": specification["content_hash"],
+                        },
+                        session=s1,
+                        csrf=c1,
+                    )
+                    self.assertEqual(st, 200, edit_res)
+                    specification = edit_res["data"]["specification"]
+                    self.assertEqual(specification["content"]["description"], "Owner-edited student management SaaS specification for coursework review.")
+                    self.assertEqual(specification["generation"]["mode"], "owner_edit")
                 st, approval_res = self._http(
                     "POST",
                     f"/api/v1/workspace/product-specifications/{specification['id']}/approve",
@@ -221,6 +250,38 @@ class PR3ProductFactoryTests(unittest.TestCase):
                     csrf=c1,
                 )
                 self.assertEqual(st, 200, approval_res)
+                # Generation is gated on the owner confirming the disclosed fit.
+                st, fit_res = self._http(
+                    "GET",
+                    f"/api/v1/workspace/product-specifications/{specification['id']}/fit",
+                    None,
+                    session=s1,
+                    csrf=c1,
+                )
+                self.assertEqual(st, 200, fit_res)
+                blocking = [
+                    {
+                        "requirement_id": item["requirement_id"],
+                        "status": item["status"],
+                        "missing": item["missing"],
+                    }
+                    for item in fit_res["data"]["fit"]["requirements"]
+                    if item["status"] in ("partially_supported", "unsupported")
+                ]
+                if blocking:
+                    st, ack_res = self._http(
+                        "POST",
+                        f"/api/v1/workspace/product-specifications/{specification['id']}/fit/acknowledge",
+                        {
+                            "revision_id": fit_res["data"]["fit"]["revision_id"],
+                            "content_hash": fit_res["data"]["fit"]["revision_hash"],
+                            "blocking_requirements": blocking,
+                            "confirmed": True,
+                        },
+                        session=s1,
+                        csrf=c1,
+                    )
+                    self.assertEqual(st, 201, ack_res)
                 st, job_res = self._http(
                     "POST",
                     f"/api/v1/workspace/product-specifications/{specification['id']}/factory-job",
@@ -297,12 +358,33 @@ class PR3ProductFactoryTests(unittest.TestCase):
                     st, browser_res = self._http(
                         "POST",
                         f"/api/v1/workspace/factory/jobs/{jid}/browser-qa",
-                        {"checks": browser_checks, "screenshots": []},
+                        {
+                            "checks": browser_checks,
+                            "screenshots": [],
+                            "observation_source": "sandboxed_data_preview",
+                            "specification_revision_id": qa["specification_revision_id"],
+                            "specification_revision_hash": qa["specification_revision_hash"],
+                            "package_sha256": qa["package_sha256"],
+                        },
                         session=s1,
                         csrf=c1,
                     )
                     self.assertEqual(st, 200, browser_res)
                     qa = browser_res["data"]["job"]["qa_report"]
+                    browser_qa_path = f"/api/v1/workspace/factory/jobs/{jid}/browser-qa"
+                    st, evidence_res = self._http("GET", browser_qa_path, session=s1)
+                    self.assertEqual(st, 200, evidence_res)
+                    browser_evidence = evidence_res["data"]["evidence"]
+                    self.assertEqual(browser_evidence["job_id"], jid)
+                    self.assertEqual(browser_evidence["specification_revision_id"], specification["revision_id"])
+                    self.assertEqual(browser_evidence["specification_revision_hash"], specification["content_hash"])
+                    self.assertEqual(browser_evidence["package_sha256"], qa["package_sha256"])
+                    self.assertEqual(
+                        [item["id"] for item in browser_evidence["checks"]],
+                        [item["id"] for item in browser_checks],
+                    )
+                    st, foreign_browser_evidence = self._http("GET", browser_qa_path, session=s2)
+                    self.assertEqual(st, 404, foreign_browser_evidence)
                 self.assertTrue(qa["passed"])
                 st, preview_res = self._http(
                     "GET",
@@ -402,6 +484,22 @@ class PR3ProductFactoryTests(unittest.TestCase):
                         self.assertIn("deliverables/requirements.txt", archived_names)
                         self.assertIn("deliverables/requirements-dev.txt", archived_names)
                         self.assertIn("deliverables/tests/test_tool.py", archived_names)
+                    elif ptype == "website_asset":
+                        self.assertIn("website_app/app/app_config.json", archived_names)
+                        self.assertIn("website_app/app/migrations/0001_initial.sql", archived_names)
+                        self.assertIn("website_app/tests/test_generated_application.py", archived_names)
+                        app_config = json.loads(zf.read("website_app/app/app_config.json"))
+                        self.assertEqual(app_config["id"], "online_course_platform")
+                        self.assertEqual(app_config["default_role"], "student")
+                        self.assertIn("admin", app_config["roles"])
+                        self.assertIn("coursework", app_config["record_kinds"])
+                        self.assertIn("/coursework", {page["path"] for page in app_config["pages"]})
+                        generated_tests = zf.read("website_app/tests/test_generated_application.py").decode("utf-8")
+                        self.assertIn("test_student_management_coursework_is_private_and_admin_reviewable", generated_tests)
+                        migration_sql = zf.read("website_app/app/migrations/0001_initial.sql").decode("utf-8")
+                        self.assertIn("'coursework'", migration_sql)
+                        self.assertIn(b"owner_display_name", zf.read("website_app/app/api.py"))
+                        self.assertIn(b"Owner: ", zf.read("website_app/app/static/app.js"))
                     for fname, expected_sha in manifest["files"].items():
                         self.assertEqual(hashlib.sha256(zf.read(fname)).hexdigest(), expected_sha)
 
@@ -547,6 +645,7 @@ class PR3ProductFactoryTests(unittest.TestCase):
         )
         factory = ProductFactory(self.auth, self.state)
         engine = ProductSpecificationEngine(self.auth, self.state, product_factory=factory)
+        engine.set_fit_evaluator_from_module()
         engine.set_draft_generator(lambda _token, _prompt: {
             "output": json.dumps({"description": "AI-assisted planning draft; verify each factual statement before use."}),
             "provider_info": {"provider": "unit-test-provider", "model": "unit-test-model"},
@@ -565,6 +664,10 @@ class PR3ProductFactoryTests(unittest.TestCase):
             content_hash=spec["content_hash"],
             confirmed=True,
             operation_key="pr3_retry_metadata_approve",
+        )
+        # The gate requires the disclosed fit to be acknowledged before generating.
+        approved = acknowledge_disclosed_fit(
+            engine, token, approved, operation_prefix="pr3_retry_metadata"
         )
         job = engine.queue_factory_job(
             token,
@@ -1000,7 +1103,11 @@ class PR3ProductFactoryTests(unittest.TestCase):
         app_js = (Path(__file__).resolve().parents[1] / "dashboard" / "app.js").read_text(encoding="utf-8")
         self.assertIn("Verify ZIP", app_js)
         self.assertIn("freshness_status", app_js)
-        self.assertNotIn('data-job-act="run"', app_js)
+        self.assertIn('data-job-act="run"', app_js)
+        self.assertIn('j.stage === "generation_queued" && j.status === "queued" && j.has_package === false', app_js)
+        self.assertIn("window.confirm(confirmation)", app_js)
+        self.assertIn('encodeURIComponent(jobId) + "/run"', app_js)
+        self.assertIn("PREVIEW BROWSER QA NOT RUN", app_js)
         self.assertNotIn('data-job-act="retry"', app_js)
         spec_js = (Path(__file__).resolve().parents[1] / "dashboard" / "product-specifications.js").read_text(encoding="utf-8")
         self.assertIn("specFactoryQueueButton", spec_js)
@@ -1012,3 +1119,371 @@ class PR3ProductFactoryTests(unittest.TestCase):
         app_html = (Path(__file__).resolve().parents[1] / "dashboard" / "app.html").read_text(encoding="utf-8")
         for field_id in ("specBrandName", "specCreatorName", "specBrandPrimary", "specBrandAccent", "specBrandLicense"):
             self.assertIn(f'id="{field_id}"', app_html)
+
+    def test_workspace_confirmation_and_research_flags_require_json_booleans(self) -> None:
+        session, csrf = self._login("owner1", "StrongPass!1234")
+        invalid_values = ("false", 0, None)
+
+        with patch.object(self.server.workspace_api.product_research, "create_report") as create_report:
+            for value in invalid_values:
+                status, body = self._http(
+                    "POST",
+                    "/api/v1/workspace/product-research",
+                    {
+                        "customer_problem": "Schools need to review coursework submissions.",
+                        "target_buyer": "Schools",
+                        "verify_evidence": value,
+                    },
+                    session=session,
+                    csrf=csrf,
+                )
+                self.assertEqual(status, 400, body)
+                self.assertIn("verify_evidence must be a boolean", body["error"]["message"])
+            create_report.assert_not_called()
+
+        listing_id = "b" * 32
+        with patch.object(self.server.workspace_api.marketplace, "approve_and_publish") as publish:
+            for field, value in (("confirm_publish", "false"), ("publish_active", "false"), ("confirm_publish", 1)):
+                status, body = self._http(
+                    "POST",
+                    f"/api/v1/workspace/marketplace/listings/{listing_id}/publish",
+                    {field: value},
+                    session=session,
+                    csrf=csrf,
+                )
+                self.assertEqual(status, 400, body)
+                self.assertIn("must be a boolean", body["error"]["message"])
+            publish.assert_not_called()
+
+        with patch.object(self.server.workspace_api.marketplace, "record_manual_publication") as confirm_manual:
+            for value in invalid_values:
+                status, body = self._http(
+                    "POST",
+                    f"/api/v1/workspace/marketplace/listings/{listing_id}/confirm-manual",
+                    {"external_url": "https://example.test/listing", "verify_url": value},
+                    session=session,
+                    csrf=csrf,
+                )
+                self.assertEqual(status, 400, body)
+                self.assertIn("verify_url must be a boolean", body["error"]["message"])
+            confirm_manual.assert_not_called()
+
+        with patch.object(self.server.workspace_api.intel, "import_manual_url") as import_url:
+            status, body = self._http(
+                "POST",
+                "/api/v1/workspace/intel/import-url",
+                {"title": "Synthetic opportunity", "source_url": "https://example.test/item", "allow_title_duplicate": "false"},
+                session=session,
+                csrf=csrf,
+            )
+            self.assertEqual(status, 400, body)
+            self.assertIn("allow_title_duplicate must be a boolean", body["error"]["message"])
+            import_url.assert_not_called()
+
+        with patch.object(self.server.workspace_api.opp_agent, "prepare_application_draft") as prepare_draft:
+            status, body = self._http(
+                "POST",
+                "/api/v1/workspace/opp-agent/draft",
+                {"opportunity_id": "a" * 32, "allow_multiple": "false"},
+                session=session,
+                csrf=csrf,
+            )
+            self.assertEqual(status, 400, body)
+            self.assertIn("allow_multiple must be a boolean", body["error"]["message"])
+            prepare_draft.assert_not_called()
+
+        with patch.object(self.server.workspace_api.settlement, "reconcile_statement") as reconcile:
+            status, body = self._http(
+                "POST",
+                "/api/v1/workspace/settlement/reconcile",
+                {"csv_text": "", "allow_fx_adjustment": "false"},
+                session=session,
+                csrf=csrf,
+            )
+            self.assertEqual(status, 400, body)
+            self.assertIn("allow_fx_adjustment must be a boolean", body["error"]["message"])
+            reconcile.assert_not_called()
+
+        with patch.object(self.server.workspace_api.orchestrator, "run_scheduled_cycle") as cycle:
+            for field in ("sync_sources", "force_sync"):
+                status, body = self._http(
+                    "POST",
+                    "/api/v1/workspace/agents/cycle",
+                    {field: "false"},
+                    session=session,
+                    csrf=csrf,
+                )
+                self.assertEqual(status, 400, body)
+                self.assertIn(f"{field} must be a boolean", body["error"]["message"])
+            cycle.assert_not_called()
+
+        with patch.object(self.server.workspace_api.orchestrator, "set_emergency_stop") as emergency_stop:
+            status, body = self._http(
+                "POST",
+                "/api/v1/workspace/agents/emergency-stop",
+                {"paused": "false"},
+                session=session,
+                csrf=csrf,
+            )
+            self.assertEqual(status, 400, body)
+            self.assertIn("paused must be a boolean", body["error"]["message"])
+            emergency_stop.assert_not_called()
+
+        with patch.object(self.server.workspace_api.orchestrator, "retry_run") as retry_run:
+            status, body = self._http(
+                "POST",
+                "/api/v1/workspace/agents/runs/" + "c" * 32 + "/retry",
+                {"allow_permanent": "false"},
+                session=session,
+                csrf=csrf,
+            )
+            self.assertEqual(status, 400, body)
+            self.assertIn("allow_permanent must be a boolean", body["error"]["message"])
+            retry_run.assert_not_called()
+
+        with patch.object(self.server.workspace_api.product_specifications, "approve") as approve_spec:
+            status, body = self._http(
+                "POST",
+                "/api/v1/workspace/product-specifications/" + "d" * 32 + "/approve",
+                {"revision_id": "e" * 32, "content_hash": "f" * 64, "confirmed": "true"},
+                session=session,
+                csrf=csrf,
+            )
+            self.assertEqual(status, 400, body)
+            self.assertIn("confirmed must be a boolean", body["error"]["message"])
+            approve_spec.assert_not_called()
+
+        with patch.object(self.server.workspace_api.deployments, "approve_release") as approve_release:
+            status, body = self._http(
+                "POST",
+                "/api/v1/workspace/deployments/releases/" + "1" * 32 + "/approve",
+                {"confirmed": "true"},
+                session=session,
+                csrf=csrf,
+            )
+            self.assertEqual(status, 400, body)
+            self.assertIn("confirmed must be a boolean", body["error"]["message"])
+            approve_release.assert_not_called()
+
+    def test_factory_browser_qa_persists_exact_job_revision_and_package_binding(self) -> None:
+        owner, _owner_csrf = self._login("owner1", "StrongPass!1234")
+        other_owner, _other_csrf = self._login("owner2", "StrongPass!5678")
+        api = self.server.workspace_api
+        factory = api.product_factory
+        product_id = api.products.create(
+            owner,
+            "Synthetic Browser Evidence Site",
+            "A disposable product used only to verify browser evidence binding.",
+            "1.0.0",
+            0,
+            operation_key="pr3_browser_evidence_product",
+        )
+        _engine, _specification, job = approved_factory_job(
+            self.auth,
+            self.state,
+            owner,
+            product_id,
+            "website_asset",
+            operation_prefix="pr3_browser_evidence",
+            factory=factory,
+        )
+        with patch(
+            "ai_earn.product_qa._test_suite",
+            return_value=("passed", "", "Synthetic local test-suite result; no generated app was run."),
+        ):
+            built = factory.run_job(owner, job["id"])
+        self.assertTrue(built["qa_report"]["server_passed"], built["qa_report"])
+        preview = factory.preview_job(owner, job["id"])
+        binding = {
+            "specification_revision_id": preview["specification_revision_id"],
+            "specification_revision_hash": preview["specification_revision_hash"],
+            "package_sha256": preview["qa_report"]["package_sha256"],
+        }
+        download_status, downloaded_bytes, _download_name = api.factory_package_zip(owner, job["id"])
+        self.assertEqual(download_status, 200, downloaded_bytes)
+        self.assertIsInstance(downloaded_bytes, bytes)
+        self.assertEqual(hashlib.sha256(downloaded_bytes).hexdigest(), binding["package_sha256"])
+        with zipfile.ZipFile(io.BytesIO(downloaded_bytes), "r") as archive:
+            manifest = json.loads(archive.read("MANIFEST.json").decode("utf-8"))
+        self.assertEqual(manifest["specification_revision"], {
+            "id": binding["specification_revision_id"],
+            "sha256": binding["specification_revision_hash"],
+        })
+        with patch.object(factory._artifact_store, "get_bytes", side_effect=[downloaded_bytes, downloaded_bytes + b"tampered"]):
+            with self.assertRaisesRegex(ProductFactoryError, "Returned package bytes.*SHA-256"):
+                factory.read_package_bytes(owner, job["id"], verify=True)
+
+        with self.state.transaction() as conn:
+            qa_row = conn.execute(
+                "SELECT qa_report_json FROM product_jobs WHERE id=? AND owner_id=?",
+                (job["id"], self.auth.profile(owner)["id"]),
+            ).fetchone()
+        self.assertIsNotNone(qa_row)
+        original_qa_json = qa_row["qa_report_json"]
+        original_qa = json.loads(original_qa_json)
+        for field in ("specification_revision_id", "specification_revision_hash"):
+            stale_value = "0" * len(str(original_qa[field]))
+            if stale_value == original_qa[field]:
+                stale_value = "1" * len(stale_value)
+            with self.subTest(stale_package_export_binding=field):
+                with self.state.transaction() as conn:
+                    conn.execute(
+                        "UPDATE product_jobs SET qa_report_json=? WHERE id=? AND owner_id=?",
+                        (json.dumps({**original_qa, field: stale_value}, separators=(",", ":")), job["id"], self.auth.profile(owner)["id"]),
+                    )
+                try:
+                    stale_status, stale_body, _stale_name = api.factory_package_zip(owner, job["id"])
+                finally:
+                    with self.state.transaction() as conn:
+                        conn.execute(
+                            "UPDATE product_jobs SET qa_report_json=? WHERE id=? AND owner_id=?",
+                            (original_qa_json, job["id"], self.auth.profile(owner)["id"]),
+                        )
+                self.assertEqual(stale_status, 400, stale_body)
+                self.assertEqual(stale_body.get("error", {}).get("code"), "domain_validation")
+                self.assertIn("revision", stale_body.get("error", {}).get("message", "").lower())
+                self.assertIn("binding", stale_body.get("error", {}).get("message", "").lower())
+
+        checks = [
+            {"id": "browser_console_errors", "status": "passed", "evidence": "Synthetic fixture: no console errors."},
+            {"id": "browser_interactions", "status": "passed", "evidence": "Synthetic fixture: local form state checks passed."},
+            {"id": "browser_accessibility", "status": "passed", "evidence": "Synthetic fixture: preview labels and keyboard focus passed."},
+            {"id": "browser_responsiveness", "status": "passed", "evidence": "Synthetic fixture: configured viewport widths had no overflow."},
+            {"id": "browser_navigation", "status": "passed", "evidence": "Synthetic fixture: configured local routes rendered."},
+            {"id": "browser_performance", "status": "passed", "evidence": "Synthetic fixture: preview timing remained within budget."},
+        ]
+        path = f"/api/v1/workspace/factory/jobs/{job['id']}/browser-qa"
+        status, empty = api.dispatch("GET", path, owner)
+        self.assertEqual(status, 200, empty)
+        self.assertIsNone(empty["data"]["evidence"])
+
+        status, missing_binding = api.dispatch(
+            "POST",
+            path,
+            owner,
+            {"checks": checks},
+            operation_key="pr3_browser_evidence_missing",
+        )
+        self.assertEqual(status, 400, missing_binding)
+        self.assertIn("package digest are required", missing_binding["error"]["message"])
+
+        status, missing_source = api.dispatch(
+            "POST",
+            path,
+            owner,
+            {"checks": checks, **binding},
+            operation_key="pr3_browser_evidence_missing_source",
+        )
+        self.assertEqual(status, 400, missing_source)
+        self.assertIn("observation_source", missing_source["error"]["message"])
+        status, unknown_source = api.dispatch(
+            "POST",
+            path,
+            owner,
+            {"checks": checks, **binding, "observation_source": "external_browser_attestation"},
+            operation_key="pr3_browser_evidence_unknown_source",
+        )
+        self.assertEqual(status, 400, unknown_source)
+        status, mismatched_source = api.dispatch(
+            "POST",
+            path,
+            owner,
+            {"checks": checks, **binding, "observation_source": "manual_owner_review"},
+            operation_key="pr3_browser_evidence_mismatched_source",
+        )
+        self.assertEqual(status, 400, mismatched_source)
+
+        stale_values = {}
+        for field in ("specification_revision_id", "specification_revision_hash", "package_sha256"):
+            candidate = "0" * len(binding[field])
+            stale_values[field] = candidate if candidate != binding[field] else "1" * len(binding[field])
+        for field, stale_value in stale_values.items():
+            with self.subTest(stale_binding=field):
+                stale_binding = {**binding, field: stale_value}
+                status, stale = api.dispatch(
+                    "POST",
+                    path,
+                    owner,
+                    {"checks": checks, **stale_binding, "observation_source": "sandboxed_data_preview"},
+                    operation_key=f"pr3_browser_evidence_stale_{field}",
+                )
+                self.assertEqual(status, 400, stale)
+                status, still_empty = api.dispatch("GET", path, owner)
+                self.assertEqual(status, 200, still_empty)
+                self.assertIsNone(still_empty["data"]["evidence"])
+        stale_digest = stale_values["package_sha256"]
+
+        status, saved = api.dispatch(
+            "POST",
+            path,
+            owner,
+            {"checks": checks, **binding, "observation_source": "sandboxed_data_preview"},
+            operation_key="pr3_browser_evidence_write",
+        )
+        self.assertEqual(status, 200, saved)
+        self.assertEqual(saved["data"]["job"]["id"], job["id"])
+
+        # A fresh API/service instance reads the JSON persisted on the job row.
+        restarted_api = type(api)(self.auth, self.state)
+        status, readback = restarted_api.dispatch("GET", path, owner)
+        self.assertEqual(status, 200, readback)
+        evidence = readback["data"]["evidence"]
+        self.assertIsNotNone(evidence)
+        self.assertEqual(evidence["job_id"], job["id"])
+        self.assertEqual(evidence["specification_revision_id"], binding["specification_revision_id"])
+        self.assertEqual(evidence["specification_revision_hash"], binding["specification_revision_hash"])
+        self.assertEqual(evidence["package_sha256"], binding["package_sha256"])
+        self.assertEqual(evidence["browser_review"]["job_id"], job["id"])
+        self.assertEqual(
+            evidence["browser_review"]["specification_revision_id"],
+            binding["specification_revision_id"],
+        )
+        self.assertEqual(
+            evidence["browser_review"]["specification_revision_hash"],
+            binding["specification_revision_hash"],
+        )
+        self.assertEqual(evidence["browser_review"]["package_sha256"], binding["package_sha256"])
+        self.assertEqual(evidence["browser_review"]["observation_source"], "sandboxed_data_preview")
+        self.assertIn("owner-claimed", evidence["browser_review"]["evidence_note"].lower())
+        self.assertIn("does not independently attest", evidence["browser_review"]["evidence_note"].lower())
+        self.assertEqual(
+            [
+                (item["id"], item["status"], item["evidence"], item.get("failure_details", ""))
+                for item in evidence["checks"]
+            ],
+            [
+                (item["id"], item["status"], item["evidence"], item.get("failure_details", ""))
+                for item in checks
+            ],
+        )
+        stale_replacement = {
+            "checks": [{**checks[0], "evidence": "Synthetic stale digest must not replace this saved observation."}],
+            **binding,
+            "package_sha256": stale_digest,
+            "observation_source": "sandboxed_data_preview",
+        }
+        status, stale_update = restarted_api.dispatch(
+            "POST",
+            path,
+            owner,
+            stale_replacement,
+            operation_key="pr3_browser_evidence_stale_update",
+        )
+        self.assertEqual(status, 400, stale_update)
+        status, after_stale_update = restarted_api.dispatch("GET", path, owner)
+        self.assertEqual(status, 200, after_stale_update)
+        self.assertEqual(after_stale_update["data"]["evidence"], evidence)
+
+        status, foreign_read = restarted_api.dispatch("GET", path, other_owner)
+        self.assertEqual(status, 404, foreign_read)
+        status, foreign_write = restarted_api.dispatch(
+            "POST",
+            path,
+            other_owner,
+            {"checks": checks, **binding, "observation_source": "sandboxed_data_preview"},
+            operation_key="pr3_browser_evidence_foreign",
+        )
+        self.assertEqual(status, 404, foreign_write)
+        status, final_readback = restarted_api.dispatch("GET", path, owner)
+        self.assertEqual(status, 200, final_readback)
+        self.assertEqual(final_readback["data"]["evidence"], evidence)

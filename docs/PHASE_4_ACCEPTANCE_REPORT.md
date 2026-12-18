@@ -5,6 +5,8 @@
 **Schema Version:** v33 (`LATEST_SCHEMA_VERSION = 33`, migrations `v02.py..v33.py`, 32 pre-migration backups)  
 **Runtime Dependency Profile:** Python 3.11+ standard library only  
 
+> **Historical acceptance snapshot:** This report's schema-v33 and Phase 4 evidence are dated and do not describe the current v38 candidate. Current local validation and open gates are in `TESTING.md` and `COMPLETION_LEDGER.md`; they do not establish deployment or external acceptance.
+
 ---
 
 ## 1. Phase 4 Delivery Summary (PRs 1–8)

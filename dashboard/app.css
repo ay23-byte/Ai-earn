@@ -758,6 +758,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 }
 /* Product Preview & QA Studio: separate, data-only renderer inside the authenticated dashboard. */
 .product-qa-studio { display: block; border: 1px solid var(--line-2); border-radius: var(--radius-lg); background: var(--surface-muted); padding: clamp(14px, 2vw, 22px); }
+.qa-binding-identity { overflow-wrap: anywhere; max-width: 72ch; font-family: var(--font-mono, monospace); font-size: .84rem; }
 .product-qa-studio[hidden] { display: none; }
 .qa-studio-heading,.qa-studio-panel-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; }
 .qa-studio-heading h3,.qa-studio-panel h4 { margin:.15rem 0 .55rem; }

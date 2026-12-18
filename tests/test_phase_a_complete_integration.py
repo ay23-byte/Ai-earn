@@ -409,6 +409,30 @@ class LocalServerCompleteWorkflowE2ETests(unittest.TestCase):
                     payload={"revision_id": specification["revision_id"], "content_hash": specification["content_hash"], "confirmed": True},
                 )
                 self.assertEqual(st, 200, approved_specification)
+                # Generation is gated on the owner confirming the disclosed fit.
+                st, fit_body, _ = a.request(
+                    "GET",
+                    f"/api/v1/workspace/product-specifications/{specification['id']}/fit",
+                )
+                self.assertEqual(st, 200, fit_body)
+                disclosed = fit_body["data"]["fit"]
+                blocking = [
+                    {"requirement_id": i["requirement_id"], "status": i["status"], "missing": i["missing"]}
+                    for i in disclosed["requirements"]
+                    if i["status"] in ("partially_supported", "unsupported")
+                ]
+                if blocking:
+                    st, ack_body, _ = a.request(
+                        "POST",
+                        f"/api/v1/workspace/product-specifications/{specification['id']}/fit/acknowledge",
+                        payload={
+                            "revision_id": disclosed["revision_id"],
+                            "content_hash": disclosed["revision_hash"],
+                            "blocking_requirements": blocking,
+                            "confirmed": True,
+                        },
+                    )
+                    self.assertEqual(st, 201, ack_body)
                 st, fj, _ = a.request(
                     "POST",
                     f"/api/v1/workspace/product-specifications/{specification['id']}/factory-job",
