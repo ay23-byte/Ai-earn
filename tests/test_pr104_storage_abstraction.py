@@ -225,6 +225,10 @@ class ArtifactStoreTests(unittest.TestCase):
         self.assertTrue(mem.exists("owner1", ref1))
         self.assertEqual(mem.get_bytes("owner1", ref1), b"hello-zip")
         self.assertEqual(mem.display_name(ref1), "bundle.zip")
+        write_once_ref = mem.ref_for("owner1", "prod1", "write-once.bin")
+        self.assertTrue(mem.put_bytes_if_absent("owner1", "prod1", "write-once.bin", b"first"))
+        self.assertFalse(mem.put_bytes_if_absent("owner1", "prod1", "write-once.bin", b"second"))
+        self.assertEqual(mem.get_bytes("owner1", write_once_ref), b"first")
         self.assertFalse(mem.exists("owner2", ref1))
         with self.assertRaises(ArtifactStoreError):
             mem.get_bytes("owner2", ref1)
@@ -237,6 +241,10 @@ class ArtifactStoreTests(unittest.TestCase):
             local = LocalArtifactStore(Path(tmp) / "artifacts")
             lref = local.put_bytes("owner1", "prod1", "doc.pdf", b"%PDF-1.4")
             self.assertEqual(local.get_bytes("owner1", lref), b"%PDF-1.4")
+            local_once_ref = local.ref_for("owner1", "prod1", "write-once.bin")
+            self.assertTrue(local.put_bytes_if_absent("owner1", "prod1", "write-once.bin", b"first"))
+            self.assertFalse(local.put_bytes_if_absent("owner1", "prod1", "write-once.bin", b"second"))
+            self.assertEqual(local.get_bytes("owner1", local_once_ref), b"first")
             with self.assertRaises(ArtifactStoreError):
                 local.get_bytes("owner2", lref)
             with self.assertRaises(ArtifactStoreError):

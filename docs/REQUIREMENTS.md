@@ -1,6 +1,8 @@
 # Requirements and traceability
 
-Status values here are `VERIFIED`, `NOT_IMPLEMENTED`, or `UNVERIFIED`; phase statuses are tracked separately. These are grouped requirements, not permission to omit detailed acceptance criteria. Current product scope is a local-first workflow application with an authenticated loopback HTTP workspace API and persistent SQLite data. It is not a hosted SaaS or live payment service. The older row notes describe a schema-v30 audit snapshot; current `main` is `9872a620d9498a261b797c1b2d732b0796fcb73b` with schema v33. Human Windows, accessibility, restore, and independent security acceptance remain pending. See `docs/CURRENT_RELEASE_CHECKPOINT.md` for current release evidence.
+> **Current reconciliation (checkout snapshot):** This requirements matrix is a dated audit snapshot; its claim that `9872a620…`/schema v33 is current is superseded. Fetched `origin/main` is `17163c5a737122764967e16ffc7684bde0467fa7` (schema v38), and the local `arena/47701250-ai-earn` worktree is dirty at `7d1dd9893af782807f38ec9e86204f96a21e2419`. See `TESTING.md` and `COMPLETION_LEDGER.md` for bounded current evidence. The matrix is not a deployment, external-acceptance, or release authorization.
+
+Status values here are `VERIFIED`, `NOT_IMPLEMENTED`, or `UNVERIFIED`; phase statuses are tracked separately. These are grouped requirements, not permission to omit detailed acceptance criteria. The product scope remains a local-first workflow application with an authenticated loopback HTTP workspace API and persistent SQLite data; it is not a hosted SaaS or live payment service. Human Windows, accessibility, restore, and independent security acceptance remain pending. `docs/CURRENT_RELEASE_CHECKPOINT.md` preserves a PR #122-era historical release snapshot.
 
 | ID | Description / acceptance criteria | Location | Verification test or evidence | Status / unresolved dependency |
 |---|---|---|---|---|

@@ -4,7 +4,7 @@ Ai-earn is a **local-first freelance workflow and small-business management appl
 
 It is an earning-workflow tool, not an income guarantee, autonomous client-acquisition service, hosted SaaS, or live payment gateway.
 
-> **Release status — current `main` (`9872a620d9498a261b797c1b2d732b0796fcb73b`):** PR #122 is merged. Exact-SHA GitHub checks passed ([Python tests #47979928133](https://github.com/ay23-byte/Ai-earn/actions/runs/47979928133), all six jobs; [Cloud Staging #47979928135](https://github.com/ay23-byte/Ai-earn/actions/runs/47979928135), all three jobs), including isolated Compose smoke/failover. The deploy-hook job's success does not establish a remote staging deployment (the workflow can exit successfully if its webhook secret is unset); remote deployment and sustained soak are unverified. The readiness gate says `ready_for_controlled_staging_soak: true`, not that a soak occurred; `ready_for_public_launch: false`. Production infrastructure is unprovisioned, the external pentest has not been performed, physical Windows/NVDA and human accessibility walkthroughs are incomplete, the real-user pilot is incomplete, and M11 is unsigned. Keep `live_blocked: true`. See [`docs/CURRENT_RELEASE_CHECKPOINT.md`](docs/CURRENT_RELEASE_CHECKPOINT.md).
+> **Repository/release status (observed):** This active branch is `arena/47701250-ai-earn` at local `HEAD=7d1dd9893af782807f38ec9e86204f96a21e2419` with a dirty worktree. Fetched `origin/main` matches `git ls-remote` at `72802fe3faeb8b6bdc53132f1c9ad841a94ee070`; the latest exact-SHA Python and Cloud Staging workflows are reported successful ([Python](https://github.com/ay23-byte/Ai-earn/actions/runs/49848037353), [Cloud Staging CI](https://github.com/ay23-byte/Ai-earn/actions/runs/49848037326)). Some matrix-conditional steps were skipped, and passing staging CI is not evidence of a remote deployment. GitHub's run/merge timestamps postdate the supplied 2026-12-11 session date; the unresolved chronology discrepancy is recorded in [`docs/MAIN_CI_EVIDENCE.md`](docs/MAIN_CI_EVIDENCE.md), so do not backdate those observations. Two distinct local Chromium suites now pass in the dirty worktree: the data-only Product QA preview renderer smoke and a generated-app suite that smoke-renders all eight allow-listed template homepages, exercises detailed workflows for two templates, and verifies one browser-measured responsive repair. Neither has an exact-SHA CI result for this worktree, and neither records Product Factory owner-job QA evidence. No production deployment, live payment, marketplace write, real customer contact, or external pentest is evidenced. Public launch remains unverified and `live_blocked: true`; see [`docs/TESTING.md`](docs/TESTING.md), [`docs/BROWSER_QA_SMOKE_EVIDENCE.md`](docs/BROWSER_QA_SMOKE_EVIDENCE.md), [`docs/GENERATED_APP_BROWSER_QA_EVIDENCE.md`](docs/GENERATED_APP_BROWSER_QA_EVIDENCE.md), and [`docs/COMPLETION_LEDGER.md`](docs/COMPLETION_LEDGER.md).
 
 ## Current capabilities
 
@@ -17,7 +17,7 @@ It is an earning-workflow tool, not an income guarantee, autonomous client-acqui
 - **Orders, invoices & finance:** convert accepted customer-linked proposals into orders; create local invoice/PDF records; ledger, expense/fee/partial-refund/chargeback/FX-difference tracking, tolerance-aware bank CSV statement reconciliation, and strict separation between pipeline estimates, unverified sales/payments, and operator-verified settled cash.
 - **AI assistance & isolated development tools:** local stub/Ollama drafts are unverified and chat cannot invoke tools. When a private `DevelopmentEngine` is configured, an authenticated caller can explicitly dispatch its fixed, owner-scoped project/file/build tools; schema v35 records development-tool idempotency, status, result/error, timeout, cancellation, and audit history. A separately configured isolated worker is required to run queued compile/lint/test jobs. Deletion/repair changes require a distinct human decision bound to the stored change set. Generic business-tool approvals remain consent-only; business, production, and payment execution remain disabled.
 - **Dashboard and workspace API:** authenticated local workspace endpoints and 18-section SPA UI (including Spec Studio for research, editable revisions, explicit approval, and approved-spec job queueing; build execution remains separate), plus the read-only snapshot workflow retained as an offline fallback.
-- **Security and recovery:** local authentication, owner-scoped data access, audit/idempotency records, private database paths, schema v36 integrity checks, owner-scoped manual deployment exports, backup and recovery tooling.
+- **Security and recovery:** local authentication, owner-scoped data access, audit/idempotency records, private database paths, schema v38 integrity checks on fetched `main` (the dirty active branch adds local v39 lifecycle migrations, without exact-SHA CI), owner-scoped manual deployment exports, backup and recovery tooling.
 
 The feature set is evolving. Local task completion does not prove that an external deliverable was sent or accepted. A local invoice or synced marketplace order does not prove bank settlement (`payment_records.verified` remains `0` until explicitly reconciled).
 
@@ -93,6 +93,23 @@ Runtime application code uses the Python standard library. Development quality t
 
 The CI workflow tests Python 3.11 and 3.13 on Ubuntu and Windows. It runs Ruff, mypy (including strict checks on selected modules), compilation, repository security checks, dependency audit policy checks, health/doctor probes, and the full unittest suite.
 
+### Real Chromium browser QA (test-only)
+
+These suites exercise separate boundaries and are not Product Factory owner-job evidence:
+
+- The existing `tools/browser_qa` smoke tests the sandboxed, data-only Product QA preview renderer; it does not run generated project code.
+- `tools/generated_app_browser_qa` renders the homepage of all eight current allow-listed templates in real Chromium, completes synthetic browser workflows for `business_website` and `subscription_saas`, and proves a browser-measured responsive defect is fixed by the existing allow-listed repair. It does not test live-provider output, full workflows/role behavior across all templates, the owner-approval/API lifecycle, or production deployment.
+
+Run the generated-app suite with Node 20+ and Python 3.11+:
+
+~~~sh
+npm ci --prefix tools/generated_app_browser_qa --ignore-scripts --no-audit --no-fund
+npm test --prefix tools/generated_app_browser_qa
+npm audit --prefix tools/generated_app_browser_qa --audit-level=moderate
+~~~
+
+The Python workflow is configured to run install, audit, and these browser tests on Linux/Python 3.13 with Node 22. A local pass is not a substitute for that exact-commit CI result or human accessibility acceptance.
+
 Run the same core checks locally:
 
 ~~~powershell
@@ -110,6 +127,7 @@ The Windows CI matrix is important for ACL-specific behavior, but it does not re
 
 ## Project documentation
 
+- [Project completion master prompt](docs/PROJECT_COMPLETION_PROMPT.md)
 - [Current release checkpoint](docs/CURRENT_RELEASE_CHECKPOINT.md)
 - [Deployment runbook](docs/DEPLOYMENT.md)
 - [Backup and recovery](docs/BACKUP_AND_RECOVERY.md)

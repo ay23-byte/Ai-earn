@@ -2,7 +2,7 @@
 
 **Feature Branch**: `feature/004-ai-product-creation-engine`
 **Base**: merged `main` **`04bc2a989b995437dcd10ec05e3f90ecd0fff1e2`** (`04bc2a9`, PR #141 merge)
-**Status**: Draft for review — **no implementation permitted until approved**
+**Status**: M1 design/implementation record; M2 was explicitly approved and has completed its local acceptance gate on the current branch. Exact evidence and environment skips are recorded in `tasks.md`.
 **Owner**: product owner (human)
 **Constitution**: `.specify/memory/constitution.md` `0.1.0-draft`
 
@@ -92,12 +92,13 @@ MUST report itself unavailable rather than silently falling back to serving gene
 
 | Milestone | Contents | Rationale |
 |---|---|---|
-| **M1 (this feature)** | Provider-independent generation *engine*: adapter, plans, AI-authored source, static analysis, sandbox execution, bounded repair, file inspection, revision history and diff, running preview | Independently reviewable and testable end to end |
-| **M2 (next feature)** | Unified lifecycle state machine (Phases 2 of the request) spanning idea → release approval | Touches every existing subsystem; bundling it would create an unreviewable diff and risk silently changing behaviour the constitution protects |
+| **M1 (prior milestone)** | Provider-independent generation *engine*: adapter, plans, AI-authored source, static analysis, sandbox execution, bounded repair, file inspection, revision history and diff, running preview | Implemented as the prior milestone; its historical tasks and evidence remain below |
+| **M2 (approved/current)** | Unified durable product lifecycle spanning idea → release approval | Product owner approved implementation; T067–T078 and the local acceptance gate are complete on the current branch. The exact run record and unconfigured-PostgreSQL skip are in `tasks.md` |
 
-Phase 2 of the request (persistent validated lifecycle) is **explicitly deferred to M2** and is not implemented
-here. It is specified in outline in §9 so that M1 is built with the right seams, and its deferral is reported
-plainly rather than presented as complete.
+M1 deliberately left the persistent lifecycle out. The product owner **approved M2 implementation**; lifecycle
+service, API integration, recovery, and v39 parity have now passed the local acceptance gate on the current branch.
+The exact test counts and the explicit absence of live PostgreSQL evidence are recorded in the M2 section of
+`tasks.md`; no cross-platform CI or external pentest is claimed here.
 
 ### 3.5 No live infrastructure, no spending, no deploy, no publish
 
@@ -303,10 +304,24 @@ As an owner, I want AI never to release anything on its own, so that "AI built i
 - **FR-030**: No new runtime dependency may be added to local mode; optional dependencies stay in their
   existing separate requirement files.
 
-### Lifecycle (M2 — specified, not implemented here)
+### Lifecycle (M2 — approved; implementation complete on the current branch)
 
-- **FR-031**: The lifecycle state machine of §9 is **deferred to M2**. M1 MUST NOT claim it exists and MUST
-  leave the seams (§9.3) for it.
+- **FR-031**: M1 MUST NOT claim the unified lifecycle was implemented. M2 is approved and in scope for the
+  current work; its status is recorded in `tasks.md`. No partial foundation or individual transition may be
+  represented as completion.
+- **FR-040**: Persist the §9 lifecycle state and append-only transition history. Every transition MUST use the
+  allow-listed graph, validate its evidence, and atomically write the current snapshot and event. Invalid or
+  failed transitions MUST write no advanced state.
+- **FR-041**: `FIT_ACKNOWLEDGED` MUST bind to the exact current specification revision ID and content hash, and
+  MUST reuse the existing owner acknowledgment rather than accepting a client assertion. `OWNER_RELEASE_APPROVED`
+  MUST require an explicit owner action bound to the exact previewed artifact digest and revision.
+- **FR-042**: Repairs MUST be bounded by the persisted per-lifecycle budget and recorded durably in sequence;
+  attempts MUST NOT be inferred from truncated QA history or mutable process memory.
+- **FR-043**: New lifecycle routes MUST use the existing workspace authentication, response envelope, and
+  server-derived owner. All lifecycle reads and writes MUST be owner-isolated; cross-owner access is not-found.
+- **FR-044**: Nonterminal lifecycle work MUST recover deterministically after restart from persisted lifecycle,
+  generation/factory, and job evidence. SQLite and PostgreSQL schemas, constraints, indexes, and owner/RLS scope
+  MUST remain at parity.
 - **FR-039**: M1 MUST NOT be reported complete on the strength of one merged PR. M1 is complete only when
   **both** PR A (Phases A–D) and PR B (Phases E–H) are merged **and** the end-to-end acceptance scenarios
   (§11) pass against the merged result.
@@ -345,12 +360,13 @@ As an owner, I want AI never to release anything on its own, so that "AI built i
 
 ## 8. Out of scope
 
-Deployment, live hosting, payment, marketplace publishing, spending, external communications, the M2 unified
-lifecycle, disclosure UI (deferred by Feature 003), and any second auth/storage/payment path.
+M2 does not authorize deployment, live hosting, payment, marketplace publishing, spending, or external
+communications. Disclosure UI (deferred by Feature 003) and any second auth/storage/payment path also remain
+out of scope.
 
 ---
 
-## 9. M2 outline — unified lifecycle (specified for seam alignment, not implemented)
+## 9. M2 specification — unified lifecycle (approved; locally implemented and accepted)
 
 ### 9.1 States
 
@@ -364,19 +380,23 @@ Terminal: `REJECTED`, `FAILED`, `CANCELLED`.
 
 ### 9.2 Rules
 
-- Every transition is validated against an allow-list; an invalid transition raises a typed error and writes
-  nothing.
-- A failed operation never advances the state (it records a failure against the current state).
-- `FIT_ACKNOWLEDGED` is reachable only via the Feature 003 acknowledgment; `OWNER_RELEASE_APPROVED` only via
-  explicit owner action bound to the artifact revision.
-- Repair loops are bounded and each iteration is a recorded transition.
-- The state machine is persisted, not inferred, and is recoverable after restart.
+- Every transition is validated against the persisted allow-list; an invalid transition raises a typed error
+  and writes nothing. Snapshot and append-only event history are committed atomically.
+- A failed operation never advances the lifecycle; it records a bounded failure against the current state.
+- `FIT_ACKNOWLEDGED` is reachable only when the existing Feature 003 acknowledgment matches the exact current
+  revision ID and content hash. `OWNER_RELEASE_APPROVED` requires an explicit owner action bound to that same
+  revision and the exact artifact digest that reached `PREVIEW_READY`.
+- Generation and factory evidence, not caller-supplied status, drives `GENERATION_QUEUED`, `GENERATING`,
+  `BUILT`, and `TESTED`. Owner isolation is preserved across all source records and lifecycle routes.
+- Repair loops are bounded by the persisted lifecycle budget; each attempt and transition is durably recorded.
+- The state machine is recoverable after restart. Migration-derived SQLite and PostgreSQL schemas must have
+  parity, including owner scope and PostgreSQL row-level security.
 
-### 9.3 Seams M1 must leave
+### 9.3 M1 seams M2 consumes
 
-Generation outcomes must be expressed so that M2 can derive `BUILT`/`TESTED`/`REPAIRING` from them without
-rework: a build record with `outcome ∈ {passed, failed, not_executed}`, an attempt counter, and an
-artifact revision identity on every record.
+M2 consumes the existing revision-bound specification/fit operations, durable generation and attempt evidence,
+factory/QA package bindings, owner-scoped workspace API, and storage abstraction. These seams are evidence
+sources, not replacements for lifecycle transitions: M2 must record its own durable state and repair ledger.
 
 ---
 

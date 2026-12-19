@@ -93,6 +93,7 @@ def create_cloud_app(
     state_storage: Any,
     *,
     artifact_store: ArtifactStore | None = None,
+    generation_provider: object | None = None,
     worker: CloudWorker | None = None,
     agent_hub: LocalAgentHub | None = None,
     security_config: CloudSecurityConfig | None = None,
@@ -124,7 +125,16 @@ def create_cloud_app(
     default_dash = Path(__file__).resolve().parent.parent.parent / "dashboard"
     dash_root = static_dir.resolve() if static_dir is not None else (default_dash.resolve() if default_dash.is_dir() else None)
 
-    workspace_api = WorkspaceAPI(auth_service, state_storage, artifact_store=artifact_store)
+    if generation_provider is None:
+        from ..generation.provider_factory import generation_provider_from_env
+
+        generation_provider = generation_provider_from_env()
+    workspace_api = WorkspaceAPI(
+        auth_service,
+        state_storage,
+        artifact_store=artifact_store,
+        generation_provider=generation_provider,
+    )
     dev_engine = development_engine if development_engine is not None else configured_engine(env)
     ai_api = AIWorkspaceAPI(
         auth_service,
@@ -133,7 +143,13 @@ def create_cloud_app(
         development_engine=dev_engine,
     )
     metrics = DashboardMetrics(auth_service, state_storage)
-    cloud_worker = worker if worker is not None else CloudWorker(state_storage, artifact_store=artifact_store)
+    cloud_worker = worker if worker is not None else CloudWorker(
+        state_storage,
+        artifact_store=artifact_store,
+        generation_provider=generation_provider,
+    )
+    if worker is not None and getattr(worker, "_generation_provider", None) is None:
+        worker._generation_provider = generation_provider
     local_agent_hub = agent_hub if agent_hub is not None else LocalAgentHub(state_storage)
 
     @asynccontextmanager

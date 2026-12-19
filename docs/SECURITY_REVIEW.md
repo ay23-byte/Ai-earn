@@ -1,22 +1,27 @@
-# Security Review — Ai-earn (historical review 2026-11-17; current addendum 2026-11-22)
+# Security Review — Ai-earn (historical review 2026-11-17; addendum 2026-11-22)
+
+> **Repository-status correction — session date 2026-12-11; raw GitHub metadata 2026-12-18:** PR #146 merged at `01d679e27ea3b7ca13f952780785f7d46ee32045` (schema v39). The schema-v38 ref noted below is a pre-merge snapshot. This correction does not turn the historical security review into a current security assessment, independent pentest, or release approval. Post-merge Python CI run `50314777519` completed success on the merge SHA; this does not turn the historical security review into a current assessment. Full details and chronology caveats are in [`MAIN_CI_EVIDENCE.md`](MAIN_CI_EVIDENCE.md).
+
+> **Historical scope warning:** This review's “current implementation” and v31 schema statements are dated. At the pre-PR-146 checkpoint, fetched `origin/main` reported schema v38; PR #146 later merged schema v39. The current local worktree is dirty on `arena/47701250-ai-earn`. This is not a current security review or external pentest. Current repository test evidence and limitations are in `TESTING.md` and `COMPLETION_LEDGER.md`; live payments remain blocked.
 
 **Historical review baseline:** `arena/4bd4230e-ai-earn` (base `9d77101`, post-#37).
-**Historical baseline tests (2026-11-17):** `1014 passed / 17 skipped` (Linux)  
-**Current scope:** Local-first SQLite application with an authenticated loopback-only HTTP workspace API. No hosted public service is approved. This is a point-in-time engineering review, not an independent penetration test or security certification.
+**Historical baseline tests (2026-11-17):** `1014 passed / 17 skipped` (Linux)
+
+**Scope at historical review:** Local-first SQLite application with an authenticated loopback-only HTTP workspace API. No hosted public service was approved. This is a point-in-time engineering review, not an independent penetration test or security certification.
 
 ## Summary verdict
 
 **NOT APPROVED for hosted production or live-money use.** The local disposable-data workflow has expanded since the historical review, but Windows operator acceptance, human accessibility review, restore drill, and independent security review remain outstanding. Preserve the local-only and live-payment restrictions.
 
-## Current implementation addendum (2026-11-22)
+## Historical implementation addendum (2026-11-22)
 
-This addendum supersedes historical statements below wherever the older review says that no HTTP server/API exists or describes the dashboard as snapshot-only. The original review notes are retained as historical evidence and were not re-run as an independent audit.
+At that review date, this addendum superseded older statements below wherever the review said that no HTTP server/API existed or described the dashboard as snapshot-only. The original review notes are retained as historical evidence and were not re-run as an independent audit; neither review is a current security assessment.
 
 - **Local HTTP boundary:** `ai_earn/local_server.py` serves the SPA and `/api/v1` on `127.0.0.1:8765` only. It rejects non-loopback Host values, does not enable CORS, applies restrictive response headers, bounds request bodies, and is not approved for LAN, tunnel, reverse-proxy, or public exposure. Transport is plain HTTP on loopback; do not treat it as a remote-access interface.
 - **Browser authentication:** the service token is stored in an HttpOnly, SameSite cookie and is not exposed to JavaScript. Mutating requests require same-origin Origin validation and a matching CSRF cookie/header pair. AuthService remains responsible for login throttling, expiry, and revocation.
 - **Workspace API:** `ai_earn/workspace_api.py` delegates to existing owner-scoped domain services for opportunities, services, proposals, customers, products, tasks/projects, orders, invoices, payments, expenses, and ledger. Mutations use bounded input allowlists and idempotency keys; the HTTP layer does not directly mutate business tables. The live SPA uses this authenticated API; the snapshot path remains read-only fallback.
 - **HTTP evidence:** PR #71 added HTTP-level end-to-end workspace coverage. PR #69 added payment safety coverage, including rejecting client-supplied pre-verification and preventing sandbox/provider-backed records from being locally marked verified. A manually recorded payment can be annotated verified only after it is settled; that is still an operator assertion and not independent bank reconciliation.
-- **Database baseline:** current state schema is v31 (`LATEST_SCHEMA_VERSION = 31`). Migrations v28–v31 add tax/billing/payment records, AI provider configuration, settlement evidence, unique accepted-proposal-to-order link, owner skill profiles, opportunity intelligence, product research, factory jobs, marketplace listings, marketing assets, and agent runs. See `docs/DATABASE.md`.
+- **Database baseline at this review:** state schema was v31 (`LATEST_SCHEMA_VERSION = 31`). Migrations v28–v31 added tax/billing/payment records, AI provider configuration, settlement evidence, unique accepted-proposal-to-order link, owner skill profiles, opportunity intelligence, product research, factory jobs, marketplace listings, marketing assets, and agent runs. Current schema/migration details are in `docs/DATABASE.md` and `docs/STATE_MIGRATIONS.md`.
 - **Stage 6 Security & Privacy Addendum (2026-11-30):**
   - **Transport & Headers:** Loopback-only (`127.0.0.1`, `localhost`, `::1`); rejects non-loopback `Host` headers; enforces `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`, `Cross-Origin-Resource-Policy: same-origin`, `Cache-Control: no-store`, and restrictive CSP (`default-src 'self'`).
   - **Auth, Sessions, CSRF & CORS:** PBKDF2-HMAC-SHA256 (600,000 iterations), HttpOnly + SameSite=Strict session cookie, double-submit CSRF cookie + `X-CSRF-Token` + `Origin` validation on `POST`/`PATCH`, zero permissive CORS headers.
@@ -35,7 +40,7 @@ This addendum supersedes historical statements below wherever the older review s
 
 ---
 
-## Historical review controls (2026-11-17; use the current addendum above where implementation has changed) (updated — at that time included production hardening: 127.0.0.1-only, no .env, secrets redacted, structured logs allowlisted, SafeError 8-hex, backup verified 27 chain, monitoring poll, export 50MB redacted, deletion DELETE <8>, security_check, CI hardening; see docs/PRIVACY.md, SECRET_MANAGEMENT.md, OPERATIONAL_RUNBOOKS.md) 2026-11-17, production hardening added) (verified where noted)
+## Historical review controls (2026-11-17; use the dated implementation addendum above only as evidence for its own checkpoint) (updated — at that time included production hardening: 127.0.0.1-only, no .env, secrets redacted, structured logs allowlisted, SafeError 8-hex, backup verified 27 chain, monitoring poll, export 50MB redacted, deletion DELETE <8>, security_check, CI hardening; see docs/PRIVACY.md, SECRET_MANAGEMENT.md, OPERATIONAL_RUNBOOKS.md) 2026-11-17, production hardening added) (verified where noted)
 
 - **Configuration:** `config.py` validates `AI_EARN_ENV`/`LOG_LEVEL`/`AUTH_DB`/`STATE_DB` without logging raw values; `load_database_paths` checks absolute paths before any file open. `ConfigurationError` leaks only variable name.
 - **Auth storage:** `auth_storage.py` `create=True` vs `create=False` semantics (register may init, login/recover must not), `_check_parent` + `_ensure_file` (POSIX 0700/0600, Windows `verify_private_path`), `PRAGMA user_version` schema gate, `BEGIN IMMEDIATE` transactions, `mode=rw` URI prevents recreation race.

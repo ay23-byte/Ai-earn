@@ -323,6 +323,8 @@ def claim_and_run(
     jobs: Any,
     job_id: str,
     work: Callable[[dict[str, Any]], dict[str, Any]],
+    *,
+    claimed_lease_id: str | None = None,
 ) -> str:
     """Claim a durable job and run ``work`` unless the generation was cancelled.
 
@@ -333,12 +335,19 @@ def claim_and_run(
     """
     with jobs.transaction() as conn:
         row = conn.execute(
-            "SELECT id, owner_id, payload_json, status FROM worker_jobs WHERE id=?", (job_id,)
+            "SELECT id, owner_id, payload_json, status, lease_id FROM worker_jobs WHERE id=?", (job_id,)
         ).fetchone()
     if row is None:
         raise LookupError("Worker job not found.")
     owner_id = str(row[1])
     payload = json.loads(str(row[2]))
+    worker_status = str(row[3])
+    worker_lease = str(row[4]) if row[4] else None
+    if claimed_lease_id is not None and (
+        worker_status != "leased" or worker_lease != claimed_lease_id
+    ):
+        # A stale worker must never execute after its lease has been reclaimed.
+        return "lease_lost"
     generation_id = str(payload.get("generation_id") or "")
 
     with state.transaction() as conn:
@@ -348,48 +357,87 @@ def claim_and_run(
         ).fetchone()
         current = str(generation[0]) if generation is not None else ""
 
-    if not current:
-        # The generation row does not exist. That can only happen if the state
-        # transaction was rolled back after the job was already committed -- the
-        # one ordering the two-database boundary cannot prevent. Running ``work``
-        # here would execute a generation nobody can observe and then settle a row
-        # that does not exist (measured: it returned "ready"). Fail closed and mark
-        # the job so it is not retried forever.
+    def _settle_job(status: str, failure_class: str, detail: str) -> bool:
+        now = int(time.time())
         with jobs.transaction() as conn:
-            conn.execute(
-                "UPDATE worker_jobs SET status='failed', failure_class='orphaned', "
-                "error_detail='generation record is missing; refusing to run', updated_at=? WHERE id=?",
-                (int(time.time()), job_id),
-            )
+            if claimed_lease_id is not None:
+                cur = conn.execute(
+                    "UPDATE worker_jobs SET status=?,lease_id=NULL,lease_until=NULL,failure_class=?,"
+                    "error_detail=?,updated_at=? WHERE id=? AND owner_id=? AND status='leased' AND lease_id=?",
+                    (status, failure_class, detail[:900], now, job_id, owner_id, claimed_lease_id),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE worker_jobs SET status=?,lease_id=NULL,lease_until=NULL,failure_class=?,"
+                    "error_detail=?,updated_at=? WHERE id=? AND owner_id=? AND status IN ('queued','leased')",
+                    (status, failure_class, detail[:900], now, job_id, owner_id),
+                )
+            return int(getattr(cur, "rowcount", 1)) == 1
+
+    if not current:
+        # The generation row does not exist. Running work would execute a
+        # generation nobody can observe, so fail closed and settle only this
+        # owner's current worker claim.
+        _settle_job("failed", "orphaned", "generation record is missing; refusing to run")
         return "failed"
 
     if current in {"cancelled", "cancelling"}:
         with state.transaction() as conn:
             conn.execute(
-                "UPDATE product_generations SET status='cancelled', updated_at=? WHERE id=?",
-                (int(time.time()), generation_id),
+                "UPDATE product_generations SET status='cancelled',updated_at=? "
+                "WHERE id=? AND owner_id=? AND status IN ('cancelled','cancelling')",
+                (int(time.time()), generation_id, owner_id),
             )
-        with jobs.transaction() as conn:
-            conn.execute(
-                "UPDATE worker_jobs SET status='completed', failure_class='cancelled', "
-                "error_detail='generation cancelled before execution', updated_at=? WHERE id=?",
-                (int(time.time()), job_id),
-            )
+        _settle_job("completed", "cancelled", "generation cancelled before execution")
         return "cancelled"
 
-    with jobs.transaction() as conn:
-        conn.execute(
-            "UPDATE worker_jobs SET status='leased', attempts=attempts+1, updated_at=? WHERE id=?",
-            (int(time.time()), job_id),
-        )
+    if current in _TERMINAL:
+        _settle_job("completed", "none", f"generation already settled as {current}")
+        return current
+
+    if claimed_lease_id is None:
+        # Direct callers (including deterministic tests) may pass a queued job;
+        # CloudWorker passes an already-leased row and its fencing token.
+        with jobs.transaction() as conn:
+            cur = conn.execute(
+                "UPDATE worker_jobs SET status='leased',attempts=attempts+1,updated_at=? "
+                "WHERE id=? AND owner_id=? AND status='queued'",
+                (int(time.time()), job_id, owner_id),
+            )
+            if int(getattr(cur, "rowcount", 1)) != 1:
+                return "lease_lost"
+
     with state.transaction() as conn:
-        conn.execute(
-            "UPDATE product_generations SET status='generating', updated_at=? WHERE id=?",
-            (int(time.time()), generation_id),
+        cur = conn.execute(
+            "UPDATE product_generations SET status='generating',updated_at=? "
+            "WHERE id=? AND owner_id=? AND status IN ('queued','generating')",
+            (int(time.time()), generation_id, owner_id),
         )
+        if int(getattr(cur, "rowcount", 1)) != 1:
+            latest = conn.execute(
+                "SELECT status FROM product_generations WHERE id=? AND owner_id=?",
+                (generation_id, owner_id),
+            ).fetchone()
+            latest_status = str(latest[0]) if latest is not None else "failed"
+            if latest_status in _TERMINAL:
+                _settle_job("completed", "none", f"generation already settled as {latest_status}")
+                return latest_status
+            return "lease_lost"
 
     result = work(payload)
     refusal_reason = ""
+
+    # Re-check the fence after potentially long provider/build work. CloudWorker
+    # heartbeats the lease while this function runs; if another worker nevertheless
+    # reclaimed it, the stale result must not settle the durable generation.
+    if claimed_lease_id is not None:
+        with jobs.transaction() as conn:
+            lease = conn.execute(
+                "SELECT 1 FROM worker_jobs WHERE id=? AND owner_id=? AND status='leased' AND lease_id=?",
+                (job_id, owner_id, claimed_lease_id),
+            ).fetchone()
+        if lease is None:
+            return "lease_lost"
 
     with state.transaction() as conn:
         latest = conn.execute(
@@ -397,12 +445,17 @@ def claim_and_run(
             (generation_id, owner_id),
         ).fetchone()
         status_now = str(latest[0]) if latest is not None else "failed"
+        now = int(time.time())
         if status_now in {"cancelled", "cancelling"}:
             conn.execute(
-                "UPDATE product_generations SET status='cancelled', updated_at=? WHERE id=?",
-                (int(time.time()), generation_id),
+                "UPDATE product_generations SET status='cancelled',updated_at=? "
+                "WHERE id=? AND owner_id=? AND status IN ('cancelled','cancelling')",
+                (now, generation_id, owner_id),
             )
             final = "cancelled"
+        elif status_now != "generating":
+            # Never overwrite another terminal result or resurrect a missing row.
+            final = status_now if status_now in _TERMINAL else "failed"
         else:
             requested = str((result or {}).get("outcome") or "failed")
             # work() does not get to declare readiness. Only outcomes it can
@@ -411,41 +464,33 @@ def claim_and_run(
             if requested not in _REPORTABLE and requested != "ready":
                 requested = "failed"
             if requested == "ready":
-                refusal = readiness_refusal(conn, generation_id, reported=requested)
-                if refusal:
-                    # Fail closed, and keep the reason: a downgrade that silently
-                    # becomes "failed" tells the owner nothing actionable.
+                refusal_reason = readiness_refusal(conn, generation_id, reported=requested)
+                if refusal_reason:
                     final = "failed"
-                    refusal_reason = refusal
                     conn.execute(
-                        "UPDATE product_generations SET status=?, updated_at=? WHERE id=? AND owner_id=?",
-                        (final, int(time.time()), generation_id, owner_id),
+                        "UPDATE product_generations SET status=?,updated_at=? "
+                        "WHERE id=? AND owner_id=? AND status='generating'",
+                        (final, now, generation_id, owner_id),
                     )
                 else:
                     final = "ready"
                     conn.execute(
-                        "UPDATE product_generations SET status='ready', verified=1, updated_at=? "
-                        "WHERE id=? AND owner_id=?",
-                        (int(time.time()), generation_id, owner_id),
+                        "UPDATE product_generations SET status='ready',verified=1,updated_at=? "
+                        "WHERE id=? AND owner_id=? AND status='generating'",
+                        (now, generation_id, owner_id),
                     )
             else:
                 final = requested
                 conn.execute(
-                    "UPDATE product_generations SET status=?, updated_at=? WHERE id=? AND owner_id=?",
-                    (final, int(time.time()), generation_id, owner_id),
+                    "UPDATE product_generations SET status=?,updated_at=? "
+                    "WHERE id=? AND owner_id=? AND status='generating'",
+                    (final, now, generation_id, owner_id),
                 )
-    with jobs.transaction() as conn:
-        if refusal_reason:
-            # Recorded on the job so the refusal is auditable rather than inferred
-            # from a status flip.
-            conn.execute(
-                "UPDATE worker_jobs SET status='failed', failure_class='readiness_refused', "
-                "error_detail=?, updated_at=? WHERE id=?",
-                (refusal_reason[:900], int(time.time()), job_id),
-            )
-        else:
-            conn.execute(
-                "UPDATE worker_jobs SET status='completed', updated_at=? WHERE id=?",
-                (int(time.time()), job_id),
-            )
+    settled = _settle_job(
+        "failed" if refusal_reason else "completed",
+        "readiness_refused" if refusal_reason else ("cancelled" if final == "cancelled" else "none"),
+        refusal_reason or ("generation cancelled while running" if final == "cancelled" else ""),
+    )
+    if not settled:
+        return "lease_lost"
     return final

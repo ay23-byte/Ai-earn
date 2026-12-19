@@ -87,6 +87,14 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/axe-audit" --no-audit --no-fund axe-core jsdom
           AXE_HOME="$RUNNER_TEMP/axe-audit" node --experimental-vm-modules tools/accessibility_audit.mjs dashboard/index.html dashboard/app.html dashboard/connected.html
 
+      - name: Install pinned headless browser QA tooling
+        if: runner.os == 'Linux' && matrix.python-version == '3.13'
+        run: npm ci --prefix tools/browser_qa --ignore-scripts --no-audit --no-fund
+
+      - name: Run Product QA isolated-preview Chromium smoke
+        if: runner.os == 'Linux' && matrix.python-version == '3.13'
+        run: node tools/browser_qa/smoke.mjs
+
       - name: Install pinned generated-app browser QA tooling
         if: runner.os == 'Linux' && matrix.python-version == '3.13'
         run: npm ci --prefix tools/generated_app_browser_qa --ignore-scripts --no-audit --no-fund

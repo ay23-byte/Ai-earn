@@ -36,11 +36,11 @@ _AGENTS = {
     "opportunity_discovery": {"tier": "read", "role": "Opportunity Discovery Agent", "description": "Syncs configured public sources and ranks radar opportunities."},
     "opportunity_verification": {"tier": "read", "role": "Opportunity Verification Agent", "description": "Verifies opportunity provenance, HTTPS links, and risk/suspicion signals."},
     "market_research": {"tier": "draft", "role": "Market Research Agent", "description": "Evaluates buyer pain, demand evidence, competitors, and pricing power."},
-    "product_strategy": {"tier": "draft", "role": "Product Strategy Agent", "description": "Recommends product format, scope, pricing, and differentiation."},
-    "product_creation": {"tier": "consequential", "role": "Digital Product Creation Agent", "description": "Generates digital product deliverables (requires explicit server-side approval)."},
+    "product_strategy": {"tier": "draft", "role": "Product Strategy Agent", "description": "Rule-based product triage only; not a live AI or market validation."},
+    "product_creation": {"tier": "consequential", "role": "Digital Product Creation Agent", "description": "Consent request only; this agent has no execution handler in this build."},
     "product_qa": {"tier": "read", "role": "Product Quality Assurance Agent", "description": "Verifies package integrity, QA report pass status, and artifact checksums."},
-    "marketplace_publishing": {"tier": "consequential", "role": "Marketplace Publishing Agent", "description": "Publishes or updates marketplace listings (requires explicit server-side approval)."},
-    "sales_sync": {"tier": "consequential", "role": "Sales Synchronization Agent", "description": "Synchronizes marketplace orders, fees, and refunds (requires explicit approval)."},
+    "marketplace_publishing": {"tier": "consequential", "role": "Marketplace Publishing Agent", "description": "Consent request only; use the owner-authenticated marketplace workflow to act."},
+    "sales_sync": {"tier": "consequential", "role": "Sales Synchronization Agent", "description": "Consent request only; this agent has no execution handler in this build."},
     "financial_reconciliation": {"tier": "read", "role": "Financial Reconciliation Agent", "description": "Cross-checks orders, fees, refunds, settlement evidence, and realized profit."},
     "performance_analysis": {"tier": "read", "role": "Performance Analysis Agent", "description": "Audits conversion, ROI by source, and recommends concrete next actions."},
     # Backward-compatible aliases from Phase I
@@ -48,9 +48,22 @@ _AGENTS = {
     "finance_auditor": {"tier": "read", "role": "Performance Analysis Agent", "description": "Audits pipeline vs verified cash, expenses, fees, and conversion rates."},
     "proposal_writer": {"tier": "draft", "role": "Opportunity Proposal Writer", "description": "Prepares tailored cover-letter & project-plan drafts (never auto-sends)."},
     "product_researcher": {"tier": "draft", "role": "Market Research Agent", "description": "Scores digital product ideas with transparent evidence & pricing."},
-    "marketing_strategist": {"tier": "draft", "role": "Marketing Strategist", "description": "Creates editable SEO, launch checklist, FAQ, and promo drafts."},
-    "product_builder": {"tier": "consequential", "role": "Digital Product Creation Agent", "description": "Queues/executes product package builds or publishing prep (requires explicit approval)."},
+    "marketing_strategist": {"tier": "draft", "role": "Marketing Strategist", "description": "Use the workspace marketing-pack workflow; this agent has no execution handler."},
+    "product_builder": {"tier": "consequential", "role": "Digital Product Creation Agent", "description": "Consent request only; this agent has no execution handler in this build."},
 }
+_EXECUTABLE_AGENT_NAMES = frozenset({
+    "opportunity_discovery",
+    "opportunity_scout",
+    "opportunity_verification",
+    "market_research",
+    "product_strategy",
+    "product_qa",
+    "financial_reconciliation",
+    "performance_analysis",
+    "finance_auditor",
+    "proposal_writer",
+    "product_researcher",
+})
 _APPROVAL_TTL_SECONDS = 3600
 _MAX_RUN_RETRIES = 3
 _TRANSIENT_FAILURE_MARKERS = (
@@ -88,6 +101,8 @@ _PERMANENT_FAILURE_MARKERS = (
     "not found",
     "unauthorized",
     "forbidden",
+    "no execution handler",
+    "not implemented",
 )
 
 
@@ -134,7 +149,21 @@ class AgentOrchestrator:
 
     @staticmethod
     def list_agents() -> list[dict[str, Any]]:
-        return [{"agent_name": k, **v} for k, v in _AGENTS.items()]
+        return [
+            {
+                "agent_name": name,
+                **metadata,
+                "execution_available": name in _EXECUTABLE_AGENT_NAMES,
+                "execution_semantics": (
+                    "executes_local_handler"
+                    if name in _EXECUTABLE_AGENT_NAMES
+                    else "consent_only_no_action"
+                    if metadata["tier"] == "consequential"
+                    else "not_implemented"
+                ),
+            }
+            for name, metadata in _AGENTS.items()
+        ]
 
     def get_earnings_intelligence(self, token: str) -> dict[str, Any]:
         """Compute accurate pipeline, conversion, and verified financial totals."""
@@ -326,7 +355,11 @@ class AgentOrchestrator:
                 meta = {
                     "approval_token": approval_token,
                     "expires_at": now + _APPROVAL_TTL_SECONDS,
-                    "note": "Consequential action requires explicit owner approval.",
+                    "note": (
+                        "Owner approval records consent only. This build has no execution handler "
+                        "for this consequential agent; approval will not perform the requested action."
+                    ),
+                    "execution_available": False,
                 }
                 conn.execute(
                     "INSERT INTO agent_runs(id, owner_id, agent_name, permission_scope, status, input_json, output_json, approval_id, error_detail, started_at, finished_at) "
@@ -381,20 +414,27 @@ class AgentOrchestrator:
                 )
                 raise OrchestratorError("Approval TTL expired.")
             payload = json.loads(row["input_json"])
+            error_detail = (
+                "Owner approval was recorded; no action was executed because this agent has no execution handler."
+            )
             output = {
                 "approved": True,
+                "approval_recorded": True,
                 "approved_at": now,
                 "agent": row["agent_name"],
-                "note": "Consequential action approved by owner.",
+                "execution_status": "not_implemented",
+                "action_performed": False,
+                "note": error_detail,
                 "payload": payload,
             }
             conn.execute(
-                "UPDATE agent_runs SET status='completed', output_json=?, finished_at=? WHERE id=? AND owner_id=?",
-                (json.dumps(output, ensure_ascii=True), now, run_id, owner),
+                "UPDATE agent_runs SET status='failed', output_json=?, error_detail=?, finished_at=? "
+                "WHERE id=? AND owner_id=?",
+                (json.dumps(output, ensure_ascii=True), error_detail, now, run_id, owner),
             )
             conn.execute(
                 "INSERT INTO state_audit(occurred_at, actor_id, event, resource_type, resource_id) VALUES(?,?,?,?,?)",
-                (now, owner, f"agent_run_approved:{row['agent_name']}", "agent_run", run_id),
+                (now, owner, "agent_run_approval_recorded_no_execution", "agent_run", run_id),
             )
         return self.get_run(token, run_id)
 
@@ -555,6 +595,9 @@ class AgentOrchestrator:
                 raise OrchestratorError("product_strategy requires customer_problem.")
             return {
                 "agent_role": "product_strategy",
+                "generation_mode": "deterministic_rule_based",
+                "verification": "unverified",
+                "note": "Rule-based triage only; no model/provider call or market validation was performed.",
                 "recommended_format": "spreadsheet_xlsx" if any(k in prob.lower() for k in ("finance", "budget", "cash", "tax", "sheet")) else "python_tool",
                 "target_buyer": buyer,
                 "suggested_price_paise": int(payload.get("suggested_price_paise") or 49900),
@@ -578,9 +621,9 @@ class AgentOrchestrator:
                     "qa_report": qa,
                     "package_present": bool(row["package_path"]),
                 }
-        if agent_name == "marketing_strategist":
-            return {"note": "Use /api/v1/workspace/marketing/pack for product_id.", "payload": payload}
-        return {"note": "Completed"}
+        raise OrchestratorError(
+            f"Agent {agent_name!r} has no execution handler; no action was performed."
+        )
 
     @staticmethod
     def _row_to_dict(row) -> dict[str, Any]:

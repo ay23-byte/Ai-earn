@@ -1,4 +1,6 @@
-# Deployment — Ai-earn (2026-11-21, schema v30 release checkpoint)
+# Deployment — Ai-earn (Windows-first local runbook; historical readiness baseline)
+
+> **Current schema/recovery addendum:** The mixed local worktree is schema v39 and a fresh v1 initialization creates 38 migration backups (`before-v2.sqlite3` through `before-v39.sqlite3`); fetched `origin/main` and exact Feature 006 PR #145 candidate remain v38 with 37 backups. The dynamic backup check uses `LATEST_SCHEMA_VERSION - 1`. SQLite CloudWorker has a separate `.worker.sqlite3` companion store; copy/restore instructions and caveats are in [`BACKUP_AND_RECOVERY.md`](BACKUP_AND_RECOVERY.md) and [`OPERATIONAL_RUNBOOKS.md`](OPERATIONAL_RUNBOOKS.md). The v39/worker-backup changes have only focused local tests, not exact-candidate CI or real-data recovery. The setup steps are an operator guide, not evidence of current Windows verification, managed-service recovery, production deployment, or launch authorization.
 
 **Status:** Local development first, `production_ready` reflects offline readiness (`true` when 11 checks PASS) with **live still blocked** (`live_blocked: true`). No live payment deployment is approved until `docs/PRODUCTION_READINESS.md` 11-item gate plus M11 sign-off. Local offline deployment is ready when `health --json` is `ok:true` and `production_readiness` reports 11 PASS. This runbook is the **Windows-local-first** deployment path, then the optional production architecture. **Never expose the local SQLite database directly over the network.**
 
@@ -42,13 +44,13 @@ $env:AI_EARN_STATE_DB = Join-Path $private "state.sqlite3"
 .\.venv\Scripts\python.exe -m ai_earn auth register
 # Save the 43-char recovery code OUTSIDE $private (paper / password manager). Never in chat/screenshot/log.
 
-# 5. Initialize state (creates state.sqlite3 + 29 before-v*.sqlite3 backups for v1→v30)
+# 5. Initialize state (current local v39 tree: state.sqlite3 + 38 before-v*.sqlite3 backups; v38 candidate: 37)
 .\.venv\Scripts\python.exe -m ai_earn tracker init
 # Type YES exactly (case-sensitive) when prompted. Refuses if files already exist — never delete automatically.
 
 # 6. Verify hardening
-.\.venv\Scripts\python.exe -m ai_earn health --json --with-backups  # expect ok:true, backups count 29, ok
-.\.venv\Scripts\python.exe -m ai_earn doctor --json                 # expect auth:ok (1 account), state:ok (v30)
+.\.venv\Scripts\python.exe -m ai_earn health --json --with-backups  # expect ok:true, backups count 37, ok
+.\.venv\Scripts\python.exe -m ai_earn doctor --json                 # expect auth:ok (1 account), state:ok (schema from selected checkout)
 .\.venv\Scripts\python.exe -m ai_earn status                       # production_ready:true offline when healthy, live_blocked:true, component offline_foundation
 
 # 7. Use the tracker (1-4 financial, 5-8 opportunities, 9-12 services/portfolio, 13-33 full menu)
@@ -90,16 +92,17 @@ $env:AI_EARN_STATE_DB = Join-Path $private "state.sqlite3"
 
 ## 4. Database backups
 
-- **State:** `StateStorage.backup_to(new_private_path, confirmed=True)` — verified SQLite backup, holds write lock, checks `validate_schema`+`check_integrity` before/after, never overwrites. Each `migrate_to_vN` creates `before-vN.sqlite3` while holding lock. Fresh init → 29 files `before-v2`…`before-v30`.
-- **Auth:** `AuthStorage` via `ai_earn/backup.py:create_auth_backup` (same guarantees).
-- **Verification:** `health --json --with-backups` reports `backups: {count, expected:29, status:ok|incomplete}`.
-- **Retention:** Keep `before-v*.sqlite3` forever (migration audit trail); user backups 30 days then delete after verifying new. Never commit `*.sqlite3*`.
+- **State:** `StateStorage.backup_to(new_private_path, confirmed=True)` — verified SQLite backup, holds write lock, checks `validate_schema`+`check_integrity` before/after, never overwrites. Each `migrate_to_vN` creates `before-vN.sqlite3` while holding the lock. Fresh v1→v39 initialization in the mixed local tree creates 38 files (`before-v2`…`before-v39`); the v38 Feature 006 candidate creates 37. The expected count is `LATEST_SCHEMA_VERSION - 1` for the selected checkout.
+- **Auth:** `AuthStorage` via `ai_earn/backup.py:create_auth_backup` (same no-overwrite intent; verify the destination before use).
+- **SQLite worker:** Separate companion DB at `AI_EARN_STATE_DB.with_suffix('.worker.sqlite3')`; use `python -m tools.sqlite_worker_backup --state-db "$AI_EARN_STATE_DB" --destination <new-private-path> --confirm`, then `--verify <copy>`. Stop API/worker and capture state, worker, auth, and artifacts in one quiesced maintenance window; the tool verifies only the worker file and cannot create a cross-store atomic snapshot. PostgreSQL worker data uses PITR/restore procedures, not this SQLite helper.
+- **Verification:** `health --json --with-backups` reports `backups: {count, expected, status:ok|incomplete}` for a fresh state DB; in the mixed local v39 tree `expected=38`, while it is 37 on the v38 candidate. `expected` is derived from `LATEST_SCHEMA_VERSION - 1`.
+- **Retention:** Keep the `before-v*.sqlite3` migration chain forever until explicit user deletion; user backups are operator-managed and must be verified before pruning. Never commit `*.sqlite3*`.
 
 ## 5. Recovery procedures
 
 See `docs/BACKUP_AND_RECOVERY.md` and `docs/ROLLBACK.md`. Summary:
 1. Stop processes, `health` + `doctor` → record statuses.
-2. Pick verified backup (`before-v30.sqlite3` or daily `*.backup-*`).
+2. Pick a verified backup (`before-v39.sqlite3` for the mixed local v39 tree, or `before-v38.sqlite3` for the v38 candidate, or daily `*.backup-*`); select a version appropriate to the recovery objective.
 3. Restore: `StateStorage(src, create=False).backup_to(new_path, confirmed=True)` to **new** path.
 4. Verify `AI_EARN_STATE_DB=new_path health --json` is `ok`.
 5. Swap `AI_EARN_STATE_DB`, re-run `health --with-backups` + `doctor`.

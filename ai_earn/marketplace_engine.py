@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .auth import AccessDenied, AuthService
+from .connectors.safe_http import open_request
 from .connectors.sources import _parse_timestamp, validate_public_fetch_url
 from .finance import FeeRecords, PaymentRecords, RefundRecords
 from .product_factory import ProductFactory, ProductFactoryError
@@ -60,10 +61,8 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def _default_marketplace_opener(request: urllib.request.Request, *, timeout: int = _HTTP_TIMEOUT_SECONDS) -> Any:
-    return urllib.request.build_opener(
-        urllib.request.ProxyHandler({}),
-        _NoRedirectHandler(),
-    ).open(request, timeout=timeout)
+    """Keep provider requests DNS-pinned, direct, and non-redirecting."""
+    return open_request(request, timeout=timeout)
 
 
 def _resp_headers_dict(resp: Any) -> dict[str, str]:

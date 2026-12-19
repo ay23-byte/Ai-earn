@@ -4,6 +4,8 @@
 
   let current = null;
   let savedItems = [];
+  let fitRequestSequence = 0;
+  let fitState = { revision_id: "", content_hash: "", evaluation: null, acknowledgment: null, blockers: [], loading: false, error: "" };
   const queuedJobs = new Map();
   const $ = (id) => document.getElementById(id);
   const endpoint = "/api/v1/workspace/product-specifications";
@@ -53,6 +55,295 @@
     try { return new Date(value * 1000).toLocaleString(); } catch (_) { return "time not recorded"; }
   }
 
+  function fitBlockers(evaluation) {
+    return evaluation.requirements
+      .filter((item) => item.status === "partially_supported" || item.status === "unsupported")
+      .map((item) => ({ requirement_id: item.requirement_id, status: item.status, missing: item.missing }));
+  }
+
+  function fitSetMatches(left, right) {
+    if (!Array.isArray(left) || !Array.isArray(right)) return false;
+    const normalize = (entries) => {
+      const normalized = [];
+      for (const item of entries) {
+        if (!item || typeof item !== "object" || Array.isArray(item) ||
+            Object.keys(item).sort().join(",") !== "missing,requirement_id,status" ||
+            typeof item.requirement_id !== "string" || !item.requirement_id ||
+            !["partially_supported", "unsupported"].includes(item.status) ||
+            typeof item.missing !== "string" || !item.missing.trim()) return null;
+        normalized.push({ requirement_id: item.requirement_id, status: item.status, missing: item.missing });
+      }
+      return normalized;
+    };
+    const normalizedLeft = normalize(left);
+    const normalizedRight = normalize(right);
+    return Boolean(normalizedLeft && normalizedRight && stableJson(normalizedLeft) === stableJson(normalizedRight));
+  }
+
+  function fitAcknowledgmentMatches(acknowledgment, spec, blockers) {
+    if (!acknowledgment || typeof acknowledgment !== "object" || Array.isArray(acknowledgment)) return false;
+    const details = acknowledgment.details;
+    return acknowledgment.specification_id === spec.id &&
+      acknowledgment.revision_id === spec.revision_id &&
+      acknowledgment.content_hash === spec.content_hash &&
+      details && typeof details === "object" && details.confirmed === true &&
+      fitSetMatches(details.acknowledged, blockers);
+  }
+
+  function validateFitEvaluation(evaluation, spec) {
+    if (!evaluation || typeof evaluation !== "object" || Array.isArray(evaluation) ||
+        evaluation.specification_id !== spec.id || evaluation.revision_id !== spec.revision_id ||
+        evaluation.revision_hash !== spec.content_hash || typeof evaluation.template_id !== "string" ||
+        !evaluation.template_id || typeof evaluation.rationale !== "string" || !evaluation.rationale ||
+        evaluation.evaluable !== true || !Array.isArray(evaluation.requirements) || evaluation.requirements.length === 0) {
+      throw new Error("Fit evaluation is missing, unavailable, or does not match the current revision and hash.");
+    }
+    const ids = new Set();
+    for (const item of evaluation.requirements) {
+      if (!item || typeof item !== "object" || Array.isArray(item) ||
+          typeof item.requirement_id !== "string" || !item.requirement_id || ids.has(item.requirement_id) ||
+          typeof item.text !== "string" || !item.text ||
+          !["supported", "partially_supported", "unsupported"].includes(item.status) ||
+          typeof item.reason !== "string" || typeof item.missing !== "string" ||
+          !Array.isArray(item.evidence) || item.evidence.some((entry) => typeof entry !== "string")) {
+        throw new Error("Fit evaluation is malformed; no acknowledgment is available.");
+      }
+      ids.add(item.requirement_id);
+      if (item.status === "supported" && item.missing !== "") {
+        throw new Error("A supported fit requirement contains unexpected missing-functionality text.");
+      }
+      if ((item.status === "partially_supported" || item.status === "unsupported") && !item.missing.trim()) {
+        throw new Error("A blocking fit requirement does not describe its missing functionality.");
+      }
+    }
+    const blockers = fitBlockers(evaluation);
+    if (typeof evaluation.blocking !== "boolean" || evaluation.blocking !== (blockers.length > 0)) {
+      throw new Error("Fit evaluation blocking status is inconsistent; no acknowledgment is available.");
+    }
+    return blockers;
+  }
+
+  function renderGenerationProvenance(spec) {
+    const root = $("specGenerationProvenance");
+    if (!root) return;
+    const generation = spec && spec.generation && typeof spec.generation === "object" ? spec.generation : {};
+    const mode = typeof generation.mode === "string" && generation.mode ? generation.mode : "not_recorded";
+    const provider = typeof generation.provider === "string" && generation.provider ? generation.provider : "not_recorded";
+    const verification = typeof generation.verification === "string" && generation.verification
+      ? generation.verification : "not_recorded_unverified";
+    const localTemplate = provider === "local_template" || mode === "structured_template";
+    const sourceNote = localTemplate
+      ? "A local structured template produced this draft; no live AI provider was used for this draft."
+      : "Provider metadata is displayed as recorded and is not independently verified by this interface.";
+    const integrityNote = spec && spec.generation_integrity_verified === false
+      ? "Legacy generation metadata is not authenticated by the original revision hash."
+      : (spec && spec.generation_integrity_verified === true
+        ? "Generation metadata is bound to this revision; binding does not verify the provider or its claims."
+        : "Revision-integrity metadata is unavailable; treat generation provenance as unverified.");
+    const integrityLabel = spec && spec.generation_integrity_verified === false
+      ? "legacy limit"
+      : (spec && spec.generation_integrity_verified === true ? "revision-bound" : "unknown");
+    const rows = [
+      '<div class="row"><div><b>Generation mode</b><small>' + escapeHtml(mode) + '</small></div><strong>recorded</strong></div>',
+      '<div class="row"><div><b>Draft provider</b><small>' + escapeHtml(provider) + '</small><small>' + escapeHtml(sourceNote) + '</small></div><strong>metadata only</strong></div>',
+      '<div class="row"><div><b>Verification metadata</b><small>' + escapeHtml(verification) + '</small><small>Verification is not a market-demand or generated-application quality claim.</small></div><strong>not independently verified</strong></div>',
+      '<div class="row"><div><b>Revision integrity</b><small>' + escapeHtml(integrityNote) + '</small></div><strong>' + escapeHtml(integrityLabel) + '</strong></div>',
+    ];
+    const provenance = spec && spec.provenance && typeof spec.provenance === "object" && !Array.isArray(spec.provenance)
+      ? spec.provenance : {};
+    const fields = Object.keys(provenance).sort();
+    rows.push('<div class="row"><div><b>Field assumptions &amp; provenance</b><small>' +
+      (fields.length ? escapeHtml(String(fields.length)) + ' field(s) have provenance recorded; review each field below.' : 'No field provenance was recorded; treat draft content as unverified.') +
+      '</small></div><strong>' + (fields.length ? 'review' : 'unverified') + '</strong></div>');
+    fields.forEach((field) => {
+      const entry = provenance[field] && typeof provenance[field] === "object" ? provenance[field] : {};
+      const source = typeof entry.source === "string" && entry.source ? entry.source : "unknown_source";
+      const note = typeof entry.note === "string" && entry.note ? entry.note : "No provenance note was recorded.";
+      rows.push('<div class="row"><div><b>' + escapeHtml(labelFor(field)) + '</b><small>Source: ' + escapeHtml(source) + '</small><small>' + escapeHtml(note) + '</small></div><strong>' + escapeHtml(labelFor(source)) + '</strong></div>');
+    });
+    root.innerHTML = rows.join("");
+  }
+
+  function setFitControlsDisabled() {
+    const confirmation = $("specFitAcknowledgeConfirm");
+    const button = $("specFitAcknowledgeButton");
+    if (confirmation) { confirmation.checked = false; confirmation.disabled = true; }
+    if (button) button.disabled = true;
+    const form = $("specFitAcknowledgmentForm");
+    if (form) form.hidden = true;
+  }
+
+  function renderFitLoading() {
+    setText("specFitStatus", "Loading deterministic fit for this exact revision and hash…");
+    setText("specFitAckStatus", "Fit acknowledgment is unavailable until fit and stored acknowledgment are loaded.");
+    const summary = $("specFitEvaluation");
+    const requirements = $("specFitRequirements");
+    if (summary) summary.innerHTML = '<div class="empty">Loading the current revision fit…</div>';
+    if (requirements) requirements.innerHTML = '<div class="empty">Fit requirements have not been loaded.</div>';
+    setFitControlsDisabled();
+  }
+
+  function renderFitFailure(message) {
+    fitState = { revision_id: current ? current.revision_id : "", content_hash: current ? current.content_hash : "", evaluation: null, acknowledgment: null, blockers: [], loading: false, error: message };
+    setText("specFitStatus", message || "Fit evaluation is unavailable. No acknowledgment can be recorded.");
+    setText("specFitAckStatus", "Fit acknowledgment is unavailable until fit and stored acknowledgment are verified.");
+    const summary = $("specFitEvaluation");
+    const requirements = $("specFitRequirements");
+    if (summary) summary.innerHTML = '<div class="empty">No fit summary is available. Reload the revision before acknowledging.</div>';
+    if (requirements) requirements.innerHTML = '<div class="empty">No requirement classification is available.</div>';
+    setFitControlsDisabled();
+  }
+
+  function updateFitAcknowledgeControls() {
+    const confirmation = $("specFitAcknowledgeConfirm");
+    const button = $("specFitAcknowledgeButton");
+    const form = $("specFitAcknowledgmentForm");
+    if (!confirmation || !button || !form) return;
+    const matching = Boolean(current && fitState.evaluation && !fitState.error && !fitState.loading &&
+      fitState.revision_id === current.revision_id && fitState.content_hash === current.content_hash);
+    const unsaved = matching && hasUnsavedChanges();
+    const hasBlockers = matching && fitState.blockers.length > 0;
+    const acknowledged = matching && Boolean(fitState.acknowledgment);
+    const eligible = matching && hasBlockers && !acknowledged && !unsaved;
+    if (unsaved && confirmation.checked) confirmation.checked = false;
+    form.hidden = !eligible;
+    confirmation.disabled = !eligible;
+    button.disabled = !eligible || !confirmation.checked;
+    if (unsaved) {
+      setText("specFitStatus", "Unsaved specification edits are present. Fit below is bound only to saved revision " + fitState.revision_id + " (" + fitState.blockers.length + " blocking requirement(s)); save as a new revision and review its fit before acknowledging.");
+      setText("specFitAckStatus", acknowledged
+        ? "The stored acknowledgment covers the saved revision only; it does not cover unsaved edits."
+        : "Unsaved specification edits are present. Save them as a new revision and review its fit before acknowledging.");
+    } else if (matching) {
+      setText("specFitStatus", fitState.blockers.length
+        ? "Blocking requirements detected: " + fitState.blockers.length + ". The listed missing functionality will not be delivered by this template."
+        : "No blocking template gaps were identified for this revision. This is not a demand, legal, provider, or generated-application quality validation.");
+      setText("specFitAckStatus", acknowledged
+        ? "Acknowledged for exact revision " + current.revision_id + " on " + friendlyDate(fitState.acknowledgment.created_at) + ". The stored blocking set matches the evaluation above."
+        : (fitState.blockers.length
+          ? "No acknowledgment is recorded for this revision and hash."
+          : "No fit acknowledgment is needed because this evaluation has no blocking requirements."));
+    }
+  }
+
+  function renderFit() {
+    const evaluation = fitState.evaluation;
+    if (!current || !evaluation || fitState.error || fitState.revision_id !== current.revision_id || fitState.content_hash !== current.content_hash) {
+      renderFitFailure("Fit evaluation does not match the current specification revision. No acknowledgment is available.");
+      return;
+    }
+    const blockers = fitState.blockers;
+    const summary = $("specFitEvaluation");
+    const requirements = $("specFitRequirements");
+    setText("specFitStatus", blockers.length
+      ? "Blocking requirements detected: " + blockers.length + ". The listed missing functionality will not be delivered by this template."
+      : "No blocking template gaps were identified for this revision. This is not a demand, legal, provider, or generated-application quality validation.");
+    if (summary) {
+      summary.innerHTML = '<div class="row"><div><b>Selected template: ' + escapeHtml(evaluation.template_id) + '</b><small>Evaluated revision ' + escapeHtml(evaluation.revision_id) + ' · SHA-256 ' + escapeHtml(evaluation.revision_hash) + '</small><small>' + escapeHtml(evaluation.rationale || "Deterministic template fit evaluation.") + '</small></div><strong>' + (blockers.length ? escapeHtml(String(blockers.length)) + ' blocking' : 'no blocking gaps') + '</strong></div>';
+    }
+    if (requirements) {
+      const items = Array.isArray(evaluation.requirements) ? evaluation.requirements : [];
+      requirements.innerHTML = items.length
+        ? items.map((item) => {
+            const isBlocking = item.status === "partially_supported" || item.status === "unsupported";
+            const evidence = Array.isArray(item.evidence) ? item.evidence : [];
+            const details = isBlocking
+              ? '<small><b>Missing functionality:</b> ' + escapeHtml(item.missing) + '</small>'
+              : '<small>' + escapeHtml(item.reason || "Supported by the selected template.") + '</small>' +
+                (evidence.length ? '<small>Evidence: ' + escapeHtml(evidence.join(", ")) + '</small>' : '');
+            return '<div class="row"><div><b>' + escapeHtml(item.text) + '</b><small>Requirement ' + escapeHtml(item.requirement_id) + ' · ' + escapeHtml(labelFor(item.status)) + '</small>' + details + '</div><strong>' + escapeHtml(labelFor(item.status)) + '</strong></div>';
+          }).join("")
+        : '<div class="empty">This revision has no classifiable fit requirements. No acknowledgment can be recorded.</div>';
+    }
+    if (fitState.acknowledgment) {
+      setText("specFitAckStatus", "Acknowledged for exact revision " + current.revision_id + " on " + friendlyDate(fitState.acknowledgment.created_at) + ". The stored blocking set matches the evaluation above.");
+    } else if (!blockers.length) {
+      setText("specFitAckStatus", "No fit acknowledgment is needed because this evaluation has no blocking requirements.");
+    } else {
+      setText("specFitAckStatus", "No acknowledgment is recorded for this revision and hash.");
+    }
+    updateFitAcknowledgeControls();
+  }
+
+  async function refreshFit() {
+    const spec = current;
+    if (!spec || !apiState.account) return;
+    const requestId = ++fitRequestSequence;
+    fitState = { revision_id: spec.revision_id, content_hash: spec.content_hash, evaluation: null, acknowledgment: null, blockers: [], loading: true, error: "" };
+    renderFitLoading();
+    const revisionQuery = "?revision_id=" + encodeURIComponent(spec.revision_id);
+    const root = endpoint + "/" + encodeURIComponent(spec.id);
+    try {
+      const [fitResult, acknowledgmentResult] = await Promise.all([
+        apiJson(root + "/fit" + revisionQuery),
+        apiJson(root + "/fit/acknowledgment" + revisionQuery),
+      ]);
+      if (requestId !== fitRequestSequence || !current || current.id !== spec.id ||
+          current.revision_id !== spec.revision_id || current.content_hash !== spec.content_hash) return;
+      const evaluation = fitResult && fitResult.fit;
+      const blockers = validateFitEvaluation(evaluation, spec);
+      if (!acknowledgmentResult || !Object.prototype.hasOwnProperty.call(acknowledgmentResult, "fit_acknowledgment")) {
+        throw new Error("Stored fit acknowledgment state is unavailable; acknowledgment is disabled.");
+      }
+      const acknowledgment = acknowledgmentResult.fit_acknowledgment;
+      if (acknowledgment !== null && !fitAcknowledgmentMatches(acknowledgment, spec, blockers)) {
+        throw new Error("Stored acknowledgment does not match this exact revision and blocking set. Reload before continuing.");
+      }
+      fitState = { revision_id: spec.revision_id, content_hash: spec.content_hash, evaluation, acknowledgment, blockers, loading: false, error: "" };
+      renderFit();
+    } catch (err) {
+      if (requestId !== fitRequestSequence || !current || current.id !== spec.id ||
+          current.revision_id !== spec.revision_id || current.content_hash !== spec.content_hash) return;
+      renderFitFailure("Fit evaluation unavailable: " + (err && err.message ? err.message : "unexpected error") + " No acknowledgment can be recorded.");
+    }
+  }
+
+  async function acknowledgeFit() {
+    const spec = current;
+    const confirmation = $("specFitAcknowledgeConfirm");
+    const button = $("specFitAcknowledgeButton");
+    if (!spec || !confirmation || !confirmation.checked || !button ||
+        !fitState.evaluation || fitState.error || fitState.loading ||
+        fitState.revision_id !== spec.revision_id || fitState.content_hash !== spec.content_hash ||
+        !fitState.blockers.length || hasUnsavedChanges()) return;
+    const blockers = fitState.blockers.map((item) => ({
+      requirement_id: item.requirement_id,
+      status: item.status,
+      missing: item.missing,
+    }));
+    button.disabled = true;
+    setText("specFitAckStatus", "Submitting acknowledgment for this exact revision and blocking set…");
+    try {
+      const result = await apiJson(endpoint + "/" + encodeURIComponent(spec.id) + "/fit/acknowledge", {
+        method: "POST",
+        headers: headers(),
+        body: JSON.stringify({
+          revision_id: spec.revision_id,
+          content_hash: spec.content_hash,
+          blocking_requirements: blockers,
+          confirmed: true,
+        }),
+      });
+      if (!current || current.id !== spec.id || current.revision_id !== spec.revision_id || current.content_hash !== spec.content_hash) return;
+      if (!fitAcknowledgmentMatches(result && result.fit_acknowledgment, spec, blockers)) {
+        throw new Error("The server did not return a matching persisted acknowledgment.");
+      }
+      fitState.acknowledgment = result.fit_acknowledgment;
+      confirmation.checked = false;
+      renderFit();
+      showToast("Fit gaps acknowledged for this exact revision. The unsupported functionality remains absent.", "success");
+    } catch (err) {
+      if (current && current.id === spec.id && current.revision_id === spec.revision_id && current.content_hash === spec.content_hash) {
+        setText("specFitAckStatus", "Acknowledgment was not confirmed: " + (err && err.message ? err.message : "request failed") + ". Reload fit before retrying.");
+        if (err && err.code === "fit_revision_stale") await openSpecification(spec.id);
+        else await refreshFit();
+      }
+      showToast(err.message || "Fit acknowledgment failed.", "error");
+    } finally {
+      if (current && current.id === spec.id && current.revision_id === spec.revision_id && current.content_hash === spec.content_hash) updateFitAcknowledgeControls();
+    }
+  }
+
   function switchTab(name, focus) {
     document.querySelectorAll("[data-spec-tab]").forEach((tab) => {
       const selected = tab.dataset.specTab === name;
@@ -63,6 +354,9 @@
     document.querySelectorAll("[data-spec-pane]").forEach((pane) => {
       pane.hidden = pane.dataset.specPane !== name;
     });
+    if (name === "fit" && current && (fitState.error || fitState.revision_id !== current.revision_id || fitState.content_hash !== current.content_hash)) {
+      refreshFit();
+    }
   }
 
   function featureCard(feature, index) {
@@ -196,6 +490,7 @@
       approve.disabled = !validation.can_approve || spec.approved || hasUnsaved || !($("specApproveConfirm") && $("specApproveConfirm").checked);
       approve.textContent = spec.approved ? "Revision approved" : "Approve this revision";
     }
+    updateFitAcknowledgeControls();
   }
 
   function renderUnlockFields(spec) {
@@ -210,6 +505,9 @@
   function renderSpec(spec) {
     if (!spec || !spec.content) return;
     current = spec;
+    fitRequestSequence += 1;
+    fitState = { revision_id: spec.revision_id, content_hash: spec.content_hash, evaluation: null, acknowledgment: null, blockers: [], loading: false, error: "" };
+    renderGenerationProvenance(spec);
     const content = spec.content;
     $("specCreatePanel").hidden = true;
     $("specActiveWorkspace").hidden = false;
@@ -273,7 +571,9 @@
     renderFactoryQueue(spec);
     setText("specSaveMessage", "");
     setText("specResearchMessage", "");
+    if ($("specFitAcknowledgeConfirm")) $("specFitAcknowledgeConfirm").checked = false;
     switchTab("research", false);
+    refreshFit();
     refreshHistory();
   }
 
@@ -401,6 +701,17 @@
 
   function clear() {
     current = null;
+    fitRequestSequence += 1;
+    fitState = { revision_id: "", content_hash: "", evaluation: null, acknowledgment: null, blockers: [], loading: false, error: "" };
+    setFitControlsDisabled();
+    const generationRoot = $("specGenerationProvenance");
+    if (generationRoot) generationRoot.innerHTML = '<div class="empty">Sign in to view draft provenance.</div>';
+    setText("specFitStatus", "Sign in to view fit evaluation.");
+    setText("specFitAckStatus", "Fit acknowledgment is unavailable.");
+    const fitSummary = $("specFitEvaluation");
+    const fitRequirements = $("specFitRequirements");
+    if (fitSummary) fitSummary.innerHTML = '<div class="empty">Sign in to view fit evaluation.</div>';
+    if (fitRequirements) fitRequirements.innerHTML = '<div class="empty">Sign in to view fit requirements.</div>';
     queuedJobs.clear();
     const create = $("specCreatePanel"), workspace = $("specActiveWorkspace");
     if (create) create.hidden = false;
@@ -460,6 +771,10 @@
     });
 
     document.querySelectorAll("[data-spec-tab]").forEach((tab) => tab.addEventListener("click", () => switchTab(tab.dataset.specTab, false)));
+    const fitConfirmation = $("specFitAcknowledgeConfirm");
+    if (fitConfirmation) fitConfirmation.addEventListener("change", updateFitAcknowledgeControls);
+    const fitAcknowledgeButton = $("specFitAcknowledgeButton");
+    if (fitAcknowledgeButton) fitAcknowledgeButton.addEventListener("click", acknowledgeFit);
     const tablist = document.querySelector("[role=tablist][aria-label='Specification workflow']");
     if (tablist) tablist.addEventListener("keydown", (event) => {
       if (!["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) return;
@@ -671,6 +986,9 @@
     const close = $("specCloseButton");
     if (close) close.addEventListener("click", () => {
       current = null;
+      fitRequestSequence += 1;
+      fitState = { revision_id: "", content_hash: "", evaluation: null, acknowledgment: null, blockers: [], loading: false, error: "" };
+      setFitControlsDisabled();
       $("specCreatePanel").hidden = false;
       $("specActiveWorkspace").hidden = true;
       setText("specCreateMessage", "");

@@ -2,7 +2,9 @@
 
 **Purpose:** provide repeatable, human-run acceptance evidence for the supported Windows-local workflow. This is a test procedure, not a production approval. It must use a fresh disposable checkout and synthetic account only.
 
-**Baseline:** `main` at the PR #122 merge commit `9872a620d9498a261b797c1b2d732b0796fcb73b`, schema v33 (`LATEST_SCHEMA_VERSION = 33`, `32` pre-migration backups `before-v2..before-v33`). Record the exact candidate commit used for the drill. Run `python -m tools.windows_phase3_gate` on the exact candidate commit to capture current Windows test totals, allowed skips, and pass/fail status. Automated CI results do not complete the human-run dashboard workflow, browser/NVDA accessibility review, or backup/restore drill on your physical Windows machine (e.g., ASUS laptop); those human steps remain pending for the current baseline. The optional local Ollama provider is not required for core acceptance; if exercised, use a local model and synthetic prompt data only.
+**Candidate baseline:** Use a frozen, clean candidate SHA; do not use the PR #122 baseline below. The fetched `origin/main` reports schema v38; this local checkout is dirty on `arena/47701250-ai-earn` at `7d1dd9893af782807f38ec9e86204f96a21e2419`, so it is not yet a frozen drill candidate. A fresh v1 state initialization on v38 creates 37 pre-migration backups (`before-v2..before-v38`). Record the exact commit used for the drill. Run `python -m tools.windows_phase3_gate` on that exact commit to capture Windows test totals, allowed skips, and pass/fail status. Automated CI results do not complete the human-run dashboard workflow, browser/NVDA accessibility review, or backup/restore drill on a physical Windows machine; those human steps remain pending. The optional local Ollama provider is not required for core acceptance; if exercised, use a local model and synthetic prompt data only.
+
+**Historical baseline:** `main` at the PR #122 merge commit `9872a620d9498a261b797c1b2d732b0796fcb73b`, schema v33 (`LATEST_SCHEMA_VERSION = 33`, `32` pre-migration backups `before-v2..before-v33`). This value is retained only to identify the old checkpoint.
 
 ## Safety rules
 
@@ -57,7 +59,7 @@ Register a synthetic local account and store the one-time recovery code securely
 .\.venv\Scripts\python.exe -m ai_earn doctor --json
 ```
 
-Expected: health is `ok:true`; doctor reports the auth and state stores healthy; the schema is current; the fresh v33 backup chain reports 32 expected backups. Record actual output status and counts, not secrets.
+Expected: health is `ok:true`; doctor reports the auth and state stores healthy; the schema is current; on v38 the fresh backup chain reports 37 expected backups. Record actual output status and counts, not secrets.
 
 ## 3. Run automated Windows checks
 
@@ -134,7 +136,7 @@ Expected: the backup call succeeds without overwriting; encrypted round-trip + `
 ## 7. Earn OS End-to-End API Acceptance Sequence (15-Step Disposable Verification)
 
 With `.\.venv\Scripts\python.exe -m ai_earn serve` running against the disposable DBs, run an automated local loopback smoke script (synthetic data only) or UI walkthrough verifying all 15 steps:
-1. Private directory ACL & health/doctor baseline (`v33` schema + `32` migration backups `before-v2..before-v33`).
+1. Private directory ACL & health/doctor baseline (candidate schema; v38 expects 37 migration backups `before-v2..before-v38`).
 2. Loopback `GET /api/v1/csrf` + `POST /api/v1/auth/login` + security header checks (`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy: same-origin`, `Permissions-Policy`).
 3. Update owner skill profile (`POST /api/v1/workspace/intel/profile`) and register public source (`POST /api/v1/workspace/intel/sources`).
 4. Sync source / create manual opportunity (`POST /api/v1/workspace/opportunities`) and verify Radar ranking (`GET /api/v1/workspace/intel/radar`).

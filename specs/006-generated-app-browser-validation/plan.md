@@ -78,8 +78,8 @@ specs/006-generated-app-browser-validation/
 - First reproduce against a clean `git archive origin/main` copy with the suite and dependencies; observe that the generated website contact POST remains in `Submitting securely…` because the WSGI server waits on `length + 1`.
 - Copy only the exact `server.py` fix into a second clean archive of the same SHA, add the suite, install the pinned package, and run both tests. Both passed locally after this single source-file patch.
 - Run the suite in the working checkout, npm audit, Node syntax check, Python compilation, and `git diff --check` after changes.
-- CI on a newly committed revision remains required; local results and main's prior CI do not attest to this dirty feature candidate.
+- Exact-SHA CI on a newly committed Feature 006 candidate was required and is now recorded: Python push run `50111305759` and PR-event run `50117740639` passed all six jobs on candidate `8774495c47c9d22ad53db94b6091958f4fa20797`; Cloud Staging PR run `50117740556` passed with its main-only deploy hook skipped. These runs attest only the candidate's 12 Feature 006 paths, not unrelated changes in the resumed mixed worktree.
 
 ## Documentation and Evidence
 
-Update the completion ledger, feature matrix, README, generated-app QA runbook, and this feature's task list. Record the exact fetched baseline, local branch/HEAD, source and lockfile hashes, the before/after baseline result, local run and audit outputs, and the fact that no exact-SHA CI has yet run for this worktree.
+The completion ledger, feature matrix, README, generated-app QA runbook, and this feature's task list record the exact fetched baseline, local branch/HEAD, source and lockfile hashes, before/after baseline result, local run/audit outputs, exact candidate SHA, and successful push/PR-event CI. The local full-suite total and skip breakdown are tracked separately in the P0.3 evidence. PR #145 remains open/unmerged; exact-candidate results do not attest the mixed resumed worktree.

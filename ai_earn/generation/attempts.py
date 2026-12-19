@@ -100,6 +100,9 @@ def allocate_attempt(
     ``conn`` must already be inside a transaction. On SQLite that transaction is
     ``BEGIN IMMEDIATE``, which is what makes the conditional insert safe.
     """
+    # Keep the caller's vocabulary validation, but derive the persisted kind
+    # atomically from the database-allocated number below. A Python-side count
+    # would label a resumed/concurrent attempt incorrectly.
     if kind not in {"initial", "repair"}:
         raise ValueError(f"kind must be 'initial' or 'repair', got {kind!r}")
     if outcome not in {"passed", "failed", "not_executed", "cancelled"}:
@@ -115,8 +118,9 @@ def allocate_attempt(
     statement = (
         "INSERT INTO product_generation_attempts"
         "(id,owner_id,generation_id,attempt_number,kind,outcome,error_class,duration_ms,detail,created_at) "
-        "SELECT ?,?,?, COALESCE(MAX(attempt_number),0)+1, ?,?,?,?,?,? "
-        "FROM product_generation_attempts WHERE generation_id=? "
+        "SELECT ?,?,?, COALESCE(MAX(attempt_number),0)+1, "
+        "CASE WHEN COALESCE(MAX(attempt_number),0)=0 THEN 'initial' ELSE 'repair' END, "
+        "?,?,?,?,? FROM product_generation_attempts WHERE generation_id=? "
         "HAVING COALESCE(MAX(attempt_number),0) < ?"
     )
     attempt_id = secrets.token_hex(16)
@@ -127,7 +131,6 @@ def allocate_attempt(
                 attempt_id,
                 owner_id,
                 generation_id,
-                kind,
                 outcome,
                 error_class,
                 int(duration_ms),

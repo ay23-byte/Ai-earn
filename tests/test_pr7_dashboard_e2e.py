@@ -19,6 +19,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -35,6 +37,8 @@ from ai_earn.workspace_api import WorkspaceAPI
 ROOT = Path(__file__).resolve().parent.parent
 APP_HTML = ROOT / "dashboard" / "app.html"
 APP_JS = ROOT / "dashboard" / "app.js"
+BROWSER_QA_SCRIPT = ROOT / "tools" / "browser_qa" / "smoke.mjs"
+BROWSER_QA_CHROMIUM = ROOT / "tools" / "browser_qa" / "node_modules" / "@sparticuz" / "chromium" / "package.json"
 
 
 class _HTTPClient:
@@ -419,6 +423,81 @@ class DashboardPR7HTTPEndToEndTests(unittest.TestCase):
         self.assertEqual(other_report["payments"]["total_count"], 0)
         self.other.post(f"/api/v1/workspace/refunds/{refund_id}/actions/verify", {"verified": True}, expected=404)
         self.other.post(f"/api/v1/workspace/chargebacks/{cb_id}/actions/resolve", {"outcome": "won"}, expected=404)
+
+    def test_agent_dispatch_consent_and_persisted_non_success_api_e2e(self):
+        dispatched = self.owner.post(
+            "/api/v1/workspace/agents/run",
+            {"agent_name": "product_builder", "payload": {"product_id": "api-consent-regression"}},
+            expected=201,
+        )["data"]["run"]
+        self.assertEqual(dispatched["status"], "approval_required")
+        self.assertTrue(dispatched["approval_token"])
+        self.assertFalse(dispatched["output"]["execution_available"])
+
+        before_consent = self.owner.get("/api/v1/workspace/agents")["data"]["runs"]
+        pending = next(run for run in before_consent if run["id"] == dispatched["id"])
+        self.assertEqual(pending["status"], "approval_required")
+
+        consented = self.owner.post(
+            f"/api/v1/workspace/agents/runs/{dispatched['id']}/approve",
+            {"approval_token": dispatched["approval_token"]},
+        )["data"]["run"]
+        self.assertEqual(consented["status"], "failed")
+        self.assertTrue(consented["output"]["approved"])
+        self.assertTrue(consented["output"]["approval_recorded"])
+        self.assertEqual(consented["output"]["execution_status"], "not_implemented")
+        self.assertFalse(consented["output"]["action_performed"])
+
+        after_consent = self.owner.get("/api/v1/workspace/agents")["data"]["runs"]
+        persisted = next(run for run in after_consent if run["id"] == dispatched["id"])
+        self.assertEqual(persisted["status"], "failed")
+        self.assertTrue(persisted["output"]["approval_recorded"])
+        self.assertFalse(persisted["output"]["action_performed"])
+        self.assertIn("no action was executed", persisted["error_detail"].lower())
+
+    @unittest.skipUnless(
+        BROWSER_QA_CHROMIUM.is_file() and shutil.which("node"),
+        "Pinned Chromium QA tooling is installed only in the Linux browser-QA job.",
+    )
+    def test_agent_dispatch_consent_and_persisted_failure_in_rendered_dashboard(self):
+        env = os.environ.copy()
+        env.update({
+            "AI_EARN_DASHBOARD_TEST_URL": f"http://127.0.0.1:{self.port}",
+            "AI_EARN_DASHBOARD_SESSION": self.owner.session,
+            "AI_EARN_DASHBOARD_CSRF": self.owner.csrf,
+        })
+        completed = subprocess.run(
+            ["node", str(BROWSER_QA_SCRIPT), "--dashboard-agent-approval"],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        self.assertEqual(
+            completed.returncode,
+            0,
+            "Rendered dashboard approval regression failed.\n"
+            f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}",
+        )
+        marker = "DASHBOARD_AGENT_APPROVAL_RESULT="
+        result_lines = [line for line in completed.stdout.splitlines() if line.startswith(marker)]
+        self.assertEqual(len(result_lines), 1, f"Browser result was not reported:\n{completed.stdout}")
+        browser_result = json.loads(result_lines[0][len(marker):])
+        self.assertEqual(browser_result["dispatch_status"], 201)
+        self.assertEqual(browser_result["dispatch_run_status"], "approval_required")
+        self.assertEqual(browser_result["consent_status"], 200)
+        self.assertEqual(browser_result["consented_run_status"], "failed")
+        self.assertTrue(browser_result["approval_recorded"])
+        self.assertFalse(browser_result["action_performed"])
+
+        runs = self.owner.get("/api/v1/workspace/agents")["data"]["runs"]
+        persisted = next(run for run in runs if run["id"] == browser_result["run_id"])
+        self.assertEqual(persisted["status"], "failed")
+        self.assertTrue(persisted["output"]["approval_recorded"])
+        self.assertEqual(persisted["output"]["execution_status"], "not_implemented")
+        self.assertFalse(persisted["output"]["action_performed"])
 
     def test_scheduler_controls_and_run_classification_api_to_ui_e2e(self):
         # Initial agents + scheduler state

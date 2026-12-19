@@ -20,6 +20,7 @@ import urllib.request
 
 from .storage.backend import check_integrity, schema_version, table_exists
 from .structured_logging import StructuredLogger, get_logger, sanitize_route_label
+from .connectors.safe_http import open_request
 
 
 def _percentile(sorted_values: list[float], pct: float) -> float:
@@ -700,9 +701,15 @@ def dispatch_alerts(
                 headers={"Content-Type": "application/json"},
             )
             try:
-                opener = urllib.request.build_opener(_NoRedirectHandler())
-                with opener.open(req, timeout=5) as resp:
-                    webhook_dispatched = 200 <= int(resp.status) < 300
+                with open_request(
+                    req,
+                    timeout=5,
+                    allow_loopback=allow_insecure_http_for_test,
+                ) as resp:
+                    status = int(resp.getcode())
+                    webhook_dispatched = 200 <= status < 300
+                    if not webhook_dispatched:
+                        webhook_error = f"HTTP {status}"
             except Exception as exc:
                 webhook_error = type(exc).__name__
 

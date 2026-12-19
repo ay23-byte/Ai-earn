@@ -341,6 +341,7 @@ class CloudWorker:
         state_storage: Any,
         *,
         artifact_store: ArtifactStore | None = None,
+        generation_provider: object | None = None,
         clock: Callable[[], float] | None = None,
         lease_seconds: int = 120,
         poll_interval_seconds: float = 5.0,
@@ -353,6 +354,7 @@ class CloudWorker:
         self._artifact_store: ArtifactStore = (
             artifact_store if artifact_store is not None else LocalArtifactStore()
         )
+        self._generation_provider = generation_provider
         self._clock: Callable[[], float] = clock if clock is not None else time.time
         self._lease_seconds = lease_seconds
         self._poll_interval = float(poll_interval_seconds)
@@ -698,6 +700,9 @@ class CloudWorker:
             )
             return int(cur.rowcount) > 0
 
+    def _lease_heartbeat_interval_seconds(self) -> float:
+        return max(1.0, min(30.0, self._lease_seconds / 3.0))
+
     def _check_emergency_stop(
         self,
         worker_auth: _WorkerAuthContext,
@@ -713,6 +718,8 @@ class CloudWorker:
         worker_auth: _WorkerAuthContext,
         job_type: str,
         payload: dict[str, Any],
+        *,
+        worker_job: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         tok = worker_auth.token
         if job_type == "opportunity_sync":
@@ -745,6 +752,29 @@ class CloudWorker:
                 sync_sources=sync_sources,
                 force_sync=force_sync,
             )
+
+        if job_type == "product_generation":
+            if worker_job is None:
+                raise CloudWorkerError("Product generation must run from a claimed durable worker job.")
+            from ..generation.worker import run_generation_job
+
+            job_id = str(worker_job.get("id") or "")
+            lease_id = str(worker_job.get("lease_id") or "")
+            if not job_id or not lease_id:
+                raise CloudWorkerError("Product generation worker claim is missing its lease fence.")
+            status = run_generation_job(
+                state=self._state,
+                jobs=self._worker_store,
+                job_id=job_id,
+                worker_auth=worker_auth,
+                artifact_store=self._artifact_store,
+                provider=self._generation_provider,
+                claimed_lease_id=lease_id,
+            )
+            return {
+                "generation_id": str(payload.get("generation_id") or ""),
+                "status": status,
+            }
 
         if job_type == "product_build":
             job_id = str(payload.get("factory_job_id") or "")
@@ -814,7 +844,7 @@ class CloudWorker:
 
         allowed, gate_status, gate_reason = self._check_emergency_stop(worker_auth)
         if not allowed:
-            self._finish_job_fenced(
+            finished = self._finish_job_fenced(
                 job_id=job_id,
                 owner_id=owner_id,
                 lease_id=lease_id,
@@ -824,11 +854,72 @@ class CloudWorker:
                 error_detail=gate_reason,
                 result={"gate": gate_status},
             )
+            if not finished:
+                return {"job_id": job_id, "status": "lease_lost"}
             return {"job_id": job_id, "status": gate_status, "reason": gate_reason}
 
         try:
-            result = self._run_job_action(worker_auth, job_type, payload)
-            self._finish_job_fenced(
+            if job_type in {"product_generation", "product_build"}:
+                heartbeat_stop = threading.Event()
+                heartbeat_lost = threading.Event()
+                heartbeat_interval = self._lease_heartbeat_interval_seconds()
+
+                def keep_worker_lease() -> None:
+                    while not heartbeat_stop.wait(heartbeat_interval):
+                        try:
+                            renewed = self.heartbeat(
+                                job_id, owner_id, lease_id, lease_seconds=self._lease_seconds
+                            )
+                        except Exception:
+                            heartbeat_lost.set()
+                            return
+                        if not renewed:
+                            heartbeat_lost.set()
+                            return
+
+                heartbeat_thread = threading.Thread(
+                    target=keep_worker_lease,
+                    name=f"worker-lease-{job_id[:8]}",
+                    daemon=True,
+                )
+                heartbeat_thread.start()
+                try:
+                    result = self._run_job_action(
+                        worker_auth, job_type, payload, worker_job=job
+                    )
+                finally:
+                    heartbeat_stop.set()
+                    heartbeat_thread.join(timeout=max(1.0, heartbeat_interval + 1.0))
+                if result.get("status") == "lease_lost":
+                    return {"job_id": job_id, "status": "lease_lost"}
+                if heartbeat_lost.is_set():
+                    with self._worker_tx(owner_id) as conn:
+                        current_job = conn.execute(
+                            "SELECT status,lease_id FROM worker_jobs WHERE id=? AND owner_id=?",
+                            (job_id, owner_id),
+                        ).fetchone()
+                    if current_job is None or str(current_job["status"]) != "completed":
+                        return {"job_id": job_id, "status": "lease_lost"}
+            else:
+                result = self._run_job_action(worker_auth, job_type, payload)
+            if job_type == "product_generation":
+                # The generation adapter settles this same queue row under its
+                # own lease-fenced transaction. Confirm that durable settlement
+                # rather than attempting a second completion update.
+                with self._worker_tx(owner_id) as conn:
+                    current_job = conn.execute(
+                        "SELECT status FROM worker_jobs WHERE id=? AND owner_id=?",
+                        (job_id, owner_id),
+                    ).fetchone()
+                if current_job is None or str(current_job["status"]) != "completed":
+                    return {"job_id": job_id, "status": "lease_lost"}
+                get_logger().info(
+                    "worker_job_completed",
+                    message=f"Completed worker job {job_type}",
+                    fields={"job_id": job_id, "job_type": job_type, "status": "completed"},
+                )
+                return {"job_id": job_id, "status": "completed", "result": result}
+            finished = self._finish_job_fenced(
                 job_id=job_id,
                 owner_id=owner_id,
                 lease_id=lease_id,
@@ -838,6 +929,8 @@ class CloudWorker:
                 error_detail="",
                 result=result,
             )
+            if not finished:
+                return {"job_id": job_id, "status": "lease_lost"}
             get_logger().info(
                 "worker_job_completed",
                 message=f"Completed worker job {job_type}",
@@ -851,7 +944,7 @@ class CloudWorker:
             ts = int(self._clock())
             if retryable:
                 backoff = min(300, 15 * (2 ** max(0, attempts - 1)))
-                self._finish_job_fenced(
+                finished = self._finish_job_fenced(
                     job_id=job_id,
                     owner_id=owner_id,
                     lease_id=lease_id,
@@ -862,13 +955,15 @@ class CloudWorker:
                     result={},
                     available_at=ts + backoff,
                 )
+                if not finished:
+                    return {"job_id": job_id, "status": "lease_lost", "error": detail}
                 get_logger().warning(
                     "worker_job_failed",
                     message=f"Requeued worker job {job_type}",
                     fields={"job_id": job_id, "job_type": job_type, "status": "requeued"},
                 )
                 return {"job_id": job_id, "status": "requeued", "error": detail}
-            self._finish_job_fenced(
+            finished = self._finish_job_fenced(
                 job_id=job_id,
                 owner_id=owner_id,
                 lease_id=lease_id,
@@ -878,6 +973,8 @@ class CloudWorker:
                 error_detail=detail,
                 result={},
             )
+            if not finished:
+                return {"job_id": job_id, "status": "lease_lost", "error": detail}
             get_logger().error(
                 "worker_job_failed",
                 message=f"Failed worker job {job_type}",

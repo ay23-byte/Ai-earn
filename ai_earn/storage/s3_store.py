@@ -158,7 +158,9 @@ class S3ArtifactStore:
         rel_key = "/".join((*ns_parts, safe_file)) if ns_parts else safe_file
         return f"s3://{self._bucket}/{owner_prefix}{rel_key}"
 
-    def put_bytes(self, owner_id: str, namespace: str, filename: str, data: bytes) -> str:
+    def _put_object_kwargs(
+        self, owner_id: str, namespace: str, filename: str, data: bytes
+    ) -> dict[str, Any]:
         key = self._resolve_owner_key(
             owner_id, self.ref_for(owner_id, namespace, filename)
         )
@@ -174,11 +176,40 @@ class S3ArtifactStore:
             put_kwargs["ServerSideEncryption"] = self._sse
             if self._sse == "aws:kms" and self._kms_key_id:
                 put_kwargs["SSEKMSKeyId"] = self._kms_key_id
+        return put_kwargs
+
+    @staticmethod
+    def _is_conditional_write_conflict(exc: Exception) -> bool:
+        response = getattr(exc, "response", None)
+        if not isinstance(response, dict):
+            return False
+        error = response.get("Error")
+        metadata = response.get("ResponseMetadata")
+        code = error.get("Code") if isinstance(error, dict) else None
+        status = metadata.get("HTTPStatusCode") if isinstance(metadata, dict) else None
+        return code in {"PreconditionFailed", "ConditionalRequestConflict", "412", "409"} or status in {409, 412}
+
+    def put_bytes(self, owner_id: str, namespace: str, filename: str, data: bytes) -> str:
+        put_kwargs = self._put_object_kwargs(owner_id, namespace, filename, data)
         try:
             self._client.put_object(**put_kwargs)
         except Exception as exc:
             raise ArtifactStoreError("Failed to persist artifact to S3.") from exc
-        return f"s3://{self._bucket}/{key}"
+        return f"s3://{self._bucket}/{put_kwargs['Key']}"
+
+    def put_bytes_if_absent(self, owner_id: str, namespace: str, filename: str, data: bytes) -> bool:
+        """Use S3's conditional create so retries cannot overwrite an existing object."""
+        put_kwargs = self._put_object_kwargs(owner_id, namespace, filename, data)
+        put_kwargs["IfNoneMatch"] = "*"
+        try:
+            self._client.put_object(**put_kwargs)
+        except Exception as exc:
+            if self._is_conditional_write_conflict(exc):
+                return False
+            # Do not fall back to an unconditional PUT if an endpoint/SDK does
+            # not support conditional writes; fail closed for write-once jobs.
+            raise ArtifactStoreError("Failed to persist a write-once artifact to S3.") from exc
+        return True
 
     def get_bytes(self, owner_id: str, ref: str) -> bytes:
         key = self._resolve_owner_key(owner_id, ref)

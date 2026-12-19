@@ -120,7 +120,7 @@ class EarnOSHandler(BaseHTTPRequestHandler):
         self.send_header(
             "Content-Security-Policy",
             csp
-            or "default-src 'self'; script-src 'self' 'sha256-VZtLCmPCmfP1J9sUcgWhe64zNyMCoHu9QvcvpyBkTWE='; style-src 'self' 'unsafe-inline' 'sha256-ExLjijXKEdYrz92TpOmCa6bGTMSAQJz3rqzpEm4u34c='; img-src 'self' data:; connect-src 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+            or "default-src 'self'; script-src 'self' 'sha256-Eqz7QHpUCXn5aLzXnGgUzT1hrvBFm9lTM++WD+ddRIg='; style-src 'self' 'unsafe-inline' 'sha256-ExLjijXKEdYrz92TpOmCa6bGTMSAQJz3rqzpEm4u34c='; img-src 'self' data:; connect-src 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
         )
         for key, value in (extra or []):
             self.send_header(key, value)

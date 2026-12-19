@@ -71,6 +71,15 @@ class WindowsPhase3GateTests(unittest.TestCase):
         }
         self.assertLessEqual(expected, gate._ALLOWED_FOCUS_SKIPS)
 
+    def test_linux_only_browser_qa_skips_are_explicitly_allowlisted(self):
+        expected = {
+            "tests.test_pr7_dashboard_e2e.DashboardPR7HTTPEndToEndTests.test_agent_dispatch_consent_and_persisted_failure_in_rendered_dashboard",
+            "tests.test_frontend_spa.FrontendSPAStructureTests.test_csv_download_escapes_formula_injection_and_csv_syntax",
+            "tests.test_frontend_spa.FrontendSPAStructureTests.test_qa_preview_browser_results_do_not_publish_or_reopen_stale_views",
+            "tests.test_frontend_spa.FrontendSPAStructureTests.test_customer_csv_import_reuses_key_for_same_retry_payload",
+        }
+        self.assertLessEqual(expected, gate._ALLOWED_FOCUS_SKIPS)
+
     def test_only_explicit_posix_skips_are_permitted(self):
         windows = "tests.test_windows_auth.WindowsAuthenticationTests.test_acl"
         skipped = "tests.test_state_storage.StateStorageTests.test_unsafe_parent_and_symlink_refused"
