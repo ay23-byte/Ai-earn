@@ -186,6 +186,9 @@ async function runDashboardAgentApprovalRegression() {
     await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
     await page.evaluateOnNewDocument(() => {
       window.__qaAgentResponses = [];
+      window.__qaAgentsReadCount = 0;
+      window.__qaInitialAgentsRefreshHeld = false;
+      window.__qaReleaseInitialAgentsRefresh = null;
       const originalFetch = window.fetch.bind(window);
       window.fetch = async (...args) => {
         const response = await originalFetch(...args);
@@ -196,6 +199,17 @@ async function runDashboardAgentApprovalRegression() {
         if (path === "/api/v1/workspace/agents/run" || /^\/api\/v1\/workspace\/agents\/runs\/[^/]+\/approve$/.test(path)) {
           const body = await response.clone().json().catch(() => null);
           window.__qaAgentResponses.push({ path, method, status: response.status, body });
+        }
+        if (path === "/api/v1/workspace/agents" && method === "GET") {
+          window.__qaAgentsReadCount += 1;
+          if (window.__qaAgentsReadCount === 1) {
+            // Hold the pre-dispatch empty snapshot so the test can prove that
+            // a slow startup refresh cannot overwrite the newer pending run.
+            window.__qaInitialAgentsRefreshHeld = true;
+            return await new Promise((resolve) => {
+              window.__qaReleaseInitialAgentsRefresh = () => resolve(response);
+            });
+          }
         }
         return response;
       };
@@ -224,7 +238,7 @@ async function runDashboardAgentApprovalRegression() {
     }, { timeout: 30_000 });
     await page.waitForFunction(() => {
       const form = document.getElementById("agentDispatchForm");
-      return form && form.getClientRects().length > 0;
+      return form && form.getClientRects().length > 0 && window.__qaInitialAgentsRefreshHeld === true;
     }, { timeout: 10_000 });
 
     await page.select("#orchAgentSelect", "product_builder");
@@ -259,6 +273,40 @@ async function runDashboardAgentApprovalRegression() {
       run: document.getElementById("orchRunsList")?.textContent || "",
       consentButton: document.querySelector("#orchRunsList [data-orch-approve]")?.textContent.trim() || "",
     }));
+    const dispatchResponse = await page.evaluate(() =>
+      window.__qaAgentResponses.find((item) => item.method === "POST" && item.path === "/api/v1/workspace/agents/run") || null,
+    );
+    assert.ok(dispatchResponse, "Browser did not submit the dispatch request");
+    const runId = dispatchResponse.body?.data?.run?.id;
+    assert.ok(runId, "Dispatch response did not include the persisted run id");
+    const pendingApiRun = await page.evaluate(async (expectedRunId) => {
+      const response = await fetch("/api/v1/workspace/agents", { credentials: "same-origin", cache: "no-store" });
+      const body = await response.json();
+      if (!response.ok || !body.ok) throw new Error("Could not read back the pending agent run.");
+      return (body.data?.runs || []).find((item) => item.id === expectedRunId) || null;
+    }, runId);
+    assert.ok(pendingApiRun, "Agent dispatch was not persisted before owner consent");
+    assert.equal(pendingApiRun.status, "approval_required");
+
+    const staleRefreshMutations = await page.evaluate(async () => {
+      const runList = document.getElementById("orchRunsList");
+      let mutations = 0;
+      const observer = new MutationObserver((records) => { mutations += records.length; });
+      observer.observe(runList, { childList: true, subtree: true, characterData: true });
+      const release = window.__qaReleaseInitialAgentsRefresh;
+      if (typeof release !== "function") throw new Error("The initial empty agents snapshot was not held for the race regression.");
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      observer.disconnect();
+      return mutations;
+    });
+    assert.equal(staleRefreshMutations, 0, "A stale startup refresh mutated the newer pending-run view");
+    const dispatchUiAfterStaleRefresh = await page.evaluate(() => ({
+      run: document.getElementById("orchRunsList")?.textContent || "",
+      pending: document.querySelectorAll("#orchRunsList [data-orch-approve]").length,
+    }));
+    assert.match(dispatchUiAfterStaleRefresh.run, /Status:\s*approval_required/);
+    assert.equal(dispatchUiAfterStaleRefresh.pending, 1);
     assert.match(dispatchUi.toast, /Approval required/i);
     assert.match(dispatchUi.toast, /awaiting consent/i);
     assert.match(dispatchUi.toast, /no action was executed/i);
@@ -288,7 +336,7 @@ async function runDashboardAgentApprovalRegression() {
     assert.ok(dispatch, "Browser did not submit the dispatch request");
     assert.equal(dispatch.status, 201);
     assert.equal(dispatch.body?.data?.run?.status, "approval_required");
-    const runId = dispatch.body.data.run.id;
+    assert.equal(dispatch.body.data.run.id, runId);
     const consent = finalUi.apiResponses.find((item) => item.method === "POST" && item.path === `/api/v1/workspace/agents/runs/${runId}/approve`);
     assert.ok(consent, "Browser did not submit the consent request for the dispatched run");
     assert.equal(consent.status, 200);
@@ -303,6 +351,9 @@ async function runDashboardAgentApprovalRegression() {
       run_id: runId,
       dispatch_status: dispatch.status,
       dispatch_run_status: dispatch.body.data.run.status,
+      pending_api_run_status: pendingApiRun.status,
+      pending_dashboard_run_status: /Status:\s*approval_required/.test(dispatchUiAfterStaleRefresh.run) ? "approval_required" : "missing",
+      stale_refresh_mutations: staleRefreshMutations,
       consent_status: consent.status,
       consented_run_status: consent.body.data.run.status,
       approval_recorded: consent.body.data.run.output.approval_recorded,
