@@ -160,16 +160,24 @@ def _parse_target(url: str, *, allow_loopback: bool) -> tuple[urllib.parse.Split
 def _connect(addresses: tuple[_DNSAddress, ...], timeout: float) -> socket.socket:
     deadline = time.monotonic() + timeout
     last_error: OSError | None = None
-    for family, socktype, proto, sockaddr in addresses:
+    for index, (family, socktype, proto, sockaddr) in enumerate(addresses):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
+        # Share the remaining connect budget across unresolved candidates. A
+        # black-holed IPv6 answer must not consume the whole timeout before an
+        # otherwise reachable IPv4 address is attempted.
+        candidates_left = len(addresses) - index
+        attempt_timeout = remaining / candidates_left
         sock = socket.socket(family, socktype, proto)
         try:
-            sock.settimeout(remaining)
+            sock.settimeout(attempt_timeout)
             # sockaddr is the numeric result already validated by _validated_addresses.
             # Do not pass a hostname to connect() and do not resolve it again.
             sock.connect(sockaddr)
+            # The attempt slice is only for connect; preserve the caller's timeout
+            # for HTTP response reads after a connection has been established.
+            sock.settimeout(timeout)
             return sock
         except OSError as exc:
             last_error = exc

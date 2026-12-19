@@ -10,7 +10,7 @@ import urllib.request
 import unittest
 from unittest.mock import patch
 
-from ai_earn.connectors.safe_http import SafeHTTPError, _parse_target, open_request
+from ai_earn.connectors.safe_http import SafeHTTPError, _connect, _parse_target, open_request
 
 
 class _RedirectHandler(BaseHTTPRequestHandler):
@@ -73,10 +73,15 @@ class SafeHTTPTransportTests(unittest.TestCase):
         self.assertEqual(_RedirectHandler.hits, ["/target"])
 
     def test_loopback_connection_uses_one_dns_lookup_and_numeric_socket_address(self) -> None:
-        url = f"http://localhost:{self.server.server_port}/target"
-        resolver = socket.getaddrinfo
+        port = self.server.server_port
+        url = f"http://localhost:{port}/target"
+        # Resolve the server's actual IPv4 bind address, then use it as the pinned
+        # result for localhost. This still exercises hostname preservation and the
+        # single-resolution boundary without relying on OS-specific localhost order
+        # (Windows may return ::1 before the IPv4-only test server's 127.0.0.1).
+        ipv4_answers = socket.getaddrinfo("127.0.0.1", port, type=socket.SOCK_STREAM)
         with patch(
-            "ai_earn.connectors.safe_http.socket.getaddrinfo", wraps=resolver
+            "ai_earn.connectors.safe_http.socket.getaddrinfo", return_value=ipv4_answers
         ) as getaddrinfo:
             with open_request(url, timeout=2, allow_loopback=True) as response:
                 self.assertEqual(response.getcode(), 200)
@@ -84,7 +89,51 @@ class SafeHTTPTransportTests(unittest.TestCase):
         # A second hostname lookup between preflight and connect would re-open the
         # DNS-rebinding window. The HTTP socket is connected to the pinned sockaddr.
         self.assertEqual(getaddrinfo.call_count, 1)
+        self.assertEqual(getaddrinfo.call_args.args[:2], ("localhost", port))
         self.assertEqual(_RedirectHandler.hits, ["/target"])
+
+    def test_connection_budget_is_shared_across_pinned_addresses(self) -> None:
+        class FakeSocket:
+            def __init__(self, error: OSError | None = None) -> None:
+                self.error = error
+                self.timeouts: list[float] = []
+                self.closed = False
+                self.connected = False
+
+            def settimeout(self, timeout: float) -> None:
+                self.timeouts.append(timeout)
+
+            def connect(self, _sockaddr: object) -> None:
+                if self.error is not None:
+                    raise self.error
+                self.connected = True
+
+            def close(self) -> None:
+                self.closed = True
+
+        addresses = (
+            (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, ("::1", 8080, 0, 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, ("127.0.0.1", 8080)),
+        )
+        first = FakeSocket(TimeoutError("first address did not respond"))
+        second = FakeSocket()
+        # The first connect consumes half the deadline. The remaining pinned address
+        # still gets the other half instead of being starved by the first socket.
+        with (
+            patch("ai_earn.connectors.safe_http.socket.socket", side_effect=[first, second]),
+            patch(
+                "ai_earn.connectors.safe_http.time.monotonic",
+                side_effect=[10.0, 10.0, 10.5],
+            ),
+        ):
+            connected = _connect(addresses, timeout=1.0)
+
+        self.assertIs(connected, second)
+        self.assertEqual(first.timeouts, [0.5])
+        self.assertEqual(second.timeouts, [0.5, 1.0])
+        self.assertTrue(first.closed)
+        self.assertTrue(second.connected)
+        self.assertFalse(second.closed)
 
     def test_mixed_public_and_private_dns_answers_are_rejected_before_connect(self) -> None:
         answers = [
