@@ -59,6 +59,11 @@ class _Recorder(BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802 - required by BaseHTTPRequestHandler
         self._record()
+        if getattr(self.server, "fail_mode", None) == "http_error":
+            self.send_response(401)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         payload = {"object": "list", "data": [{"id": "test-model"}]}
         raw = json.dumps(payload).encode()
         self.send_response(200)
@@ -212,6 +217,11 @@ class RealGenerationCallTests(_ServerCase):
         paths = [r["path"] for r in self._requests()]
         self.assertIn("/v1/models", paths)
 
+    def test_availability_rejects_non_success_http_status(self) -> None:
+        self._approve()
+        self.server.fail_mode = "http_error"  # type: ignore[attr-defined]
+        self.assertFalse(self._provider().is_available())
+
     def test_unreachable_endpoint_reports_unavailable(self) -> None:
         self._approve()
         provider = self._provider(base_url="http://127.0.0.1:1")
@@ -236,7 +246,7 @@ class RealFailureModesTests(_ServerCase):
     def test_http_error_is_refused(self) -> None:
         self._approve()
         self.server.fail_mode = "http_error"  # type: ignore[attr-defined]
-        with self.assertRaises(AssistantError):
+        with self.assertRaisesRegex(AssistantError, "HTTP 500"):
             self._provider().generate("x")
 
 

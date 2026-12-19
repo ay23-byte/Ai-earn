@@ -2,7 +2,7 @@
 
 **Decision:** **BLOCKED — not authorized for public commercial launch or live payments.** This document is an acceptance plan and evidence ledger, not proof of acceptance or permission to transact.
 
-**Candidate integrity:** The current worktree is uncommitted on `arena/8388f7c5-ai-earn`, based on `9872a620d9498a261b797c1b2d732b0796fcb73b`. Freeze and record an exact release SHA before an external assessment, production acceptance, or final sign-off. Do not represent the base SHA as the tested working-tree candidate.
+**Candidate integrity note:** This acceptance plan's prior candidate reference (`arena/8388f7c5-ai-earn` / `9872a620…`) is historical. Current local checkout is dirty on `arena/47701250-ai-earn` at `7d1dd9893af782807f38ec9e86204f96a21e2419`; fetched `origin/main` is `17163c5a737122764967e16ffc7684bde0467fa7`; PR #144 is open at remote head `81efe3711d3e3446991a6fbef13cdcc60e4bf9f8`. Freeze and record an exact release SHA before an external assessment, production acceptance, or final sign-off. Do not represent the base SHA as the tested working-tree candidate.
 
 ## Selected pilot profile
 

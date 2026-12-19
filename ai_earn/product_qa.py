@@ -29,7 +29,7 @@ import zipfile
 from typing import Any, Mapping, Sequence
 
 
-_REPORT_LIMIT = 15_000  # product_jobs.qa_report_json is bounded to 16 KB by the v31 schema
+_REPORT_LIMIT = 15_800  # Leave a safety margin under the 16 KB product_jobs.qa_report_json schema bound
 _MAX_TEST_SECONDS = 75
 # Tasks the QA sandbox may create on top of the host's ambient count.  RLIMIT_NPROC
 # is measured against all tasks owned by the user, so the limit is budgeted
@@ -1506,15 +1506,26 @@ def apply_safe_repair(files: Mapping[str, bytes], check_id: str) -> tuple[dict[s
     }
 
 
-def add_repair_to_report(report: Mapping[str, Any], repair: Mapping[str, Any], *, retest_passed: bool) -> dict[str, Any]:
+def add_repair_to_report(
+    report: Mapping[str, Any],
+    repair: Mapping[str, Any],
+    *,
+    retest_passed: bool,
+    repair_number: int | None = None,
+) -> dict[str, Any]:
     result = dict(report)
     history = [dict(item) for item in report.get("repair_history", []) if isinstance(item, dict)]
-    history.append({
+    entry: dict[str, Any] = {
         "summary": str(repair.get("summary", ""))[:180],
         "path": str(repair.get("path", ""))[:180],
         "diff": str(repair.get("diff", ""))[:_MAX_REPAIR_DIFF],
         "retest_status": "passed" if retest_passed else "failed",
-    })
+    }
+    if repair_number is not None:
+        if type(repair_number) is not int or not 1 <= repair_number <= 5:
+            raise ValueError("repair_number must be an integer between 1 and 5.")
+        entry["repair_number"] = repair_number
+    history.append(entry)
     result["repair_history"] = history[-2:]
     result["last_repair"] = {
         "summary": str(repair.get("summary", ""))[:180],

@@ -1,4 +1,6 @@
-# Database — Ai-earn (2026-11-22, release baseline after PR #69; state schema v30)
+# Database — Ai-earn (historical v30 schema reference)
+
+> **Current-schema note:** This detailed table listing is a dated v30 baseline, not the current schema inventory. The mixed local worktree migration chain is v1–v39 (90 state tables; 88 owner-scoped tenant/RLS tables) with 38 backup-first steps on fresh v1 initialization. Fetched `origin/main` and Feature 006 PR #145's exact candidate remain v38 (88/86 tables; 37 backup steps); the local v39 changes have not been included in that candidate. See [`STATE_MIGRATIONS.md`](STATE_MIGRATIONS.md) for v37–v39 behavior and [`BACKUP_AND_RECOVERY.md`](BACKUP_AND_RECOVERY.md) for counts and the SQLite worker companion-store procedure.
 
 **Status:** `EXPERIMENTAL` local SQLite only, **not production**. No Postgres, no network DB.
 

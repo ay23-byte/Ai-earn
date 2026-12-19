@@ -339,6 +339,9 @@ class AIAssistantTests(unittest.TestCase):
             def __exit__(self, *_args):
                 return False
 
+            def getcode(self):
+                return 200
+
             def read(self, _limit):
                 return self.raw
 
@@ -400,6 +403,9 @@ class AIAssistantTests(unittest.TestCase):
 
             def __exit__(self, *_args):
                 return False
+
+            def getcode(self):
+                return 200
 
             def read(self, _limit):
                 return json.dumps({"models": [{"name": "other-model"}]}).encode("utf-8")

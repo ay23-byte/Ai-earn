@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from ai_earn.account_deletion import purge_owner_artifacts
@@ -29,7 +32,7 @@ from ai_earn.cloud_api import (
 from ai_earn.local_server import EarnOSHTTPServer, EarnOSHandler
 from ai_earn.opportunities import Opportunities
 from ai_earn.payment_providers import ProviderConfig, ProviderError
-from ai_earn.product_factory import ProductFactory
+from ai_earn.product_factory import ProductFactory, ProductFactoryError
 from ai_earn.products import Products
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage
 from ai_earn.storage import ArtifactStoreError, InMemoryArtifactStore, S3ArtifactStore, resolve_artifact_store
@@ -54,12 +57,21 @@ class _FakeClock:
         return self.now
 
 
+class _FakeConditionalWriteConflict(Exception):
+    response = {
+        "Error": {"Code": "PreconditionFailed"},
+        "ResponseMetadata": {"HTTPStatusCode": 412},
+    }
+
+
 class _FakeS3Client:
     """In-memory boto3 S3 client double supporting put/get/head/delete/list/presign."""
 
     def __init__(self) -> None:
         self.objects: dict[tuple[str, str], dict[str, object]] = {}
         self.healthy = True
+        self.accepted_puts = 0
+        self._lock = threading.Lock()
 
     def head_bucket(self, *, Bucket: str) -> dict[str, object]:
         if not self.healthy:
@@ -68,7 +80,11 @@ class _FakeS3Client:
 
     def put_object(self, *, Bucket: str, Key: str, Body: bytes, **kwargs: object) -> dict[str, object]:
         assert "ACL" not in kwargs or kwargs["ACL"] == "private"
-        self.objects[(Bucket, Key)] = {"Body": bytes(Body), "Meta": dict(kwargs)}
+        with self._lock:
+            if kwargs.get("IfNoneMatch") == "*" and (Bucket, Key) in self.objects:
+                raise _FakeConditionalWriteConflict("Object already exists")
+            self.objects[(Bucket, Key)] = {"Body": bytes(Body), "Meta": dict(kwargs)}
+            self.accepted_puts += 1
         return {"ETag": "fake-etag"}
 
     def get_object(self, *, Bucket: str, Key: str) -> dict[str, object]:
@@ -155,6 +171,10 @@ class TestS3ArtifactStore(unittest.TestCase):
         self.assertEqual(ref_a, f"s3://ai-earn-private/staging/tenants/{owner_a}/factory/job1/bundle.zip")
         self.assertTrue(store.exists(owner_a, ref_a))
         self.assertEqual(store.get_bytes(owner_a, ref_a), b"PK\x03\x04hello")
+        write_once_ref = store.ref_for(owner_a, "factory/write-once", "stable.zip")
+        self.assertTrue(store.put_bytes_if_absent(owner_a, "factory/write-once", "stable.zip", b"first"))
+        self.assertFalse(store.put_bytes_if_absent(owner_a, "factory/write-once", "stable.zip", b"second"))
+        self.assertEqual(store.get_bytes(owner_a, write_once_ref), b"first")
         self.assertEqual(store.display_name(ref_a), "bundle.zip")
         self.assertTrue(store.healthcheck())
 
@@ -175,7 +195,7 @@ class TestS3ArtifactStore(unittest.TestCase):
 
         # Account deletion object purge removes only owner_a objects
         purged = purge_owner_artifacts(owner_a, store)
-        self.assertEqual(purged, 1)
+        self.assertEqual(purged, 2)
         self.assertFalse(store.exists(owner_a, ref_a))
         self.assertTrue(store.exists(owner_b, ref_b))
 
@@ -405,6 +425,386 @@ class TestCloudWorker(unittest.TestCase):
             self.assertTrue(verified["verified"])
             package_bytes, _filename = factory.read_package_bytes(token, factory_job["id"], verify=True)
             self.assertTrue(package_bytes.startswith(b"PK"))
+
+    def test_product_build_reclaim_reconciles_accepted_artifact_before_fenced_completion(self) -> None:
+        """At-least-once worker delivery must reconcile a completed build after a lost lease."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            _priv, clock, auth, state, token, _other_token = _setup_private_stores(tmp)
+            owner_id = str(auth.profile(token)["id"])
+            s3_client = _FakeS3Client()
+            artifact_store = S3ArtifactStore(bucket="ai-earn-effect-reconcile", client=s3_client)
+            product_id = Products(auth, state).create(
+                token,
+                "Lease Reconciliation Pack",
+                "Synthetic content for the worker side-effect recovery regression.",
+                "1.0.0",
+                0,
+                operation_key="lease_reconcile_product",
+            )
+            factory = ProductFactory(auth, state, artifact_store=artifact_store)
+            _spec_engine, _spec, factory_job = approved_factory_job(
+                auth,
+                state,
+                token,
+                product_id,
+                "pdf_ebook",
+                operation_prefix="lease_reconcile_spec",
+                factory=factory,
+            )
+            worker = CloudWorker(state, artifact_store=artifact_store, clock=clock, lease_seconds=120)
+            worker.ensure_schema()
+            worker_job_id = worker.enqueue_job(
+                owner_id,
+                "product_build",
+                payload={"factory_job_id": factory_job["id"]},
+                max_attempts=3,
+            )
+
+            original_finish = worker._finish_job_fenced
+            reclaimed_claim: dict[str, object] | None = None
+
+            def reclaim_before_fenced_completion(**kwargs: object) -> bool:
+                nonlocal reclaimed_claim
+                clock.now = int(first_claim["lease_until"]) + 1  # type: ignore[index]
+                self.assertEqual(worker.requeue_expired_leases(now=clock(), owner_id=owner_id), 1)
+                reclaimed_claim = worker.claim_next_job(now=clock(), owner_id=owner_id)
+                self.assertIsNotNone(reclaimed_claim)
+                return original_finish(**kwargs)  # type: ignore[arg-type]
+
+            with patch.object(s3_client, "put_object", wraps=s3_client.put_object) as put_object:
+                first_claim = worker.claim_next_job(now=clock(), owner_id=owner_id)
+                self.assertIsNotNone(first_claim)
+                with patch.object(worker, "_finish_job_fenced", side_effect=reclaim_before_fenced_completion):
+                    first_outcome = worker.execute_claimed_job(first_claim)  # type: ignore[arg-type]
+                self.assertEqual(first_outcome["status"], "lease_lost")
+                self.assertIsNotNone(reclaimed_claim)
+
+                accepted = factory.get_job(token, factory_job["id"])
+                self.assertEqual(accepted["stage"], "quality_review")
+                self.assertEqual(accepted["status"], "completed")
+                self.assertEqual(accepted["attempts"], 1)
+                self.assertTrue(accepted["package_path"])
+                accepted_package_ref = accepted["package_path"]
+                self.assertEqual(put_object.call_count, 1)
+                with state.transaction() as conn:
+                    accepted_files = conn.execute(
+                        "SELECT count(*) FROM product_files WHERE owner_id=? AND product_id=?",
+                        (owner_id, product_id),
+                    ).fetchone()[0]
+                    accepted_deliverables = conn.execute(
+                        "SELECT count(*) FROM product_deliverables WHERE owner_id=? AND product_id=?",
+                        (owner_id, product_id),
+                    ).fetchone()[0]
+                self.assertEqual(accepted_files, 1)
+                self.assertEqual(accepted_deliverables, 1)
+
+                second_claim = reclaimed_claim
+                self.assertEqual(second_claim["attempts"], 2)  # type: ignore[index]
+                stale_finish_record = {
+                    row["id"]: row for row in worker.list_jobs(owner_id)
+                }[worker_job_id]
+                self.assertEqual(stale_finish_record["status"], "leased")
+                self.assertEqual(stale_finish_record["lease_id"], second_claim["lease_id"])  # type: ignore[index]
+                recovered = worker.execute_claimed_job(second_claim)  # type: ignore[arg-type]
+
+                self.assertEqual(recovered["status"], "completed")
+                self.assertEqual(put_object.call_count, 1, "replay must reuse the accepted artifact, not write again")
+                reconciled_factory_job = factory.get_job(token, factory_job["id"])
+                self.assertEqual(reconciled_factory_job["attempts"], 1)
+                self.assertEqual(reconciled_factory_job["package_path"], accepted_package_ref)
+                final_worker_job = {row["id"]: row for row in worker.list_jobs(owner_id)}[worker_job_id]
+                self.assertEqual(final_worker_job["status"], "completed")
+                self.assertEqual(final_worker_job["attempts"], 2)
+                verified = factory.verify_package(token, factory_job["id"])
+                self.assertTrue(verified["verified"])
+                with state.transaction() as conn:
+                    final_files = conn.execute(
+                        "SELECT count(*) FROM product_files WHERE owner_id=? AND product_id=?",
+                        (owner_id, product_id),
+                    ).fetchone()[0]
+                    final_deliverables = conn.execute(
+                        "SELECT count(*) FROM product_deliverables WHERE owner_id=? AND product_id=?",
+                        (owner_id, product_id),
+                    ).fetchone()[0]
+                    stable_operations = conn.execute(
+                        "SELECT count(*) FROM state_operations WHERE owner_id=? AND operation_key LIKE ?",
+                        (owner_id, f"factory_{factory_job['id']}%"),
+                    ).fetchone()[0]
+                self.assertEqual(final_files, 1)
+                self.assertEqual(final_deliverables, 1)
+                self.assertEqual(stable_operations, 2)
+
+    def test_product_build_renews_worker_and_factory_leases_while_build_runs(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            _priv, clock, auth, state, token, _other_token = _setup_private_stores(tmp)
+            owner_id = str(auth.profile(token)["id"])
+            product_id = Products(auth, state).create(
+                token,
+                "Heartbeat Reconciliation Pack",
+                "Synthetic content for worker and factory lease heartbeat coverage.",
+                "1.0.0",
+                0,
+                operation_key="heartbeat_factory_product",
+            )
+            artifact_store = InMemoryArtifactStore()
+            factory = ProductFactory(auth, state, artifact_store=artifact_store)
+            _spec_engine, _spec, factory_job = approved_factory_job(
+                auth,
+                state,
+                token,
+                product_id,
+                "pdf_ebook",
+                operation_prefix="heartbeat_factory_spec",
+                factory=factory,
+            )
+            worker = CloudWorker(state, artifact_store=artifact_store, clock=clock, lease_seconds=120)
+            worker.ensure_schema()
+            worker_job_id = worker.enqueue_job(
+                owner_id,
+                "product_build",
+                payload={"factory_job_id": factory_job["id"]},
+            )
+            claim = worker.claim_next_job(now=clock(), owner_id=owner_id)
+            self.assertIsNotNone(claim)
+            initial_time = clock()
+            build_started = threading.Event()
+            continue_build = threading.Event()
+            worker_heartbeat_seen = threading.Event()
+            factory_heartbeat_seen = threading.Event()
+            original_build = ProductFactory._build_and_qa_package
+            original_worker_heartbeat = worker.heartbeat
+            original_factory_heartbeat = ProductFactory._renew_build_job_lease
+
+            def delayed_build(factory_instance: ProductFactory, *args: object, **kwargs: object):
+                build_started.set()
+                if not continue_build.wait(timeout=5):
+                    raise RuntimeError("timed out waiting for heartbeat assertions")
+                return original_build(factory_instance, *args, **kwargs)  # type: ignore[arg-type]
+
+            def observe_worker_heartbeat(*args: object, **kwargs: object) -> bool:
+                renewed = original_worker_heartbeat(*args, **kwargs)  # type: ignore[arg-type]
+                if renewed and clock() > initial_time:
+                    worker_heartbeat_seen.set()
+                return renewed
+
+            def observe_factory_heartbeat(
+                factory_instance: ProductFactory, heartbeat_token: str, job_id: str, lease_id: str
+            ) -> bool:
+                renewed = original_factory_heartbeat(
+                    factory_instance, heartbeat_token, job_id, lease_id
+                )
+                if renewed and clock() > initial_time:
+                    factory_heartbeat_seen.set()
+                return renewed
+
+            with patch.object(worker, "_lease_heartbeat_interval_seconds", return_value=0.01):
+                with patch("ai_earn.product_factory._FACTORY_JOB_HEARTBEAT_INTERVAL_SECONDS", 0.01):
+                    with patch.object(worker, "heartbeat", side_effect=observe_worker_heartbeat):
+                        with patch.object(
+                            ProductFactory,
+                            "_renew_build_job_lease",
+                            observe_factory_heartbeat,
+                        ):
+                            with patch.object(ProductFactory, "_build_and_qa_package", delayed_build):
+                                with ThreadPoolExecutor(max_workers=1) as pool:
+                                    future = pool.submit(worker.execute_claimed_job, claim)  # type: ignore[arg-type]
+                                    self.assertTrue(build_started.wait(timeout=5))
+                                    clock.now = initial_time + 50
+                                    self.assertTrue(worker_heartbeat_seen.wait(timeout=5))
+                                    self.assertTrue(factory_heartbeat_seen.wait(timeout=5))
+
+                                    worker_record = {
+                                        row["id"]: row for row in worker.list_jobs(owner_id)
+                                    }[worker_job_id]
+                                    self.assertGreater(worker_record["lease_until"], initial_time + 120)
+                                    with state.transaction() as conn:
+                                        factory_lease = conn.execute(
+                                            "SELECT leased_until FROM product_jobs WHERE id=? AND owner_id=?",
+                                            (factory_job["id"], owner_id),
+                                        ).fetchone()[0]
+                                    self.assertGreater(factory_lease, initial_time + 120)
+                                    self.assertIsNone(worker.claim_next_job(now=clock(), owner_id=owner_id))
+                                    continue_build.set()
+                                    outcome = future.result(timeout=30)
+
+            self.assertEqual(outcome["status"], "completed")
+            self.assertEqual(
+                {row["id"]: row for row in worker.list_jobs(owner_id)}[worker_job_id]["status"],
+                "completed",
+            )
+
+    def test_product_build_recovers_artifact_store_acceptance_before_factory_completion(self) -> None:
+        """A crash after object-store acceptance must resume from its durable effect receipt."""
+        class SimulatedProcessCrash(BaseException):
+            pass
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            _priv, clock, auth, state, token, _other_token = _setup_private_stores(tmp)
+            owner_id = str(auth.profile(token)["id"])
+            s3_client = _FakeS3Client()
+            artifact_store = S3ArtifactStore(bucket="ai-earn-effect-intent", client=s3_client)
+            product_id = Products(auth, state).create(
+                token,
+                "Interrupted Artifact Pack",
+                "Synthetic content for the artifact acceptance recovery regression.",
+                "1.0.0",
+                0,
+                operation_key="interrupted_artifact_product",
+            )
+            factory = ProductFactory(auth, state, artifact_store=artifact_store)
+            _spec_engine, _spec, factory_job = approved_factory_job(
+                auth,
+                state,
+                token,
+                product_id,
+                "pdf_ebook",
+                operation_prefix="interrupted_artifact_spec",
+                factory=factory,
+            )
+            worker = CloudWorker(state, artifact_store=artifact_store, clock=clock, lease_seconds=120)
+            worker.ensure_schema()
+            worker_job_id = worker.enqueue_job(
+                owner_id,
+                "product_build",
+                payload={"factory_job_id": factory_job["id"]},
+                max_attempts=3,
+            )
+            original_put_once = artifact_store.put_bytes_if_absent
+
+            def accept_then_crash(owner: str, namespace: str, filename: str, data: bytes) -> bool:
+                created = original_put_once(owner, namespace, filename, data)
+                self.assertTrue(created)
+                raise SimulatedProcessCrash("crash after object store accepted the package")
+
+            with patch.object(s3_client, "put_object", wraps=s3_client.put_object) as put_object:
+                first_claim = worker.claim_next_job(now=clock(), owner_id=owner_id)
+                self.assertIsNotNone(first_claim)
+                with patch.object(artifact_store, "put_bytes_if_absent", side_effect=accept_then_crash):
+                    with self.assertRaises(SimulatedProcessCrash):
+                        worker.execute_claimed_job(first_claim)  # type: ignore[arg-type]
+
+                interrupted = factory.get_job(token, factory_job["id"])
+                self.assertEqual(interrupted["stage"], "generating")
+                self.assertEqual(interrupted["status"], "running")
+                self.assertFalse(interrupted["package_path"])
+                self.assertEqual(interrupted["qa_report"]["artifact_effect"]["status"], "prepared")
+                self.assertEqual(len(s3_client.objects), 1)
+                self.assertEqual(put_object.call_count, 1)
+                with state.transaction() as conn:
+                    self.assertEqual(
+                        conn.execute(
+                            "SELECT count(*) FROM product_files WHERE owner_id=? AND product_id=?",
+                            (owner_id, product_id),
+                        ).fetchone()[0],
+                        0,
+                    )
+                    self.assertEqual(
+                        conn.execute(
+                            "SELECT count(*) FROM product_deliverables WHERE owner_id=? AND product_id=?",
+                            (owner_id, product_id),
+                        ).fetchone()[0],
+                        0,
+                    )
+
+                clock.now = int(first_claim["lease_until"]) + 1  # type: ignore[index]
+                self.assertEqual(worker.requeue_expired_leases(now=clock(), owner_id=owner_id), 1)
+                second_claim = worker.claim_next_job(now=clock(), owner_id=owner_id)
+                self.assertIsNotNone(second_claim)
+                recovered = worker.execute_claimed_job(second_claim)  # type: ignore[arg-type]
+
+                self.assertEqual(recovered["status"], "completed")
+                self.assertEqual(put_object.call_count, 1, "recovery must verify and reuse the existing object")
+                final_factory_job = factory.get_job(token, factory_job["id"])
+                self.assertEqual(final_factory_job["stage"], "quality_review")
+                self.assertEqual(final_factory_job["qa_report"]["artifact_effect"]["status"], "accepted")
+                self.assertTrue(factory.verify_package(token, factory_job["id"])["verified"])
+                final_worker_job = {row["id"]: row for row in worker.list_jobs(owner_id)}[worker_job_id]
+                self.assertEqual(final_worker_job["status"], "completed")
+                self.assertEqual(final_worker_job["attempts"], 2)
+                with state.transaction() as conn:
+                    self.assertEqual(
+                        conn.execute(
+                            "SELECT count(*) FROM product_files WHERE owner_id=? AND product_id=?",
+                            (owner_id, product_id),
+                        ).fetchone()[0],
+                        1,
+                    )
+                    self.assertEqual(
+                        conn.execute(
+                            "SELECT count(*) FROM product_deliverables WHERE owner_id=? AND product_id=?",
+                            (owner_id, product_id),
+                        ).fetchone()[0],
+                        1,
+                    )
+
+
+class TestProductFactoryArtifactEffect(unittest.TestCase):
+    def test_conflicting_package_at_job_key_is_detected_without_overwrite(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            _priv, _clock, auth, state, token, _other_token = _setup_private_stores(tmp)
+            owner_id = str(auth.profile(token)["id"])
+            store = InMemoryArtifactStore()
+            factory = ProductFactory(auth, state, artifact_store=store)
+            namespace = f"{'a' * 32}/factory_jobs/{'b' * 32}"
+            filename = "conflict-pack.zip"
+            prior_bytes = b"previously accepted package"
+            ref = store.put_bytes(owner_id, namespace, filename, prior_bytes)
+            candidate_bytes = b"different package for the same factory job"
+
+            with self.assertRaisesRegex(ProductFactoryError, "refusing to overwrite"):
+                factory._put_build_package_once(
+                    owner_id=owner_id,
+                    namespace=namespace,
+                    filename=filename,
+                    package_bytes=candidate_bytes,
+                    package_sha256=hashlib.sha256(candidate_bytes).hexdigest(),
+                )
+
+            self.assertEqual(store.get_bytes(owner_id, ref), prior_bytes)
+
+    def test_concurrent_build_retries_create_one_s3_package_and_reconcile_winner(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            _priv, _clock, auth, state, token, _other_token = _setup_private_stores(tmp)
+            owner_id = str(auth.profile(token)["id"])
+            s3_client = _FakeS3Client()
+            store = S3ArtifactStore(bucket="ai-earn-write-once", client=s3_client)
+            factory = ProductFactory(auth, state, artifact_store=store)
+            namespace = f"{'a' * 32}/factory_jobs/{'b' * 32}"
+            filename = "concurrent-pack.zip"
+            package_bytes = b"same accepted bytes from both at-least-once attempts"
+            package_sha256 = hashlib.sha256(package_bytes).hexdigest()
+            original_exists = store.exists
+            initial_checks = 0
+            initial_checks_lock = threading.Lock()
+            both_retries_observed_absence = threading.Barrier(2)
+
+            def synchronized_exists(owner: str, ref: str) -> bool:
+                nonlocal initial_checks
+                exists = original_exists(owner, ref)
+                with initial_checks_lock:
+                    initial_checks += 1
+                    synchronize = initial_checks <= 2
+                if synchronize:
+                    both_retries_observed_absence.wait(timeout=5)
+                return exists
+
+            def write_once() -> str:
+                return factory._put_build_package_once(
+                    owner_id=owner_id,
+                    namespace=namespace,
+                    filename=filename,
+                    package_bytes=package_bytes,
+                    package_sha256=package_sha256,
+                )
+
+            with patch.object(store, "exists", side_effect=synchronized_exists):
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    refs = list(pool.map(lambda _index: write_once(), range(2)))
+
+            self.assertEqual(refs[0], refs[1])
+            self.assertEqual(s3_client.accepted_puts, 1)
+            self.assertEqual(len(s3_client.objects), 1)
+            self.assertEqual(store.get_bytes(owner_id, refs[0]), package_bytes)
 
 
 @unittest.skipUnless(_HAS_FASTAPI, "requires optional FastAPI/httpx from requirements-cloud.txt")

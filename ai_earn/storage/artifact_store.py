@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path, PurePosixPath
 import re
+import threading
 from typing import Mapping, Protocol, runtime_checkable
 
 
@@ -39,6 +40,10 @@ class ArtifactStore(Protocol):
     """Backend-neutral binary artifact storage scoped to an owner_id."""
 
     def put_bytes(self, owner_id: str, namespace: str, filename: str, data: bytes) -> str: ...
+
+    def put_bytes_if_absent(self, owner_id: str, namespace: str, filename: str, data: bytes) -> bool:
+        """Atomically create an object without replacing an existing reference."""
+        ...
 
     def ref_for(self, owner_id: str, namespace: str, filename: str) -> str:
         """Return the ref ``put_bytes`` would assign, without writing.
@@ -124,6 +129,25 @@ class LocalArtifactStore:
         target.write_bytes(data)
         return str(target)
 
+    def put_bytes_if_absent(self, owner_id: str, namespace: str, filename: str, data: bytes) -> bool:
+        """Create an artifact using O_EXCL so concurrent retries cannot overwrite it."""
+        target = self._target_path(owner_id, namespace, filename)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            return False
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(bytes(data))
+                stream.flush()
+                os.fsync(stream.fileno())
+        except OSError as exc:
+            # Leave any partial object in place: the retry path will detect its
+            # digest mismatch rather than silently overwrite ambiguous bytes.
+            raise ArtifactStoreError("Failed to persist a write-once artifact.") from exc
+        return True
+
     def ref_for(self, owner_id: str, namespace: str, filename: str) -> str:
         return str(self._target_path(owner_id, namespace, filename))
 
@@ -156,6 +180,7 @@ class InMemoryArtifactStore:
 
     def __init__(self) -> None:
         self._objects: dict[str, bytes] = {}
+        self._lock = threading.Lock()
 
     def _prefix(self, owner_id: str) -> str:
         safe_owner = _validate_segment(owner_id, label="owner_id")
@@ -170,29 +195,41 @@ class InMemoryArtifactStore:
 
     def put_bytes(self, owner_id: str, namespace: str, filename: str, data: bytes) -> str:
         ref = self.ref_for(owner_id, namespace, filename)
-        self._objects[ref] = bytes(data)
+        with self._lock:
+            self._objects[ref] = bytes(data)
         return ref
+
+    def put_bytes_if_absent(self, owner_id: str, namespace: str, filename: str, data: bytes) -> bool:
+        ref = self.ref_for(owner_id, namespace, filename)
+        with self._lock:
+            if ref in self._objects:
+                return False
+            self._objects[ref] = bytes(data)
+            return True
 
     def get_bytes(self, owner_id: str, ref: str) -> bytes:
         prefix = self._prefix(owner_id)
         if not isinstance(ref, str) or not ref.startswith(prefix):
             raise ArtifactStoreError("Artifact reference escapes owner scope.")
-        if ref not in self._objects:
-            raise ArtifactStoreError("Artifact object does not exist.")
-        return self._objects[ref]
+        with self._lock:
+            if ref not in self._objects:
+                raise ArtifactStoreError("Artifact object does not exist.")
+            return self._objects[ref]
 
     def exists(self, owner_id: str, ref: str) -> bool:
         try:
             prefix = self._prefix(owner_id)
         except ArtifactStoreError:
             return False
-        return isinstance(ref, str) and ref.startswith(prefix) and ref in self._objects
+        with self._lock:
+            return isinstance(ref, str) and ref.startswith(prefix) and ref in self._objects
 
     def delete(self, owner_id: str, ref: str) -> bool:
         prefix = self._prefix(owner_id)
         if not isinstance(ref, str) or not ref.startswith(prefix):
             raise ArtifactStoreError("Artifact reference escapes owner scope.")
-        return self._objects.pop(ref, None) is not None
+        with self._lock:
+            return self._objects.pop(ref, None) is not None
 
     def display_name(self, ref: str) -> str:
         return PurePosixPath(ref).name

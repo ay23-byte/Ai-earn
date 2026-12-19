@@ -162,8 +162,8 @@ CAPABILITY_MATRIX: tuple[dict[str, str], ...] = (
        "report does not self-certify."),
     # Explicitly absent capabilities. Listed so their absence is a decision on
     # record rather than an oversight a reader has to discover.
-    _r("M2-LIFECYCLE", _N, "specs/004-ai-product-creation-engine/spec.md",
-       "Unified M0-M5 lifecycle state machine is M2 and is NOT_IMPLEMENTED."),
+    _r("M2-LIFECYCLE", _T, "tests/test_product_lifecycle.py",
+       "Unified lifecycle is implemented and locally accepted; see Feature 004 tasks for exact counts and the explicit live-PostgreSQL skip."),
     _r("MARKETPLACE-PUBLISH", _N, "docs/FEATURE_MATRIX.md",
        "Publishing a generated product to a marketplace is out of scope and NOT_IMPLEMENTED."),
     _r("LIVE-PROVIDER-RUN", _N, "docs/FEATURE_MATRIX.md",

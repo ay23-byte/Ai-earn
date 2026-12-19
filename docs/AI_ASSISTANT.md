@@ -1,4 +1,4 @@
-# AI Assistant and tool execution — current behavior (2026-12-10)
+# AI Assistant and tool execution — current behavior
 
 ## Draft generation
 

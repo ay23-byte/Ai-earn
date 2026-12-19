@@ -7,13 +7,12 @@ import ipaddress
 import json
 import os
 from pathlib import Path
-import ssl
 import threading
 from typing import Any, Callable, Mapping, Sequence
-from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
+from ..connectors.safe_http import open_request
 from .agent_hub import LocalAgentAuthError, LocalAgentConflictError, LocalAgentError
 
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
@@ -33,6 +32,8 @@ _FORBIDDEN_FILENAMES = frozenset(
 _MAX_READ_BYTES = 32 * 1024
 _MAX_LIST_ENTRIES = 200
 _MAX_PROMPT_CHARS = 8192
+_MAX_OLLAMA_RESPONSE_BYTES = 65_536
+_MAX_CLOUD_RESPONSE_BYTES = 262_144
 
 
 class LocalAgentClientError(RuntimeError):
@@ -344,9 +345,26 @@ class LocalAgentExecutor:
                 method="POST",
                 headers={"Content-Type": "application/json"},
             )
-            with urlopen(req, timeout=30) as http_resp:
-                resp = json.loads(http_resp.read(65536).decode("utf-8"))
-        text = str(resp.get("response") or "")[:_MAX_READ_BYTES]
+            try:
+                with open_request(req, timeout=30, allow_loopback=True) as http_resp:
+                    status = http_resp.getcode()
+                    raw = http_resp.read(_MAX_OLLAMA_RESPONSE_BYTES + 1)
+            except Exception as exc:
+                raise LocalAgentClientError("Ollama request failed.") from exc
+            if type(status) is not int or not 200 <= status < 300:
+                raise LocalAgentClientError(f"Ollama returned HTTP {status}.")
+            if len(raw) > _MAX_OLLAMA_RESPONSE_BYTES:
+                raise LocalAgentClientError("Ollama response exceeded the size limit.")
+            try:
+                resp = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise LocalAgentClientError("Ollama returned invalid JSON.") from exc
+        if not isinstance(resp, dict):
+            raise LocalAgentClientError("Ollama returned an invalid response object.")
+        response_text = resp.get("response")
+        if not isinstance(response_text, str) or not response_text.strip():
+            raise LocalAgentClientError("Ollama returned no response text.")
+        text = response_text[:_MAX_READ_BYTES]
         return {"model": str(resp.get("model") or model), "response": text}
 
     def _run_approved_tool(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -388,7 +406,6 @@ class LocalAgentClient:
         self.heartbeat_interval_seconds = float(heartbeat_interval_seconds)
         self.poll_interval_seconds = float(poll_interval_seconds)
         self._transport = transport
-        self._ssl_ctx = ssl.create_default_context()
 
     def _call(
         self,
@@ -412,16 +429,24 @@ class LocalAgentClient:
         data = None if payload is None else json.dumps(payload).encode("utf-8")
         req = Request(f"{self.server_url}{path}", data=data, method=method, headers=headers)
         try:
-            with urlopen(req, timeout=20, context=self._ssl_ctx) as resp:
-                raw = resp.read(262_144).decode("utf-8")
-                return int(resp.status), json.loads(raw)
-        except HTTPError as exc:
-            raw = exc.read(65536).decode("utf-8", errors="replace")
-            try:
-                body = json.loads(raw)
-            except Exception:
-                body = {"ok": False, "error": {"code": "http_error", "message": raw[:200]}}
-            return int(exc.code), body
+            with open_request(req, timeout=20, allow_loopback=True) as resp:
+                status = int(resp.getcode())
+                raw = resp.read(_MAX_CLOUD_RESPONSE_BYTES + 1)
+        except Exception as exc:
+            raise LocalAgentClientError("Cloud API request failed.") from exc
+        if len(raw) > _MAX_CLOUD_RESPONSE_BYTES:
+            raise LocalAgentClientError("Cloud API response exceeded the size limit.")
+        text = raw.decode("utf-8", errors="replace")
+        try:
+            body = json.loads(text)
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            if not 200 <= status < 300:
+                body = {"ok": False, "error": {"code": "http_error", "message": text[:200]}}
+            else:
+                raise LocalAgentClientError("Cloud API returned invalid JSON.") from exc
+        if not isinstance(body, dict):
+            raise LocalAgentClientError("Cloud API response must be a JSON object.")
+        return status, body
 
     def pair(self, pairing_code: str) -> dict[str, Any]:
         status, body = self._call(

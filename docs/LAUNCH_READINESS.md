@@ -1,10 +1,12 @@
 # Launch Readiness & Controlled Rollout Guide (PR #114)
 
+> **Current-checkout reconciliation:** The PR #122/main CI and staging evidence below is a historical snapshot, not current checkout or deployment validation. Fetched `origin/main` is `17163c5a737122764967e16ffc7684bde0467fa7` (schema v38); the local `arena/47701250-ai-earn` worktree is dirty at `7d1dd9893af782807f38ec9e86204f96a21e2419`. See [`TESTING.md`](TESTING.md) and [`COMPLETION_LEDGER.md`](COMPLETION_LEDGER.md) for bounded local evidence and blockers. No remote deployment, public launch, or external acceptance is established here.
+
 This document defines the unified automated verification gate and remaining human/external prerequisites for moving Ai-earn from **staging soak** to **controlled beta** and **public launch**.
 
 > **Truthful Gate Posture:** Automated technical gates verify code, schema parity, security controls, observability, and local/staging concurrency resilience. **Public launch (`ready_for_public_launch`) and live payments (`live_blocked: true`) remain blocked** until external infrastructure provisioning, independent penetration testing, human browser accessibility walkthrough, and M11 sign-off are completed.
 >
-> **Current-main verification:** PR #122 is merged at `9872a620d9498a261b797c1b2d732b0796fcb73b`. Exact-SHA Python CI passed six jobs and Cloud Staging CI passed three; the Compose smoke/failover passed. The main-only deploy-hook job can succeed when `STAGING_DEPLOY_WEBHOOK` is unset, and its log was unavailable during this audit, so no remote staging deployment or sustained soak is verified. The local readiness gate reports `ready_for_controlled_staging_soak: true` and `ready_for_public_launch: false`; the load benchmark was skipped. Production infrastructure is unprovisioned, the external pentest was not performed, human Windows/NVDA/accessibility walkthrough is incomplete, the real-user pilot is incomplete, and M11 is unsigned. Public launch also requires documented acceptance, approved payment configuration, and verified operational readiness (`docs/TARGET_3_PUBLIC_COMMERCIAL_LAUNCH.md`). Keep `live_blocked: true`; see `docs/CURRENT_RELEASE_CHECKPOINT.md`.
+> **Historical main verification (post-PR #122 snapshot):** PR #122 was merged at `9872a620d9498a261b797c1b2d732b0796fcb73b`. Exact-SHA Python CI passed six jobs and Cloud Staging CI passed three; the Compose smoke/failover passed. The main-only deploy-hook job could succeed when `STAGING_DEPLOY_WEBHOOK` was unset, and its log was unavailable during that audit, so no remote staging deployment or sustained soak was verified. The then-local readiness gate reported `ready_for_controlled_staging_soak: true` and `ready_for_public_launch: false`; the load benchmark was skipped. Production infrastructure was unprovisioned, the external pentest was not performed, human Windows/NVDA/accessibility walkthrough was incomplete, the real-user pilot was incomplete, and M11 was unsigned. Public launch also requires documented acceptance, approved payment configuration, and verified operational readiness (`docs/TARGET_3_PUBLIC_COMMERCIAL_LAUNCH.md`). Keep `live_blocked: true`; see `docs/CURRENT_RELEASE_CHECKPOINT.md` for the status boundary.
 
 ---
 
@@ -33,7 +35,7 @@ The machine-readable public-launch blockers are listed in `public_launch_blocker
 ### Automated Gates Included
 | Gate | Module / Tool | What It Verifies |
 |---|---|---|
-| **Phase 5 Release Gate** | `tools/phase5_release_gate.py` | 82-table SQLite/PostgreSQL v33 parity, 76 RLS tables, secret scan, workflow gates, `live_blocked: true` |
+| **Phase 5 Release Gate** | `tools/phase5_release_gate.py` | Current schema v38 parity: 4 auth tables, 88 state tables, 86 tenant/RLS tables; secret scan, workflow gates, `live_blocked: true` |
 | **Production Deploy Foundation** | `tools/production_deploy_gate.py` | `deploy/production/*` manifests, `cloud_production.yml`, S3 KMS/policy, PG TLS/role separation |
 | **Trust Zone 0–4 Security** | `tools/security_verification.py` | Security headers/CSP, Host/Origin/`__Host-` cookie guards, S3 key/TTL bounds, SSRF, prompt/log redaction, `live_blocked: true` |
 | **Load & Observability SLO** | `tools/launch_readiness.py:run_load_benchmark` | Multi-tenant concurrency, parallel `CloudWorker` exactly-once execution, `ObservabilityCollector` `p95` latency & zero critical alerts |

@@ -29,10 +29,11 @@ import time
 from dataclasses import dataclass
 from urllib.error import URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.request import Request
 from typing import Any, Dict, List, Mapping
 
 from .auth import AccessDenied, AuthService
+from .connectors.safe_http import open_request
 from .development_engine import DevelopmentEngine, DevelopmentToolAdapter
 from .development_engine.models import DevelopmentEngineError
 from .opportunity_drafts import _digest as _base_digest, _key, _record_id
@@ -65,21 +66,17 @@ LIVE_APPROVAL_ENV = "AI_EARN_LIVE_AI_APPROVED"
 _LIVE_APPROVAL_VALUE = "1"
 
 
-class _NoRedirectHandler(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 def _open_local(request: Request, *, timeout: int):
-    # Disable both environment-configured proxies and redirects: an Ollama
-    # endpoint must never turn this local service into an outbound HTTP proxy.
-    return build_opener(ProxyHandler({}), _NoRedirectHandler()).open(request, timeout=timeout)
+    # Local model calls are pinned to explicit loopback addresses. Redirects and
+    # environment-configured proxies are never consulted.
+    return open_request(request, timeout=timeout, allow_loopback=True)
 
 
 def _open_direct(request: Request, *, timeout: int):
-    # Same policy for a live OpenAI-compatible call: no environment proxy and no
-    # redirects, so a checked host cannot be re-targeted at an unchecked one.
-    return build_opener(ProxyHandler({}), _NoRedirectHandler()).open(request, timeout=timeout)
+    # Public requests are resolved once, checked, and pinned before any API key
+    # or prompt can leave the process. Explicit loopback endpoints remain a
+    # supported local-model configuration; DNS names resolving privately do not.
+    return open_request(request, timeout=timeout, allow_loopback=True)
 
 
 _TRANSITIONS: dict[tuple[Any, str], str] = {
@@ -535,9 +532,12 @@ class OpenAICompatibleProvider(ProviderBase):
             # No proxy, no redirects: a redirect could re-target a checked host at an
             # unchecked one, which would defeat the SSRF check above.
             with _open_direct(request, timeout=self.config.timeout_seconds) as response:
+                status = response.getcode()
                 raw = response.read(self._MAX_RESPONSE_BYTES + 1)
         except (URLError, TimeoutError, OSError, ValueError) as exc:
             raise AssistantError("OpenAI-compatible request failed; check base_url and connectivity.") from exc
+        if type(status) is not int or not 200 <= status < 300:
+            raise AssistantError(f"OpenAI-compatible endpoint returned HTTP {status}.")
         if len(raw) > self._MAX_RESPONSE_BYTES:
             raise AssistantError("OpenAI-compatible response exceeded the size limit.")
         try:
@@ -685,9 +685,12 @@ class OllamaProvider(ProviderBase):
         request = Request(self._base_url() + path, data=body, headers=headers, method="GET" if body is None else "POST")
         try:
             with _open_local(request, timeout=timeout or self.config.timeout_seconds) as response:
+                status = response.getcode()
                 raw = response.read(self._MAX_RESPONSE_BYTES + 1)
         except (URLError, TimeoutError, OSError, ValueError) as exc:
             raise AssistantError("Local Ollama request failed; check that Ollama is running.") from exc
+        if type(status) is not int or not 200 <= status < 300:
+            raise AssistantError(f"Local Ollama returned HTTP {status}.")
         if len(raw) > self._MAX_RESPONSE_BYTES:
             raise AssistantError("Local Ollama response exceeded the size limit.")
         try:

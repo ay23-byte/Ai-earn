@@ -68,6 +68,9 @@ def main(
     try:
         _require_worker_production_env(env)
         require_postgres_backend(env)
+        from ..generation.provider_factory import generation_provider_from_env
+
+        generation_provider = generation_provider_from_env()
         auth_store, state_store = create_storage_stores(env, use_pool=True)
         artifact_store = resolve_artifact_store(env)
     except Exception as exc:
@@ -90,6 +93,7 @@ def main(
     worker = CloudWorker(
         state_store,
         artifact_store=artifact_store,
+        generation_provider=generation_provider,
         poll_interval_seconds=poll_interval,
         observability=obs,
     )

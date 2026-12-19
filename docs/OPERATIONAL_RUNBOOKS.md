@@ -1,6 +1,6 @@
 # Operational Runbooks — Ai-earn (Phase 16)
 
-**Scope:** Local Windows-first deployment, owner-only SQLite. No network DB exposure. All commands require a real terminal; secrets are hidden input.
+**Scope:** Local Windows-first deployment, owner-only SQLite. No network DB exposure. All commands require a real terminal; secrets are hidden input. The mixed local worktree is schema v39 (38 backups); fetched `origin/main` and PR #145's exact candidate are v38 (37 backups). Select the version from the checked-out code and use its dynamic `LATEST_SCHEMA_VERSION - 1` expectation; the local v39 backup checks are not exact-candidate CI.
 
 ---
 
@@ -17,7 +17,7 @@ python -m ai_earn status   # production_ready must be false
 **Alert on:**
 - `config: invalid_configuration` → fix `AI_EARN_*` vars (see Runbook 4).
 - `auth/state: permission_error` → fix dir/file ACL (0700/0600 or Windows ACL).
-- `backups: incomplete` → expect 35 after fresh v36 init (`before-v2.sqlite3` … `before-v36.sqlite3`); investigate missing `before-v*.sqlite3`.
+- `backups: incomplete` → expect `LATEST_SCHEMA_VERSION - 1`: 38 after fresh v39 init (`before-v2.sqlite3` … `before-v39.sqlite3`) in the mixed local tree, or 37 on v38 candidate. Investigate missing `before-v*.sqlite3`.
 - `ok:false` → follow `doctor --plan-init`.
 
 Exit codes: `0` ok, `1` not ok, `2` config invalid.
@@ -49,10 +49,11 @@ See `docs/BACKUP_AND_RECOVERY.md` and `docs/ROLLBACK.md`. Summary:
 
 1. Stop all processes holding DBs.
 2. `health --json --with-backups` + `doctor --json` → record statuses.
-3. Pick a verified migration backup (for v36, `before-v36.sqlite3`) or daily `.backup-*`.
-4. `StateStorage(src, create=False).backup_to(new_private_path, confirmed=True)` to **new path**.
-5. Verify `AI_EARN_STATE_DB=new_path health --json` is `ok`.
-6. Swap env var, re-run health/doctor.
+3. Pick a verified migration backup (`before-v{LATEST_SCHEMA_VERSION}.sqlite3`, currently `before-v39.sqlite3` in the mixed local tree; v38 candidate uses `before-v38.sqlite3`) or daily `.backup-*`.
+4. `StateStorage(src, create=False).backup_to(new_private_path, confirmed=True)` to a **new path**.
+5. If SQLite CloudWorker is enabled, while all services remain stopped, copy its companion `AI_EARN_STATE_DB`-derived `.worker.sqlite3` file with `python -m tools.sqlite_worker_backup --state-db "$AI_EARN_STATE_DB" --destination <new-private-path> --confirm`; verify it with `--verify`. Restore state and worker copies from the same quiesced backup set.
+6. Verify `health --json` and `doctor --json` using the restored main state. Worker DBs are not included in the main health backup count; the helper checks the worker file separately.
+7. Swap env vars/paths, re-run health/doctor, and restart services only after all copies pass verification.
 
 **Windows local first:** Use `Join-Path $HOME "AiEarn-Private\..."` and `create_private_directory` helper for new path (fixed NTFS drive, no reparse points).
 

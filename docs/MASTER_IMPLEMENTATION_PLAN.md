@@ -5,7 +5,9 @@
 **Auditor:** autonomous principal agent (this session).  
 **Mode:** local-first, single-user, disposable-data, Windows-compatible, no live payments.
 
-This plan preserves all existing work and does **not** rewrite the repository. It is the source of truth for gated milestones, dependencies, and continuation points. Existing docs (`ARCHITECTURE.md`, `PHASE_STATUS.md`, `REQUIREMENTS.md`, `SECURITY.md`, `THREAT_MODEL.md`, `TESTING.md`, `DECISIONS.md`, `BUILD_READINESS_AUDIT.md`) remain authoritative for their historical increments; this file links to them and adds the forward plan required by the master prompt.
+This plan preserves all existing work and does **not** rewrite the repository. It records its original gated milestones, dependencies, and continuation points. Existing docs (`ARCHITECTURE.md`, `PHASE_STATUS.md`, `REQUIREMENTS.md`, `SECURITY.md`, `THREAT_MODEL.md`, `TESTING.md`, `DECISIONS.md`, `BUILD_READINESS_AUDIT.md`) remain authoritative for their historical increments; this file is not a current implementation tracker.
+
+> **Historical plan warning:** This 2026-11-17 branch/schema-vintage plan is superseded for current status. The current schema is v38; see `TESTING.md` and `COMPLETION_LEDGER.md` for current local evidence. Nothing in this plan authorizes deployment, payments, or external actions.
 
 ---
 

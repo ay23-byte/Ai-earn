@@ -6,51 +6,22 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
-from http.cookiejar import CookieJar
 import io
 import json
 import secrets
 import sys
 import time
 from typing import Any
-from urllib.error import HTTPError
-from urllib.request import HTTPCookieProcessor, Request, build_opener
 import zipfile
 
-
-def _request_json(
-    opener: Any,
-    method: str,
-    url: str,
-    *,
-    payload: dict[str, Any] | None = None,
-    headers: dict[str, str] | None = None,
-) -> tuple[int, dict[str, Any]]:
-    data = None if payload is None else json.dumps(payload).encode("utf-8")
-    req_headers = dict(headers or {})
-    if data is not None:
-        req_headers.setdefault("Content-Type", "application/json")
-    req = Request(url, data=data, method=method, headers=req_headers)
-    try:
-        with opener.open(req, timeout=15) as resp:
-            raw = resp.read().decode("utf-8")
-            return resp.status, json.loads(raw)
-    except HTTPError as exc:
-        raw = exc.read().decode("utf-8", errors="replace")
-        try:
-            body = json.loads(raw)
-        except Exception:
-            body = {"raw": raw}
-        return exc.code, body
-
-
-def _request_bytes(opener: Any, url: str) -> tuple[int, bytes]:
-    req = Request(url, method="GET")
-    try:
-        with opener.open(req, timeout=15) as resp:
-            return resp.status, resp.read()
-    except HTTPError as exc:
-        return exc.code, exc.read()
+from tools.staging_http import (
+    build_staging_opener,
+    origin_from_staging_base_url,
+    request_bytes as _request_bytes,
+    request_json as _request_json,
+    validate_staging_base_url,
+    validate_staging_origin,
+)
 
 
 def _make_zip_bytes(marker: str) -> bytes:
@@ -144,7 +115,7 @@ def verify_s3_artifact_recovery(
 
 
 def _new_tenant_session(base: str, eff_origin: str, username: str) -> tuple[Any, dict[str, str]]:
-    opener = build_opener(HTTPCookieProcessor(CookieJar()))
+    opener = build_staging_opener()
     st, csrf_body = _request_json(opener, "GET", f"{base}/api/v1/csrf")
     if st != 200:
         raise RuntimeError(f"GET /api/v1/csrf failed: {st} {csrf_body}")
@@ -170,8 +141,8 @@ def run_phase5_rehearsal(
     s3_bucket: str | None = None,
     concurrent_requests: int = 8,
 ) -> dict[str, Any]:
-    base = base_url.rstrip("/")
-    eff_origin = (origin or base).rstrip("/")
+    base = validate_staging_base_url(base_url)
+    eff_origin = validate_staging_origin(origin) if origin is not None else origin_from_staging_base_url(base)
     suffix = secrets.token_hex(4)
 
     opener_a, headers_a = _new_tenant_session(base, eff_origin, f"p5_a_{suffix}")
@@ -505,7 +476,7 @@ def run_phase5_rehearsal(
     assert st == 201, f"Pairing code failed: {st} {pair_res}"
     pairing_code = pair_res["data"]["pairing_code"]
 
-    agent_opener = build_opener()
+    agent_opener = build_staging_opener()
     st, exch = _request_json(
         agent_opener,
         "POST",
@@ -636,8 +607,12 @@ def run_phase5_rehearsal(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run Phase 5 PR #109 end-to-end staging rehearsal.")
-    parser.add_argument("--base-url", default="http://127.0.0.1:8000", help="Cloud API base URL.")
-    parser.add_argument("--origin", default=None, help="Explicit Origin header.")
+    parser.add_argument(
+        "--base-url",
+        default="http://127.0.0.1:8000",
+        help="Trusted disposable staging API URL (never production; HTTPS required except local/Docker hosts).",
+    )
+    parser.add_argument("--origin", default=None, help="Explicit staging Origin header (must be an origin, not a path).")
     parser.add_argument("--s3-endpoint-url", default=None, help="Optional S3/MinIO endpoint URL.")
     parser.add_argument("--s3-bucket", default=None, help="Optional S3 bucket for versioning recovery drill.")
     parser.add_argument("--concurrent", type=int, default=8, help="Number of concurrent API product creations.")

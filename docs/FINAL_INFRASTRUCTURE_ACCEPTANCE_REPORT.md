@@ -3,7 +3,9 @@
 **Report date:** 2026-12-07 (UTC)
 **Current PR/test candidate reviewed:** `64a97f81593a77ba8c783dca6e24f36946702c15`
 **Code-fix commit:** `f6c48e5703607dec1a9c5374668bb738358b1553`
-**Overall status:** **BLOCKED — production infrastructure is not provisioned or verified.**
+**Overall status at that candidate snapshot:** **BLOCKED — production infrastructure was not provisioned or verified.**
+
+> **Historical evidence warning:** This report records a dated PR #122 candidate. It is not a current infrastructure or deployment report. The current worktree and local evidence are tracked in `TESTING.md` and `COMPLETION_LEDGER.md`; no production environment is evidenced here.
 
 ## Planning update — 2026-12-08
 

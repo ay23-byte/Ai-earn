@@ -20,6 +20,7 @@ from typing import Any, Callable
 
 from .ai_assistant import AIAssistant
 from .auth import AccessDenied, AuthService
+from .connectors.safe_http import open_request
 from .connectors.sources import canonicalize_url, validate_public_fetch_url
 from .product_workspace import ProductIdeas
 from .state_authorization import _authorized_transaction
@@ -33,7 +34,8 @@ _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 
 
 def _default_research_opener(req: urllib.request.Request, timeout: int = _HTTP_TIMEOUT_SECONDS) -> Any:
-    return urllib.request.urlopen(req, timeout=timeout)  # nosec B310 - validated via validate_public_fetch_url
+    """Use the DNS-pinned no-proxy transport; urllib's implicit redirects are unsafe here."""
+    return open_request(req, timeout=timeout)
 
 
 class ProductResearchError(Exception):

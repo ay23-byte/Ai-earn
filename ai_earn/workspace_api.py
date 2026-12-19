@@ -33,6 +33,12 @@ from .generation.errors import ERROR_STATUS as GENERATION_ERROR_STATUS
 from .generation.errors import generation_error_status
 from .generation.inspection import GenerationNotFound
 from .product_factory import ProductFactory
+from .product_lifecycle import (
+    ProductLifecycleError,
+    ProductLifecycleNotFound,
+    ProductLifecycleService,
+    ProductLifecycleValidationError,
+)
 from .product_research import ProductResearchEngine
 from .product_specifications import ProductSpecificationEngine
 from .product_workspace import ProductDocumentation, ProductIdeas
@@ -118,6 +124,16 @@ class WorkspaceAPI:
         # fit source and every acknowledgment is reported unavailable rather than
         # being checked.
         self.product_specifications.set_fit_evaluator_from_module()
+        self.product_lifecycle = ProductLifecycleService(
+            auth,
+            state,
+            ideas=self.product_ideas,
+            products=self.products,
+            specifications=self.product_specifications,
+            factory=self.product_factory,
+            artifact_store=self.artifact_store,
+            generation_routes=lambda: self.generation_routes,
+        )
         self.marketplace = MarketplaceEngine(auth, state, artifact_store=artifact_store)
         self.deployments = DeploymentEngine(
             auth,
@@ -307,10 +323,15 @@ class WorkspaceAPI:
             factory = getattr(self, "product_factory", None)
             if factory is None:
                 return 503, self._error("workspace_unavailable", "Product factory is unavailable.")
+            verification = factory.verify_package(token, job_id)
             job = factory.get_job(token, job_id)
             package_ref = str(job.get("package_path") or "")
             if not package_ref:
                 return 400, self._error("domain_validation", "Package artifact is not built yet.")
+            qa_report = job.get("qa_report") if isinstance(job.get("qa_report"), dict) else {}
+            recorded_sha = qa_report.get("package_sha256")
+            if recorded_sha and recorded_sha != verification.get("package_sha256"):
+                return 400, self._error("domain_validation", "Package SHA-256 changed while preparing the verified download.")
             store = getattr(factory, "_artifact_store", None)
             presigner = getattr(store, "presigned_get_url", None)
             if store is None or not callable(presigner):
@@ -692,6 +713,148 @@ class WorkspaceAPI:
                     )
                 return 404, self._error("not_found", "Opportunity agent route not found.")
 
+            if resource == "product-lifecycles":
+                lifecycle = getattr(self, "product_lifecycle", None)
+                if lifecycle is None:
+                    raise WorkspaceAPIError("Product lifecycle workspace is unavailable.")
+                if len(parts) == 4:
+                    if method == "GET":
+                        limit = self._int_param(params, "limit", 50)
+                        state_filter = params["state"][0] if "state" in params else None
+                        rows = lifecycle.list(token, state=state_filter, limit=limit)
+                        return 200, self._ok({"items": rows, "count": len(rows)})
+                    if method == "POST":
+                        values = self._only(payload, {"idea_id", "max_repair_attempts"})
+                        record = lifecycle.create(
+                            token,
+                            idea_id=values.get("idea_id"),
+                            operation_key=key,
+                            max_repair_attempts=values.get("max_repair_attempts", 3),
+                        )
+                        return 201, self._ok({"lifecycle": record, "id": record["id"]})
+                    return 405, self._error("method_not_allowed", "Product lifecycle collection supports GET and POST.")
+                if len(parts) == 5 and method == "GET":
+                    return 200, self._ok({"lifecycle": lifecycle.get(token, parts[4])})
+                if len(parts) == 6 and method == "POST":
+                    action = parts[5]
+                    if action == "requirements":
+                        values = self._only(payload, {"requirements"})
+                        result = lifecycle.set_requirements(
+                            token, parts[4], requirements=values.get("requirements"), operation_key=key
+                        )
+                        return 200, self._ok({"lifecycle": result})
+                    if action == "specification":
+                        values = self._only(payload, {"product_type"})
+                        result = lifecycle.create_specification(
+                            token, parts[4], product_type=values.get("product_type"), operation_key=key
+                        )
+                        return 201, self._ok({"lifecycle": result})
+                    if action == "preview-ready":
+                        if payload and set(payload) - {"operation_key"}:
+                            raise WorkspaceAPIError("Preview readiness accepts no additional fields.")
+                        return 200, self._ok({"lifecycle": lifecycle.prepare_preview(token, parts[4], operation_key=key)})
+                    if action == "reject":
+                        values = self._only(payload, {"reason", "confirmed"})
+                        result = lifecycle.reject(
+                            token,
+                            parts[4],
+                            reason=values.get("reason"),
+                            confirmed=self._bool_value(values, "confirmed", False),
+                            operation_key=key,
+                        )
+                        return 200, self._ok({"lifecycle": result})
+                    if action == "cancel":
+                        if payload and set(payload) - {"operation_key"}:
+                            raise WorkspaceAPIError("Lifecycle cancellation accepts no additional fields.")
+                        return 200, self._ok({"lifecycle": lifecycle.cancel(token, parts[4], operation_key=key)})
+                    if action == "reconcile":
+                        if payload and set(payload) - {"operation_key"}:
+                            raise WorkspaceAPIError("Lifecycle reconciliation accepts no additional fields.")
+                        lifecycle.reconcile(token, parts[4])
+                        return 200, self._ok({"lifecycle": lifecycle.get(token, parts[4], recover=False)})
+                    return 404, self._error("not_found", "Product lifecycle action not found.")
+                if len(parts) == 7 and method == "POST":
+                    lifecycle_id = parts[4]
+                    group, action = parts[5], parts[6]
+                    if group == "specification" and action == "approve":
+                        values = self._only(payload, {"revision_id", "revision_hash", "confirmed"})
+                        return 200, self._ok({"result": lifecycle.approve_specification(
+                            token,
+                            lifecycle_id,
+                            revision_id=values.get("revision_id"),
+                            revision_hash=values.get("revision_hash"),
+                            confirmed=self._bool_value(values, "confirmed", False),
+                            operation_key=key,
+                        )})
+                    if group == "fit" and action == "evaluate":
+                        if payload and set(payload) - {"operation_key"}:
+                            raise WorkspaceAPIError("Fit evaluation accepts no additional fields.")
+                        return 200, self._ok({"lifecycle": lifecycle.evaluate_fit(
+                            token, lifecycle_id, operation_key=key
+                        )})
+                    if group == "fit" and action == "acknowledge":
+                        values = self._only(payload, {
+                            "revision_id", "revision_hash", "blocking_requirements", "confirmed"
+                        })
+                        return 200, self._ok({"lifecycle": lifecycle.acknowledge_fit(
+                            token,
+                            lifecycle_id,
+                            revision_id=values.get("revision_id"),
+                            revision_hash=values.get("revision_hash"),
+                            blocking_requirements=values.get("blocking_requirements"),
+                            confirmed=self._bool_value(values, "confirmed", False),
+                            operation_key=key,
+                        )})
+                    if group == "generation" and action == "queue":
+                        values = self._only(payload, {"engine"})
+                        result = lifecycle.queue_generation(
+                            token,
+                            lifecycle_id,
+                            engine=values.get("engine", "ai"),
+                            operation_key=key,
+                        )
+                        accepted_status = result.get("generation", {}).get("accepted_status")
+                        return (accepted_status if accepted_status in {200, 202} else 201), self._ok({"lifecycle": result})
+                    if group == "generation" and action == "run":
+                        if payload and set(payload) - {"operation_key"}:
+                            raise WorkspaceAPIError("Generation execution accepts no additional fields.")
+                        return 200, self._ok({"lifecycle": lifecycle.run_factory_generation(
+                            token, lifecycle_id, operation_key=key
+                        )})
+                    if group == "repair" and action == "proposal":
+                        values = self._only(payload, {"check_id"})
+                        return 200, self._ok({"repair": lifecycle.repair_proposal(
+                            token, lifecycle_id, check_id=values.get("check_id")
+                        )})
+                    if group == "repair" and action == "apply":
+                        values = self._only(payload, {"check_id", "confirmed", "confirmation_sha256"})
+                        return 200, self._ok({"lifecycle": lifecycle.apply_repair(
+                            token,
+                            lifecycle_id,
+                            check_id=values.get("check_id"),
+                            confirmed=self._bool_value(values, "confirmed", False),
+                            confirmation_sha256=values.get("confirmation_sha256"),
+                            operation_key=key,
+                        )})
+                    if group == "repair" and action == "recover":
+                        if payload and set(payload) - {"operation_key"}:
+                            raise WorkspaceAPIError("Repair recovery accepts no additional fields.")
+                        return 200, self._ok({"lifecycle": lifecycle.run_repair_recovery(token, lifecycle_id)})
+                    if group == "release" and action == "approve":
+                        values = self._only(payload, {
+                            "revision_id", "revision_hash", "artifact_sha256", "confirmed"
+                        })
+                        return 200, self._ok({"lifecycle": lifecycle.approve_release(
+                            token,
+                            lifecycle_id,
+                            revision_id=values.get("revision_id"),
+                            revision_hash=values.get("revision_hash"),
+                            artifact_sha256=values.get("artifact_sha256"),
+                            confirmed=self._bool_value(values, "confirmed", False),
+                            operation_key=key,
+                        )})
+                return 404, self._error("not_found", "Product lifecycle route not found.")
+
             if resource == "product-specifications":
                 engine = getattr(self, "product_specifications", None)
                 if engine is None:
@@ -720,6 +883,13 @@ class WorkspaceAPI:
                 if len(parts) == 6 and parts[5] == "fit" and method == "GET":
                     revision_id = params["revision_id"][0] if "revision_id" in params else None
                     return 200, self._ok({"fit": engine.fit_evaluation(token, parts[4], revision_id=revision_id)})
+                if len(parts) == 7 and parts[5] == "fit" and parts[6] == "acknowledgment" and method == "GET":
+                    revision_id = params["revision_id"][0] if "revision_id" in params else None
+                    return 200, self._ok({
+                        "fit_acknowledgment": engine.fit_acknowledgment(
+                            token, parts[4], revision_id=revision_id
+                        )
+                    })
                 if len(parts) == 7 and parts[5] == "fit" and parts[6] == "proposal" and method == "POST":
                     values = self._only(payload, {"revision_id"})
                     return 200, self._ok({
@@ -931,13 +1101,41 @@ class WorkspaceAPI:
                         if not check_id:
                             raise WorkspaceAPIError("check_id is required.")
                         return 200, self._ok({"proposal": factory.preview_safe_repair(token, jid, check_id)})
+                    if method == "GET" and act == "browser-qa":
+                        return 200, self._ok({"evidence": factory.read_browser_qa(token, jid)})
                     if method == "POST" and act == "browser-qa":
-                        values = self._only(payload, {"checks", "screenshots"})
+                        values = self._only(payload, {
+                            "checks", "screenshots", "specification_revision_id",
+                            "specification_revision_hash", "package_sha256", "observation_source",
+                        })
                         checks = values.get("checks")
                         screenshots = values.get("screenshots", [])
+                        binding_fields = (
+                            "specification_revision_id",
+                            "specification_revision_hash",
+                            "package_sha256",
+                        )
+                        if not all(isinstance(values.get(name), str) and values[name] for name in binding_fields):
+                            raise WorkspaceAPIError("The exact specification revision and package digest are required.")
+                        observation_source = values.get("observation_source")
+                        if not isinstance(observation_source, str) or observation_source not in {
+                            "sandboxed_data_preview",
+                            "generated_application_chromium",
+                            "manual_owner_review",
+                        }:
+                            raise WorkspaceAPIError("A supported observation_source owner claim is required.")
                         if not isinstance(checks, list) or not 1 <= len(checks) <= 7 or not isinstance(screenshots, list):
                             raise WorkspaceAPIError("checks and screenshots must be bounded arrays.")
-                        return 200, self._ok({"job": factory.record_browser_qa(token, jid, checks=checks, screenshots=screenshots)})
+                        return 200, self._ok({"job": factory.record_browser_qa(
+                            token,
+                            jid,
+                            checks=checks,
+                            screenshots=screenshots,
+                            specification_revision_id=values["specification_revision_id"],
+                            specification_revision_hash=values["specification_revision_hash"],
+                            package_sha256=values["package_sha256"],
+                            observation_source=observation_source,
+                        )})
                     if method == "POST" and act == "repair":
                         values = self._only(payload, {"check_id", "confirmed", "confirmation_sha256"})
                         if not isinstance(values.get("check_id"), str) or not isinstance(values.get("confirmed"), bool) or not isinstance(values.get("confirmation_sha256"), str):
@@ -1278,6 +1476,18 @@ class WorkspaceAPI:
         except WorkspaceAPIError as exc:
             return 400, self._error("invalid_request", str(exc))
         except Exception as exc:
+            if resource == "product-lifecycles" and len(parts) >= 5 and type(exc).__name__ not in {
+                "AccessDenied", "ProductLifecycleNotFound", "ProductLifecycleValidationError"
+            }:
+                try:
+                    self.product_lifecycle.record_failure(token, parts[4], exc)
+                except Exception:
+                    # Failure bookkeeping must not mask the original typed error
+                    # or reveal a foreign lifecycle's existence.
+                    pass
+            lifecycle_error = self._lifecycle_error_mapping(exc)
+            if lifecycle_error is not None:
+                return lifecycle_error
             if type(exc).__name__ == "ProductWorkspaceError" and str(exc) == "Product not found.":
                 return 404, self._error("not_found", "Record not found.")
             if type(exc).__name__ in {
@@ -1417,6 +1627,16 @@ class WorkspaceAPI:
             return False, (0, {})
 
         return False, (0, {})
+
+    def _lifecycle_error_mapping(self, exc: Exception) -> tuple[int, dict] | None:
+        """Keep lifecycle validation, conflicts, and owner-scoped misses distinct."""
+        if isinstance(exc, ProductLifecycleNotFound):
+            return 404, self._error("not_found", "Record not found.")
+        if isinstance(exc, ProductLifecycleValidationError):
+            return 400, self._error("invalid_request", str(exc))
+        if isinstance(exc, ProductLifecycleError):
+            return 409, self._error("product_lifecycle_conflict", str(exc))
+        return None
 
     def _generation_error_mapping(self, exc: Exception) -> tuple[int, dict] | None:
         """Map a generation type to its documented status, or ``None`` if unrelated.
