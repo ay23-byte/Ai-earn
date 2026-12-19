@@ -53,11 +53,18 @@ GitHub CI yet. The in-progress/passing PR #147 jobs above are tied to its separa
 `8fc21b0121bcd33fddd12968206f07de5db73c51`, not this branch's corrected tree. No PR was
 merged to `main` by this work.
 
-**Exact next unfinished task:** commit and push this corrected tree on the active branch,
-then resolve any failing or pending required jobs on that exact SHA (Linux/Windows Python
-3.11/3.13, PostgreSQL, Cloud API/S3/Worker, Docker and disposable staging). Repeat the
-integrated Product Factory flow against the final SHA. Provider-backed lifecycle
-generation and owner/commercial acceptance remain separate open requirements after CI.
+**Commit/push completed:** active-branch commit
+`2da881054450c014f4f43f9b4caa4afdcec9a057` was pushed to
+`arena/5ccc5ae3-ai-earn`. Exact-SHA workflow run `50475861816` (Python tests) and run
+`50475861858` (Cloud Staging Build, Security & Smoke) were queued for that commit when
+this ledger was updated. The earlier PR #147 checks do not substitute for these runs.
+
+**Exact next unfinished task:** verify that every required job passes for the active
+branch's latest pushed SHA (the first candidate run on `2da881054450c014f4f43f9b4caa4afdcec9a057`
+was queued when recorded; any subsequent ledger commit also needs exact-SHA CI). Resolve
+failures without weakening tests, then repeat the integrated Product Factory flow against
+the final SHA. Provider-backed lifecycle generation and owner/commercial acceptance remain
+separate open requirements after CI.
 
 ---
 
