@@ -4,6 +4,8 @@
 
 **Controlled live verification:** `tools.marketplace_live_harness` and `.github/workflows/live_marketplace_smoke.yml` provide opt-in test-store credential/read-back checks. No provider credentials or merchant test stores were configured or exercised in this workspace, so external integrations remain unverified for a commercial pilot. `--allow-live-write` can create draft listings on Shopify/Etsy and must only be used against disposable test accounts after explicit operator authorization.
 
+> **Evidence date/boundary:** This connector inventory is descriptive, not proof of current provider compatibility or successful live calls. The current local branch is dirty; no live marketplace write or external provider acceptance was run. See `COMPLETION_LEDGER.md` for the current blocker state.
+
 ## Marketplace Publishing & Sales-Sync Adapters (`ai_earn/marketplace_engine.py`)
 
 | Provider | Publishing Mode | Sales Sync | Auth / Environment Variables | Verification Rule |

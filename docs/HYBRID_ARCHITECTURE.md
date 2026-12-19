@@ -5,6 +5,8 @@
 **Current Schema:** SQLite `auth.sqlite3` (v1, 4 tables) + `state.sqlite3` (`LATEST_SCHEMA_VERSION = 33`, 78 distinct business tables via `v02.py..v33.py`)  
 **Scope:** Implementation audit, target hybrid cloud + optional local agent architecture, technology evaluation, and hosting recommendation. **No production config or database migration is executed in PR #103.**
 
+> **Historical architecture snapshot:** This audit's main/schema-v33 coupling claims describe the PR #103-era baseline, not current code. The current schema is v38; see `STATE_MIGRATIONS.md`, `TESTING.md`, and `COMPLETION_LEDGER.md`. No target infrastructure or production deployment is evidenced by this historical design document.
+
 ---
 
 ## 1. Executive Summary of Codebase Audit

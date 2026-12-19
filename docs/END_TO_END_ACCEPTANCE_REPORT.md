@@ -2,7 +2,9 @@
 
 **Branch:** `arena/9f34c88e-ai-earn` (from `main` `d2d4e893e0269216df82b725de6f0c659731abb6`)  
 **Schema Version:** v33 (`LATEST_SCHEMA_VERSION = 33`, `78` state tables + `4` auth tables = `82` tables, `76` PostgreSQL `FORCE ROW LEVEL SECURITY` tenant tables)  
-**Status:** Controlled staging & local-first workflows **PASS** (`ready_for_controlled_staging_soak: true`); public production launch and live payments remain gated (`ready_for_public_launch: false`, `live_blocked: true`).
+**Status at the historical schema-v33 snapshot:** Controlled staging & local-first workflows **PASS** (`ready_for_controlled_staging_soak: true`); public production launch and live payments remain gated (`ready_for_public_launch: false`, `live_blocked: true`).
+
+> **Historical evidence warning:** This report's branch, schema, and readiness results are not current. The fetched `origin/main` is schema v38; the local worktree is dirty. See `TESTING.md` and `COMPLETION_LEDGER.md` for current local validation and limitations. A readiness result is not a live deployment or external acceptance.
 
 ---
 

@@ -29,6 +29,7 @@ from typing import Any, Callable
 
 from .base import ConnectorError, _connector_id, _owner_id
 from .errors import normalize_error
+from .safe_http import open_request
 from .throttle import Throttle
 
 _MAX_RESPONSE_BYTES = 262_144  # 256 KB strict cap
@@ -75,10 +76,8 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def _default_public_opener(request: urllib.request.Request, *, timeout: int = _HTTP_TIMEOUT_SECONDS) -> Any:
-    return urllib.request.build_opener(
-        urllib.request.ProxyHandler({}),
-        _NoRedirectHandler(),
-    ).open(request, timeout=timeout)
+    """Fetch without proxies/redirects and pin the validated DNS result to the socket."""
+    return open_request(request, timeout=timeout)
 
 
 def _strip_control(text: str, *, allow_newlines: bool = False) -> str:

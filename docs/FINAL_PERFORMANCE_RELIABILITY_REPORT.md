@@ -3,7 +3,9 @@
 **Report date:** 2026-12-07 (UTC)
 **Candidate benchmarked locally:** `13108439613c1d027fac65d9ed59c878758bab36`
 **Code-fix commit:** `f6c48e5703607dec1a9c5374668bb738358b1553`
-**Status:** **Controlled local benchmark PASS; production performance/reliability acceptance NOT VERIFIED.**
+**Status at that snapshot:** **Controlled local benchmark PASS; production performance/reliability acceptance NOT VERIFIED.**
+
+> **Historical evidence warning:** The measurements and schema-v33 release-gate output below belong to the dated candidate SHA named above; they are not the current dirty worktree, a live staging/production benchmark, or an SLO. Current local validation and limits are in [`TESTING.md`](TESTING.md) and [`COMPLETION_LEDGER.md`](COMPLETION_LEDGER.md). No production performance or reliability acceptance is claimed.
 
 ## Evidence and limits
 

@@ -6,7 +6,9 @@
 **Pre-change baseline:** `59679c7226862ec38494af7b43b9bb165c1e2ac0`
 **Code-fix commit:** `f6c48e5703607dec1a9c5374668bb738358b1553`
 **Current PR/test candidate:** `64a97f81593a77ba8c783dca6e24f36946702c15`
-**Status:** Two reproduced defects are fixed with regression coverage; all configured GitHub CI checks passed on the current candidate. PR #122 remains open with human review absent. This targeted source audit is not an independent penetration test or final launch approval.
+**Status at that candidate snapshot:** Two reproduced defects were fixed with regression coverage; all configured GitHub CI checks passed on the tested candidate. PR #122 was open with human review absent. This targeted source audit is not an independent penetration test or final launch approval.
+
+> **Historical evidence warning:** The branch, PR, CI, and test claims below are dated candidate evidence, not current checkout validation. See `TESTING.md` and `COMPLETION_LEDGER.md` for current local evidence and remaining gates.
 
 ## Executive summary
 

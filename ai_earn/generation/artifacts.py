@@ -26,6 +26,8 @@ returns content to a caller who is not the owner (enforced one level up in
 from __future__ import annotations
 
 import hashlib
+import hmac
+import json
 import posixpath
 from dataclasses import dataclass, field
 from typing import Iterable, Mapping
@@ -37,6 +39,7 @@ __all__ = [
     "ArtifactRecord",
     "GeneratedArtifactStoreError",
     "GeneratedArtifacts",
+    "GeneratedAttemptArtifacts",
     "LANGUAGE_BY_EXTENSION",
     "MANIFEST_NAME",
     "MAX_READ_BYTES",
@@ -304,6 +307,157 @@ class GeneratedArtifacts:
             owner_id, self._ref_for(owner_id, generation_id, MANIFEST_NAME)
         )
         return removed
+
+
+class GeneratedAttemptArtifacts:
+    """Immutable owner-scoped snapshots for each durable generation attempt.
+
+    The current generation namespace is intentionally overwritten by later
+    repairs so preview routes show the latest candidate. The lifecycle audit also
+    needs the exact bytes each build tested, so attempts live under a separate
+    immutable namespace and have their own verified manifest.
+    """
+
+    def __init__(self, store: object) -> None:
+        self._store = store
+
+    @staticmethod
+    def namespace(owner_id: str, generation_id: str, attempt_number: int) -> str:
+        for value, label in ((owner_id, "owner"), (generation_id, "generation")):
+            if (
+                not isinstance(value, str)
+                or len(value) != 32
+                or any(char not in "0123456789abcdef" for char in value)
+            ):
+                raise GeneratedArtifactStoreError(f"Invalid {label} identifier.")
+        if type(attempt_number) is not int or not 1 <= attempt_number <= 10:
+            raise GeneratedArtifactStoreError("Invalid generation attempt number.")
+        return f"generations/{generation_id}/attempts/{attempt_number}"
+
+    @staticmethod
+    def digest(owner_id: str, generation_id: str, files: Mapping[str, bytes]) -> str:
+        rows: list[dict[str, str | int]] = []
+        for raw_path, payload in files.items():
+            path = validate_path(raw_path)
+            if not isinstance(payload, (bytes, bytearray)):
+                raise GeneratedArtifactStoreError(f"Generated file {path} is not bytes.")
+            data = bytes(payload)
+            rows.append({"path": path, "size": len(data), "sha256": _sha256(data)})
+        rows.sort(key=lambda item: str(item["path"]))
+        body = json.dumps(
+            {"owner_id": owner_id, "generation_id": generation_id, "files": rows},
+            ensure_ascii=True,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        return _sha256(body.encode("utf-8"))
+
+    def _manifest_ref(self, owner_id: str, generation_id: str, attempt_number: int) -> str:
+        return self._store.ref_for(  # type: ignore[attr-defined]
+            owner_id,
+            self.namespace(owner_id, generation_id, attempt_number),
+            MANIFEST_NAME,
+        )
+
+    def store_attempt(
+        self,
+        *,
+        owner_id: str,
+        generation_id: str,
+        attempt_number: int,
+        files: Mapping[str, bytes],
+    ) -> str:
+        """Write an attempt manifest last; an existing attempt cannot be replaced."""
+        namespace = self.namespace(owner_id, generation_id, attempt_number)
+        records: list[ArtifactRecord] = []
+        normalized: dict[str, bytes] = {}
+        for raw_path, payload in files.items():
+            path = validate_path(raw_path)
+            if not isinstance(payload, (bytes, bytearray)):
+                raise GeneratedArtifactStoreError(f"Generated file {path} is not bytes.")
+            data = bytes(payload)
+            normalized[path] = data
+            records.append(ArtifactRecord(path=path, size=len(data), sha256=_sha256(data)))
+        if not records:
+            raise GeneratedArtifactStoreError("A generation attempt must include at least one file.")
+        records.sort(key=lambda record: record.path)
+        digest = self.digest(owner_id, generation_id, normalized)
+        manifest_ref = self._manifest_ref(owner_id, generation_id, attempt_number)
+        if self._store.exists(owner_id, manifest_ref):  # type: ignore[attr-defined]
+            stored, stored_digest = self.read_attempt(
+                owner_id=owner_id, generation_id=generation_id, attempt_number=attempt_number
+            )
+            if not hmac.compare_digest(stored_digest, digest) or stored != normalized:
+                raise GeneratedArtifactStoreError("A persisted generation attempt is immutable.")
+            return digest
+
+        refs: dict[str, str] = {}
+        for record in records:
+            refs[record.path] = self._store.put_bytes(  # type: ignore[attr-defined]
+                owner_id, namespace, _flat_name(record.path), normalized[record.path]
+            )
+        payload = json.dumps(
+            {
+                "generation_id": generation_id,
+                "attempt_number": attempt_number,
+                "files": [
+                    {
+                        "path": record.path,
+                        "size": record.size,
+                        "sha256": record.sha256,
+                        "ref": refs[record.path],
+                    }
+                    for record in records
+                ],
+            },
+            ensure_ascii=True,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        self._store.put_bytes(owner_id, namespace, MANIFEST_NAME, payload)  # type: ignore[attr-defined]
+        return digest
+
+    def read_attempt(
+        self, *, owner_id: str, generation_id: str, attempt_number: int
+    ) -> tuple[dict[str, bytes], str]:
+        """Read and hash-check an immutable attempt snapshot."""
+        try:
+            raw = self._store.get_bytes(  # type: ignore[attr-defined]
+                owner_id, self._manifest_ref(owner_id, generation_id, attempt_number)
+            )
+            parsed = json.loads(raw.decode("utf-8"))
+            if (
+                not isinstance(parsed, dict)
+                or set(parsed) != {"generation_id", "attempt_number", "files"}
+                or parsed["generation_id"] != generation_id
+                or type(parsed["attempt_number"]) is not int
+                or parsed["attempt_number"] != attempt_number
+                or not isinstance(parsed["files"], list)
+                or not parsed["files"]
+            ):
+                raise ValueError("attempt manifest binding is invalid")
+            files: dict[str, bytes] = {}
+            for entry in parsed["files"]:
+                if not isinstance(entry, dict) or set(entry) != {"path", "size", "sha256", "ref"}:
+                    raise ValueError("attempt manifest entry is invalid")
+                path = validate_path(entry["path"])
+                ref = str(entry["ref"])
+                if path in files or not ref:
+                    raise ValueError("attempt manifest path is duplicated or has no ref")
+                data = self._store.get_bytes(owner_id, ref)  # type: ignore[attr-defined]
+                if (
+                    type(entry["size"]) is not int
+                    or entry["size"] != len(data)
+                    or not isinstance(entry["sha256"], str)
+                    or not hmac.compare_digest(entry["sha256"], _sha256(data))
+                ):
+                    raise ValueError("attempt file does not match its manifest")
+                files[path] = data
+        except GeneratedArtifactStoreError:
+            raise
+        except Exception as exc:
+            raise GeneratedArtifactStoreError("The persisted generation attempt could not be verified.") from exc
+        return files, self.digest(owner_id, generation_id, files)
 
 
 def _flat_name(path: str) -> str:

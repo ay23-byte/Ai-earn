@@ -2,7 +2,9 @@
 
 **Audit date:** 2026-11-21  
 **Audited base:** `main` at PR #61 merge commit `df5d147f7aa9aef05f94be9ebcbc67cdf0a47abd` (schema v30)  
-**Purpose:** establish one current, evidence-based release checkpoint after Phase 3. This report does not override historical phase records or authorize live payments.
+**Purpose:** establish an evidence-based release checkpoint after Phase 3. This report does not override historical phase records or authorize live payments.
+
+> **Historical audit warning:** This 2026-11-21/schema-v30 review is superseded for current branch, schema, test totals, and release posture. See `TESTING.md` and `COMPLETION_LEDGER.md` for current local evidence and limitations; no current deployment or external acceptance is established by this report.
 
 ## Executive decision
 

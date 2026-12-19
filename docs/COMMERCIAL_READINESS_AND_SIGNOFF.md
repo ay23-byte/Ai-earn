@@ -4,17 +4,19 @@
 **Baseline:** `main` post-PR #120 (`082d34381aece63ca85497070c4eebfb25a37759`) + branch `arena/ae75ae92-ai-earn`  
 **Schema:** `v33` (`LATEST_SCHEMA_VERSION = 33`, `82` tables, `76` PostgreSQL `FORCE ROW LEVEL SECURITY` tenant tables)
 
-This document consolidates the **Phases A–E** acceptance program, clearly separating **automated/in-repo verification (complete)** from **external/physical human sign-off gates (pending operator execution)**.
+> **Historical baseline warning:** The PR #120 / schema-v33 / PR #122 status below is a dated snapshot, not the current branch or release posture. Fetched `origin/main` is `17163c5a737122764967e16ffc7684bde0467fa7` (schema v38); the local worktree is dirty at `7d1dd9893af782807f38ec9e86204f96a21e2419`. Current local tests and limitations are in [`TESTING.md`](TESTING.md) and [`COMPLETION_LEDGER.md`](COMPLETION_LEDGER.md). No local gate or historical CI authorizes launch or live payments.
+
+This document consolidates the **Phases A–E** acceptance program, clearly separating **automated/in-repo verification at the recorded baseline** from **external/physical human sign-off gates (pending operator execution)**.
 
 ### Historical pre-merge candidate snapshot — 2026-12-07 (preserved; superseded below)
 
-The dated Phase A–E rows below are historical sign-off evidence, not approval for the current candidate. PR [#122](https://github.com/ay23-byte/Ai-earn/pull/122) contains follow-up rounding and CSV-export fixes and remains open at tested head `64a97f81593a77ba8c783dca6e24f36946702c15`; all configured CI, including Windows 3.11/3.13, passed, but no human review decision is recorded. The current local production gate returns `infra_provisioned=false`, `env_ready=false`, `live_blocked=true`; physical Windows/NVDA acceptance, independent pentest, real-user pilot, and human M11 sign-off remain outstanding. Do not treat this addendum or previous Phase A–E automation as commercial launch authorization.
+The dated Phase A–E rows below are historical sign-off evidence, not approval for the current candidate. At the 2026-12-07 snapshot, PR [#122](https://github.com/ay23-byte/Ai-earn/pull/122) was open at tested head `64a97f81593a77ba8c783dca6e24f36946702c15`; configured CI, including Windows 3.11/3.13, had passed, but no human review decision was recorded. The then-local production gate reported `infra_provisioned=false`, `env_ready=false`, `live_blocked=true`; physical Windows/NVDA acceptance, independent pentest, real-user pilot, and human M11 sign-off remained outstanding. Do not treat that snapshot or previous Phase A–E automation as commercial launch authorization.
 
-### Current main status after PR #122 merge
+### Historical main status after PR #122 merge (superseded)
 
-Current `main` is `9872a620d9498a261b797c1b2d732b0796fcb73b`; PR #122 is merged, and GitHub records no submitted PR reviews. Exact-SHA CI passed all six Python jobs and all three Cloud Staging workflow jobs. The Compose smoke/failover passed, but the deploy-hook job can exit successfully when `STAGING_DEPLOY_WEBHOOK` is unset, and its log was unavailable during this audit; **no remote staging deployment or sustained soak is verified**.
+At that historical checkpoint, `main` was `9872a620d9498a261b797c1b2d732b0796fcb73b`; PR #122 was merged, and GitHub recorded no submitted PR reviews. Exact-SHA CI passed all six Python jobs and all three Cloud Staging workflow jobs. The Compose smoke/failover passed, but the deploy-hook job could exit successfully when `STAGING_DEPLOY_WEBHOOK` was unset, and its log was unavailable during that audit; **no remote staging deployment or sustained soak was verified**.
 
-| Gate | Current status |
+| Gate | Status at that historical checkpoint |
 |---|---|
 | Controlled staging | `ready_for_controlled_staging_soak: true` (readiness only); remote deployment/soak not verified |
 | Public launch | `ready_for_public_launch: false` |
@@ -48,7 +50,7 @@ Once managed PostgreSQL 16+, KMS-encrypted S3, and TLS 1.2/1.3 ingress (`deploy/
 # 1. Fail-closed config & live infrastructure connectivity probe (Postgres + S3)
 python -m ai_earn.cloud_api preflight --check-infra
 
-# 2. Idempotent v33 schema + FORCE ROW LEVEL SECURITY migration (admin DSN)
+# 2. Idempotent current-schema (v38) + FORCE ROW LEVEL SECURITY migration (admin DSN)
 python -m ai_earn.cloud_api migrate
 
 # 3. Verify PITR archive_mode + full pg_dump/restore table/RLS parity (disposable DB)

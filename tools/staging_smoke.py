@@ -4,58 +4,30 @@
 from __future__ import annotations
 
 import argparse
-from http.cookiejar import CookieJar
 import json
 import secrets
 import sys
 import time
 from typing import Any
-from urllib.error import HTTPError
-from urllib.request import HTTPCookieProcessor, Request, build_opener
 
-
-def _request_json(
-    opener: Any,
-    method: str,
-    url: str,
-    *,
-    payload: dict[str, Any] | None = None,
-    headers: dict[str, str] | None = None,
-) -> tuple[int, dict[str, Any]]:
-    data = None if payload is None else json.dumps(payload).encode("utf-8")
-    req_headers = dict(headers or {})
-    if data is not None:
-        req_headers.setdefault("Content-Type", "application/json")
-    req = Request(url, data=data, method=method, headers=req_headers)
-    try:
-        with opener.open(req, timeout=15) as resp:
-            raw = resp.read().decode("utf-8")
-            return resp.status, json.loads(raw)
-    except HTTPError as exc:
-        raw = exc.read().decode("utf-8", errors="replace")
-        try:
-            body = json.loads(raw)
-        except Exception:
-            body = {"raw": raw}
-        return exc.code, body
-
-
-def _request_bytes(opener: Any, url: str) -> tuple[int, bytes]:
-    req = Request(url, method="GET")
-    try:
-        with opener.open(req, timeout=15) as resp:
-            return resp.status, resp.read()
-    except HTTPError as exc:
-        return exc.code, exc.read()
+from tools.staging_http import (
+    build_staging_opener,
+    origin_from_staging_base_url,
+    request_bytes as _request_bytes,
+    request_json as _request_json,
+    validate_staging_base_url,
+    validate_staging_origin,
+)
 
 
 def run_smoke(base_url: str, *, origin: str | None = None) -> dict[str, Any]:
-    base = base_url.rstrip("/")
-    eff_origin = (origin or base).rstrip("/")
+    base = validate_staging_base_url(base_url)
+    eff_origin = validate_staging_origin(origin) if origin is not None else origin_from_staging_base_url(base)
 
-    # 1. Health & readiness checks + security headers
-    opener_a = build_opener(HTTPCookieProcessor(CookieJar()))
-    opener_b = build_opener(HTTPCookieProcessor(CookieJar()))
+    # This operator-run disposable-staging client ignores ambient proxies and
+    # refuses redirects; it is not the runtime outbound transport.
+    opener_a = build_staging_opener()
+    opener_b = build_staging_opener()
 
     st, hz = _request_json(opener_a, "GET", f"{base}/healthz")
     assert st == 200 and hz["ok"] is True, f"/healthz failed: {st} {hz}"

@@ -1,6 +1,7 @@
 .git
 .gitignore
 .github
+node_modules/
 .env
 .env.*
 *.sqlite3

@@ -8,7 +8,9 @@ import os
 from pathlib import Path
 import socket
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 from ai_earn.__main__ import main as ai_earn_cli
@@ -153,6 +155,97 @@ class TestLocalAgentSandboxing(unittest.TestCase):
         out = executor.execute("ollama_inference", {"model": "llama3.2", "prompt": "Summarize brief"})
         self.assertEqual(out["response"], "local draft summary")
         self.assertEqual(seen[0][0], "http://127.0.0.1:11434")
+
+    def test_ollama_transport_uses_real_loopback_http_and_rejects_http_errors(self) -> None:
+        class _OllamaHandler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802 - required by BaseHTTPRequestHandler
+                length = int(self.headers.get("Content-Length") or 0)
+                request_body = json.loads(self.rfile.read(length).decode("utf-8"))
+                self.server.requests.append((self.path, request_body))  # type: ignore[attr-defined]
+                if self.server.response_status == 200:  # type: ignore[attr-defined]
+                    payload = {"model": "llama3.2", "response": "real local response"}
+                else:
+                    payload = {"error": "local model unavailable"}
+                raw = json.dumps(payload).encode("utf-8")
+                self.send_response(self.server.response_status)  # type: ignore[attr-defined]
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, _fmt: str, *_args: object) -> None:
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _OllamaHandler)
+        server.daemon_threads = True
+        server.requests = []  # type: ignore[attr-defined]
+        server.response_status = 200  # type: ignore[attr-defined]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            executor = LocalAgentExecutor(
+                ollama_url=f"http://127.0.0.1:{server.server_port}"
+            )
+            result = executor.execute(
+                "ollama_inference", {"model": "llama3.2", "prompt": "Summarize this brief"}
+            )
+            self.assertEqual(result["response"], "real local response")
+            self.assertEqual(server.requests[0][0], "/api/generate")  # type: ignore[attr-defined]
+            self.assertEqual(server.requests[0][1]["prompt"], "Summarize this brief")  # type: ignore[attr-defined]
+
+            server.response_status = 503  # type: ignore[attr-defined]
+            with self.assertRaisesRegex(LocalAgentClientError, "HTTP 503"):
+                executor.execute("ollama_inference", {"model": "llama3.2", "prompt": "retry"})
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_cloud_agent_client_does_not_follow_redirects(self) -> None:
+        class _CloudHandler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802 - required by BaseHTTPRequestHandler
+                self.server.requests.append((self.command, self.path, self.headers.get("Authorization")))  # type: ignore[attr-defined]
+                raw = json.dumps({"ok": False, "error": {"code": "redirect_refused"}}).encode("utf-8")
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/redirect-target")
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self) -> None:  # noqa: N802 - required by BaseHTTPRequestHandler
+                self.server.requests.append((self.command, self.path, self.headers.get("Authorization")))  # type: ignore[attr-defined]
+                raw = b'{"ok":true}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, _fmt: str, *_args: object) -> None:
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _CloudHandler)
+        server.daemon_threads = True
+        server.requests = []  # type: ignore[attr-defined]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            client = LocalAgentClient(
+                f"http://127.0.0.1:{server.server_port}",
+                agent_token="disposable-test-agent-token",
+                allow_insecure_http=True,
+            )
+            status, body = client._call("POST", "/api/v1/agent/jobs/poll", payload={})
+            self.assertEqual(status, 302)
+            self.assertEqual(body["error"]["code"], "redirect_refused")
+            self.assertEqual(
+                server.requests,  # type: ignore[attr-defined]
+                [("POST", "/api/v1/agent/jobs/poll", "Bearer disposable-test-agent-token")],
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
 
     def test_postgres_rls_and_runtime_grants_present(self) -> None:
         rls_sql = "\n".join(_POSTGRES_AGENT_RLS)

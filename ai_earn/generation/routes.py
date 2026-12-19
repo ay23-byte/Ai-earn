@@ -157,9 +157,9 @@ class GenerationRoutes:
         generation_mode = self._provided_mode(mode)
 
         max_attempts = values.get("max_repair_attempts", 3)
-        if type(max_attempts) is not int or not 0 <= max_attempts <= 5:
+        if type(max_attempts) is not int or not 1 <= max_attempts <= 10:
             raise GenerationRevisionNotAcknowledged(
-                "max_repair_attempts must be an integer between 0 and 5."
+                "max_repair_attempts must be an integer between 1 and 10."
             )
 
         revision_id, revision_hash = self._resolve_acknowledged_revision(

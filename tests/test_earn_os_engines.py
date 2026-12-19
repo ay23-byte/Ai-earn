@@ -416,12 +416,46 @@ class EarnOSEnginesTests(unittest.TestCase):
             orch.approve_run(self.t1, run["id"], approval_token="wrong-token")
 
         approved = orch.approve_run(self.t1, run["id"], approval_token=run["approval_token"])
-        self.assertEqual(approved["status"], "completed")
+        # Approval records consent only. No product build ran, and no execution
+        # handler exists for this agent, so the run must not claim completion.
+        self.assertEqual(approved["status"], "failed")
+        self.assertTrue(approved["output"]["approval_recorded"])
+        self.assertEqual(approved["output"]["execution_status"], "not_implemented")
+        self.assertFalse(approved["output"]["action_performed"])
+        self.assertIn("no execution handler", approved["error_detail"])
+        self.assertEqual(approved["failure_class"], "permanent")
+        self.assertFalse(approved["retryable"])
 
         # Emergency stop halts further agent dispatches
         orch.set_emergency_stop(self.t1, paused=True)
         with self.assertRaises(OrchestratorError):
             orch.dispatch_agent(self.t1, agent_name="finance_auditor")
+
+    def test_agent_catalog_and_results_disclose_non_ai_or_missing_handlers(self) -> None:
+        orch = AgentOrchestrator(self.auth, self.state)
+        catalog = {agent["agent_name"]: agent for agent in orch.list_agents()}
+        self.assertFalse(catalog["product_builder"]["execution_available"])
+        self.assertEqual(catalog["product_builder"]["execution_semantics"], "consent_only_no_action")
+        self.assertFalse(catalog["marketing_strategist"]["execution_available"])
+
+        # A catalog entry without a handler is a persisted failure, never a generic
+        # successful placeholder response.
+        with self.assertRaisesRegex(OrchestratorError, "no execution handler"):
+            orch.dispatch_agent(self.t1, agent_name="marketing_strategist", payload={"product_id": "abc"})
+        marketer = next(
+            run for run in orch.list_runs(self.t1) if run["agent_name"] == "marketing_strategist"
+        )
+        self.assertEqual(marketer["status"], "failed")
+        self.assertFalse(marketer["retryable"])
+
+        strategy = orch.dispatch_agent(
+            self.t1,
+            agent_name="product_strategy",
+            payload={"customer_problem": "Track household budget"},
+        )
+        self.assertEqual(strategy["status"], "completed")
+        self.assertEqual(strategy["output"]["generation_mode"], "deterministic_rule_based")
+        self.assertEqual(strategy["output"]["verification"], "unverified")
 
     def test_http_e2e_factory_download_and_all_new_routes(self):
         server = EarnOSHTTPServer(

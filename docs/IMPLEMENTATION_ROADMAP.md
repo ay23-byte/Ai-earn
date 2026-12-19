@@ -5,9 +5,11 @@
 **Audit:** `docs/COMPREHENSIVE_PROJECT_AUDIT.md`
 **Principles:** Verify against code; preserve hybrid local-first + Cloud PG/S3 architecture; strict tenant isolation (`owner_id` + PG RLS); strict financial verification boundaries (`live_blocked: true`); non-destructive changes; every phase backed by automated regression tests, `ruff`, and `mypy`.
 
+> **Historical roadmap snapshot:** This document preserves its 2026-11-30 branch/baseline and point-in-time phase claims. It is not a current implementation tracker. The current schema is v38; current local validation and remaining acceptance gaps are documented in [`TESTING.md`](TESTING.md) and [`COMPLETION_LEDGER.md`](COMPLETION_LEDGER.md). A local gate or test result is not deployment, production, or external-acceptance evidence.
+
 ---
 
-## Current Remediation & Hardening Phases (Phases 1–16)
+## Historical Remediation & Hardening Phases (Phases 1–16)
 
 ### Phase 1 & 2 — Backend Serialization, Exact `Decimal`/PostgreSQL Coercion & Staging Endpoints (`[COMPLETED]`)
 - **Defects addressed:**

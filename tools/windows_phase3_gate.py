@@ -89,7 +89,7 @@ _FOCUS = (
     "tests.test_phase_a_complete_integration",
 )
 _WINDOWS_AUTH = "tests.test_windows_auth.WindowsAuthenticationTests."
-# Explicitly POSIX-specific or optional-cloud-dependency tests; any newly skipped required test fails closed.
+# Explicitly POSIX-only, Linux-browser-only, or optional-cloud tests; any newly skipped required test fails closed.
 _ALLOWED_FOCUS_SKIPS = frozenset({
     "tests.test_state_storage.StateStorageTests.test_unsafe_parent_and_symlink_refused",
     "tests.test_state_authorization.StateAuthorizationTests.test_same_database_hard_link_is_refused",
@@ -112,6 +112,10 @@ _ALLOWED_FOCUS_SKIPS = frozenset({
     "tests.test_pr120_cloud_decimal_origin_ux.CloudApiDecimalAndOriginTests.test_frontend_ux_fixes_present",
     "tests.test_pr121_e2e_journeys_and_schema_parity.Phases5To8CloudE2EJourneysTests.test_full_business_finance_ai_worker_agent_and_isolation_journeys",
     "tests.test_phase_a_complete_integration.CloudFastAPICompleteIntegrationTests.test_cloud_api_auth_recovery_crm_settlement_and_isolation",
+    "tests.test_pr7_dashboard_e2e.DashboardPR7HTTPEndToEndTests.test_agent_dispatch_consent_and_persisted_failure_in_rendered_dashboard",
+    "tests.test_frontend_spa.FrontendSPAStructureTests.test_csv_download_escapes_formula_injection_and_csv_syntax",
+    "tests.test_frontend_spa.FrontendSPAStructureTests.test_qa_preview_browser_results_do_not_publish_or_reopen_stale_views",
+    "tests.test_frontend_spa.FrontendSPAStructureTests.test_customer_csv_import_reuses_key_for_same_retry_payload",
 })
 
 

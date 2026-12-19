@@ -3,10 +3,13 @@
 **Spec**: `spec.md` · **Plan**: `plan.md` · **Contracts**: `contracts/api.md`
 **Base**: `04bc2a9` · **Branch**: `arena/47701250-ai-earn`
 
-**No task starts until these corrections are reviewed and the reviewer authorises implementation.**
+**M2 approval/status**: Product owner explicitly approved M2 implementation in the current session. Approval
+is recorded in `spec.md`; M2 T067–T078 and the local acceptance gate are complete on the active branch. The M1
+tasks below are retained as the prior milestone's historical plan/evidence; their earlier approval gate does not
+block this approved M2 work.
 
 Split per **D2 (resolved)**: **PR A = Phases A–D** (engine, no public surface) · **PR B = Phases E–H** (surface,
-preview, API, docs). M1 is complete only when both are merged and `spec.md` §13 passes (FR-039).
+preview, API, docs). M1 completion criteria remain historical and separate from M2 acceptance.
 
 Every task names the test that must fail first. "Done" means that test exists and is green.
 
@@ -306,8 +309,9 @@ error types, real artifact content and diffs, and a sandboxed preview.
 - **`mode: simulated` ≠ AI generation of the owner's product.** It means a stub provider produced
   the output as a pipeline demonstration.
 - **External mode is UNVERIFIED LIVE.** No run against a live paid provider is recorded here.
-- **M2 unified lifecycle is NOT_IMPLEMENTED**, as is marketplace publishing and any external
-  deploy, spend, or payment activation.
+- **At the M1 review snapshot, M2 unified lifecycle was NOT_IMPLEMENTED**; it is now implemented and locally
+  accepted under the M2 section below. Marketplace publishing and any external deploy, spend, or payment
+  activation remain out of scope.
 
 Per FR-039, M1 is **not** complete until PR B merges and `spec.md` §13 A1–A9 pass end to end.
 
@@ -385,3 +389,69 @@ a lower attempt number is still free**, so the final row count can legitimately 
 rows for cap 5). The tests therefore assert the **bound** (`rows <= cap`) plus report/storage agreement, not an
 exact quota — asserting equality would have made a correct allocator fail intermittently. The one-way property
 that matters, "never more than the cap", holds in every run.
+
+# M2 — Unified durable product lifecycle (approved; implementation complete for local acceptance)
+
+**Approval**: Product owner approved M2 implementation in the current session. Recorded above and in `spec.md`.
+**Status**: Complete for the local M2 acceptance gate. T067–T078 are implemented and verified on the active
+branch. The full suite passed **1,747 tests (53 skipped)**; focused lifecycle/migration/parity passed **37 tests**;
+focused M1 generation/specification/factory regression passed **277 tests (3 skipped)**. Ruff passed across
+`ai_earn tests tools`; default mypy passed on 247 source files and the two configured strict scopes passed on 61
+and 30 files. `compileall` passed and `pip-audit -r requirements-dev.txt` found no known vulnerabilities.
+After the generated capability-matrix update, the generation acceptance suite passed **22 tests**. The phase-5
+release gate passed (schema v39: 90 state tables, 88 RLS tables, 4 auth tables; 113 required artifacts);
+security verification passed **12/12** and the repository security scan passed.
+PostgreSQL integration was explicitly skipped because no DSN is configured; schema/RLS derivation parity passed,
+but this is not live PostgreSQL evidence. The cross-platform CI matrix and external pentest were not run here.
+
+**Required flow**: `IDEA → REQUIREMENTS → SPECIFICATION → FIT_EVALUATED → FIT_ACKNOWLEDGED →
+GENERATION_QUEUED → GENERATING → BUILT → TESTED → [REPAIRING → BUILT → TESTED]* → PREVIEW_READY →
+OWNER_RELEASE_APPROVED`; terminal states are `REJECTED`, `FAILED`, and `CANCELLED`.
+
+- **T066** [x] Record the explicit M2 approval and active status in the Feature 004 spec and tasks before any
+  M2 implementation. Evidence: this status block and the M2 status in `spec.md`.
+- **T067** [x] 🧪 Add exhaustive transition-graph tests: every allowed edge succeeds; every disallowed edge and
+  terminal-state mutation fails without changing the snapshot or event count. 🔒
+- **T068** [x] Implement the lifecycle service over v39 persistence: create an IDEA lifecycle, owner-scoped reads,
+  atomic snapshot + append-only event writes, allow-listed transitions, request-hash/idempotency handling,
+  and typed conflicts. Keep event sequence/version and repair counters consistent under concurrency. 🔒
+- **T069** [x] Integrate `IDEA → REQUIREMENTS → SPECIFICATION` with the existing owner-scoped idea and
+  revision-bound specification services; refuse foreign, stale, or mismatched source records. 🧪
+- **T070** [x] Integrate `FIT_EVALUATED → FIT_ACKNOWLEDGED` with the existing fit evaluator/acknowledgment. Prove
+  acknowledgment is bound to the exact current revision ID and hash; stale-revision replay is refused. 🔒
+- **T071** [x] Integrate `GENERATION_QUEUED → GENERATING → BUILT → TESTED` with durable generation/factory work.
+  Lifecycle transitions must follow persisted worker, build, attempt, QA, package and revision evidence, never
+  a caller-supplied success flag. Exercise worker completion, cancellation, and restart boundaries. 🧪🔒
+- **T072** [x] Implement durable bounded repair integration. Persist and enforce the lifecycle repair budget,
+  sequence each repair through `REPAIRING → BUILT → TESTED`, record outcomes/refusals, and prove no repair runs
+  or transition advances beyond the cap. Do not derive sequence from the two-entry QA history. 🧪🔒
+- **T073** [x] Implement `TESTED → PREVIEW_READY` only from passing server QA and a stored, hash-verified artifact
+  package/preview binding for the exact revision. Prove failed, missing, stale, or cross-owner evidence cannot
+  reach readiness. 🧪🔒
+- **T074** [x] Implement `PREVIEW_READY → OWNER_RELEASE_APPROVED` as an explicit, idempotent owner action bound to
+  the exact revision ID/hash and artifact SHA-256; reject substituted or stale evidence and make approval
+  terminal. 🧪🔒
+- **T075** [x] Add owner-authenticated lifecycle API routes and contract tests using the existing workspace envelope,
+  status/error dispatcher, and server-resolved owner. Cover create/read/history, requirements/spec/fit actions,
+  generation/repair outcomes, preview readiness, release approval, rejection/cancellation, and cross-owner 404.
+  No generic route may bypass lifecycle evidence guards. 🔒
+- **T076** [x] Add restart recovery/reconciliation tests for every nonterminal state. Recovery must be idempotent,
+  use persisted lifecycle plus generation/factory/job evidence, repair interrupted transitions safely, and
+  record terminal failure/cancellation without inventing success. 🧪🔒
+- **T077** [x] Complete SQLite/PostgreSQL v39 parity: translate both lifecycle tables/indexes/constraints, apply
+  owner RLS, update strict table-count/schema expectations, and test schema build plus live PostgreSQL where
+  configured (unconfigured PostgreSQL is an explicit skip, not a pass). 🔒
+- **T078** [x] Add end-to-end lifecycle journeys for the specified happy path, one bounded repair cycle, exhausted
+  repair budget, rejection, failure, cancellation, stale fit acknowledgment, wrong artifact approval, owner
+  isolation, and process restart. Run lifecycle, migration, parity, existing M1 generation/factory, full test,
+  static-analysis, and security gates; report exact results and skips. 🧪🔒
+
+**M2 acceptance gate result: PASS (local acceptance)**. T067–T078 passed with no weakened existing tests or
+owner/revision/package checks. The explicit unconfigured-PostgreSQL skip is recorded above; no live PostgreSQL,
+cross-platform CI, or external pentest result is claimed.
+
+### Subsequent focused lifecycle/migration recheck (dirty active worktree)
+
+`PYTHONPATH=. python3 -m unittest -v tests.test_product_lifecycle tests.test_state_migration_v37 tests.test_state_migration_v38 tests.test_state_migration_v39` ran **42 tests, OK, no skips** in 64.992 seconds. This confirms the current local lifecycle and v37–v39 migration tests only; it is not a full-suite, PostgreSQL, cross-platform, or exact-SHA CI result.
+
+The historical full-suite counts are not a current total: the Feature 004 T065 PR-B snapshot records 1,658/53 skipped; the later M2 note records 1,747/53 skipped; `docs/COMPLETION_LEDGER.md` has a separate 1,727/53 skipped snapshot. They describe different dirty revisions and were not reconciled by this focused recheck. Do not select or repeat any of them as a current full-suite count.

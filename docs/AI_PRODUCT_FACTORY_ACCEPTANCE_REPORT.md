@@ -1,8 +1,12 @@
 # AI Product Factory End-to-End Acceptance Report
 
-**Assessment date:** 2026-12-10 (UTC) · **Initial baseline:** `6d912464bc1f6fb17eb9c91045fded3a11fc1ef8` · **Active branch base:** `ca174c122a1c667c9643f7da355055be9856d386`<br>
+**Assessment date:** 2026-12-10 (UTC; historical acceptance snapshot) · **Initial baseline:** `6d912464bc1f6fb17eb9c91045fded3a11fc1ef8` · **Active branch base at assessment:** `ca174c122a1c667c9643f7da355055be9856d386`<br>
 **Scope:** Verification of the user's 16-point AI Product Factory acceptance list across local implementation, automated tests, and mock integrations.<br>
-**Overall status:** **IMPLEMENTED FOR THE LOCAL/OFFLINE ACCEPTANCE SCOPE — all 16 user-provided points are mapped below and backed by repository evidence. This does not certify live provider operations, production deployment, or public-launch readiness.**
+**Overall status at the assessment snapshot:** **IMPLEMENTED FOR THE LOCAL/OFFLINE ACCEPTANCE SCOPE — all 16 user-provided points are mapped below and backed by repository evidence. This does not certify live provider operations, production deployment, or public-launch readiness.**
+
+> **Prior pre-PR-146 reconciliation note (historical snapshot; repository-ref statement superseded below):** This report preserves its 2026-12-10 acceptance evidence and test counts. At that checkpoint, Feature 006 candidate `8774495c47c9d22ad53db94b6091958f4fa20797` and fetched `origin/main` were at schema v38; the mixed local worktree's v39 and worker-backup changes had 11 focused local tests and no exact-SHA CI. That note does not alter the dated 16-point acceptance scope.
+>
+> **Post-merge repository-status addendum — session date 2026-12-11; raw GitHub metadata 2026-12-18:** PR #145 merged at `4baf1881798d1424c71fe21fc61f4831f6067c63`; PR #146 merged at `01d679e27ea3b7ca13f952780785f7d46ee32045` and remote `main` now points to that merge commit. The GitHub merge timestamps postdate the supplied session date and remain unresolved. P0.3's defined schema-v39/SQLite worker-file-backup scope is now merged, but no coordinated multi-store backup or real-data restore is established. Post-merge Cloud Staging run `50314777576` succeeded, with actual deployment unconfirmed; Python run `50314777519` completed success on the merge SHA with all six jobs passing, including the Windows Python 3.13 strict gate. Windows conditional skips and the reported duration/timestamp discrepancy are recorded in `MAIN_CI_EVIDENCE.md`. This repository-status update does not revise or broaden the report's 2026-12-10 acceptance tests, nor does it establish live provider operations, deployment, or launch readiness. See [`MAIN_CI_EVIDENCE.md`](MAIN_CI_EVIDENCE.md), [`STATE_MIGRATIONS.md`](STATE_MIGRATIONS.md), and [`COMPLETION_LEDGER.md`](COMPLETION_LEDGER.md).
 
 **Definition-of-done source:** The 16 criteria below are the user's authoritative acceptance list. The repository's 30-check A–F matrix and eight-phase plan are retained later as supplementary repository evidence, not substituted for these 16 points.
 
@@ -202,5 +206,4 @@ addendum states what the gate now enforces and what remains unproven.
   was made in this work and none is claimed.
 - **Browser-driven verification — SKIP, unchanged.** The gate was exercised over HTTP (including the
   acknowledge route in the eight-format lifecycle test), but no real browser journey was run.
-- No schema migration was added; `LATEST_SCHEMA_VERSION` remains 37 and the v37 event vocabulary from PR #140
-  supplies `fit_acknowledged`.
+- For the fit-acknowledgment change in this dated acceptance snapshot, no schema migration was added; at that checkpoint `LATEST_SCHEMA_VERSION` was 37 and the v37 event vocabulary supplied `fit_acknowledged`. A later v38 migration added generation and attempt-ledger tables; see [`STATE_MIGRATIONS.md`](STATE_MIGRATIONS.md) for the current schema chain.

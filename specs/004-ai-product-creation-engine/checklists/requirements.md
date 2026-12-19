@@ -93,7 +93,7 @@ Review gate. An item is checked only when an artifact **evidences** it.
 - [x] Simulated output described as pipeline evidence, not product quality
 - [x] Passing CI is not presented as viability
 - [x] External-provider paths marked unverified unless a test proves them
-- [x] M2 marked `NOT_IMPLEMENTED`
+- [x] At the M1 review snapshot, M2 was marked `NOT_IMPLEMENTED`; current M2 implementation and acceptance status are recorded separately in `tasks.md`.
 - [x] PostgreSQL-only concurrency tests required to **skip visibly**, not to pass silently
 - [x] Postgres backup asymmetry recorded as a gap rather than implied parity
 - [x] "M1 complete" explicitly gated on both PRs plus §13

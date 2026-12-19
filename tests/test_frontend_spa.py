@@ -260,19 +260,26 @@ const assert = require("assert");
 const source = fs.readFileSync(process.argv[1], "utf8");
 const guardStart = source.indexOf("function qaStudioViewIsCurrent(");
 const guardEnd = source.indexOf("function qaPreviewDocument(", guardStart);
+const evidenceStart = source.indexOf("function qaBrowserEvidenceBinding(");
+const evidenceEnd = source.indexOf("function qaRenderHumanReview(", evidenceStart);
 const runStart = source.indexOf("async function runProductPreviewBrowserChecks(");
 const runEnd = source.indexOf("async function qaGetAiAdvice(", runStart);
-if (guardStart < 0 || guardEnd < 0 || runStart < 0 || runEnd < 0) throw new Error("QA preview guard functions not found");
+if (guardStart < 0 || guardEnd < 0 || evidenceStart < 0 || evidenceEnd < 0 || runStart < 0 || runEnd < 0) throw new Error("QA preview guard functions not found");
 const required = ["browser_console_errors", "browser_interactions", "browser_accessibility", "browser_responsiveness", "browser_navigation", "browser_performance"];
-const checks = required.map((id) => ({ id, status: "passed" }));
+const checks = required.map((id) => ({ id, status: "passed", evidence: "Synthetic browser evidence.", failure_details: "" }));
 function setup() {
   let deliverResults;
   let resolveApi;
-  const model = { product_type: "website_asset" };
+  const model = {
+    product_type: "website_asset",
+    specification_revision_id: "revision-1",
+    specification_revision_hash: "a".repeat(64),
+    qa_report: { package_sha256: "b".repeat(64) },
+  };
   const frame = { dataset: { qaChannel: "channel-1", qaReady: "true" }, contentWindow: { postMessage() {} } };
   const host = { dataset: { viewport: "desktop" }, querySelector: () => frame };
   const studio = { hidden: false };
-  const state = { apiCalls: 0, opened: [], toasts: [], refreshes: 0 };
+  const state = { apiCalls: 0, postBody: null, opened: [], toasts: [], refreshes: 0 };
   const context = {
     qaStudioOpenGeneration: 7,
     activeProductQa: model,
@@ -281,13 +288,20 @@ function setup() {
     $: (id) => id === "productQaPreview" ? host : id === "productQaStudio" ? studio : null,
     qaWaitForPreviewReady: async () => {},
     qaWaitForBrowserResults: () => new Promise((resolve) => { deliverResults = resolve; }),
-    apiJson: () => { state.apiCalls += 1; return new Promise((resolve) => { resolveApi = resolve; }); },
+    apiJson: (_path, options = {}) => {
+      state.apiCalls += 1;
+      if (options.method === "POST") {
+        state.postBody = JSON.parse(options.body);
+        return Promise.resolve({ ok: true });
+      }
+      return new Promise((resolve) => { resolveApi = resolve; });
+    },
     liveIdempotencyKey: () => "idempotency",
     showToast: (message) => state.toasts.push(message),
     openProductQaStudio: async (jobId) => { state.opened.push(jobId); },
     refreshEarnOsEngines: async () => { state.refreshes += 1; },
   };
-  vm.runInNewContext(`${source.slice(guardStart, guardEnd)}\n${source.slice(runStart, runEnd)}\nglobalThis.runChecks = runProductPreviewBrowserChecks;`, context);
+  vm.runInNewContext(`${source.slice(guardStart, guardEnd)}\n${source.slice(evidenceStart, evidenceEnd)}\n${source.slice(runStart, runEnd)}\nglobalThis.runChecks = runProductPreviewBrowserChecks;`, context);
   return { context, state, deliver: (data) => deliverResults(data), completeApi: (data) => resolveApi(data) };
 }
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -308,11 +322,29 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
   await tick();
   replaced.deliver(checks);
   await tick();
-  assert.equal(replaced.state.apiCalls, 1, "current preview may submit its checks");
+  assert.equal(replaced.state.apiCalls, 2, "current preview writes evidence and reads the persisted result back");
+  assert.equal(replaced.state.postBody.specification_revision_id, "revision-1");
+  assert.equal(replaced.state.postBody.specification_revision_hash, "a".repeat(64));
+  assert.equal(replaced.state.postBody.package_sha256, "b".repeat(64));
+  assert.equal(replaced.state.postBody.observation_source, "sandboxed_data_preview");
   replaced.context.qaStudioOpenGeneration += 1;
   replaced.context.activeProductQa = { product_type: "website_asset" };
   replaced.context.activeProductQaJobId = "job-2";
-  replaced.completeApi({ ok: true });
+  replaced.completeApi({ evidence: {
+    job_id: "job-1",
+    specification_revision_id: "revision-1",
+    specification_revision_hash: "a".repeat(64),
+    package_sha256: "b".repeat(64),
+    browser_review: {
+      job_id: "job-1",
+      specification_revision_id: "revision-1",
+      specification_revision_hash: "a".repeat(64),
+      package_sha256: "b".repeat(64),
+      observation_source: "sandboxed_data_preview",
+      evidence_note: "The observation source is an owner-claimed origin; the server does not independently attest to Chromium execution.",
+    },
+    checks: checks.map((item) => ({ ...item, failure_details: "" })),
+  } });
   await replacedRun;
   assert.deepEqual(replaced.state.opened, [], "a stale response must not reopen the replaced job");
   assert.deepEqual(replaced.state.toasts, [], "a stale response must not update the replaced view");

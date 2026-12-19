@@ -6,6 +6,8 @@
 **Local Runtime Dependency Profile:** Python 3.11+ standard library only (`ai_earn` core & `ai_earn agent`)  
 **Cloud Runtime Profile:** FastAPI + Uvicorn + Boto3 (`requirements-cloud.txt`) + Psycopg 3 / Pool (`requirements-postgres.txt`), non-root container (`UID/GID 10001`)  
 
+> **Historical acceptance snapshot:** This report's PR #109/#110 and schema-v33 measurements are not current. Current schema-v38 migration, local test, release-gate, and limitation evidence is in `STATE_MIGRATIONS.md`, `TESTING.md`, and `COMPLETION_LEDGER.md`. A CI/staging workflow result is not proof of a remote deployment or sustained soak.
+
 ---
 
 ## 1. Phase 5 Delivery Summary (PRs #103–#109)

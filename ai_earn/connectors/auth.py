@@ -2,6 +2,7 @@
 
 from .base import AuthError as _AuthError
 from .base import ConnectorError
+from .safe_http import open_request
 
 import base64 as _base64
 import hashlib as _hashlib
@@ -73,16 +74,9 @@ _HTTP_RESPONSE_LIMIT = 65_536
 _HTTP_TIMEOUT_SECONDS = 10
 
 
-class _NoRedirectHandler(_urlrequest.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 def _default_opener(request, *, timeout: int):
-    return _urlrequest.build_opener(
-        _urlrequest.ProxyHandler({}),
-        _NoRedirectHandler(),
-    ).open(request, timeout=timeout)
+    """Use pinned DNS, ignore proxy variables, and return redirects without following."""
+    return open_request(request, timeout=timeout)
 
 
 def _read_response(opener, request) -> bytes:

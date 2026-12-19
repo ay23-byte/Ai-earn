@@ -53,6 +53,22 @@ The cause was the generated WSGI parser reading `Content-Length + 1` bytes from 
 
 At the time this evidence was captured, the dirty local `.github/workflows/tests.yml` added pinned npm installation, a moderate-severity audit, and the generated-app test command on the existing Linux/Python 3.13 + Node 22 leg; those steps had **not run on a commit containing them**. The then-current `main` workflow success was separate and did not attest to those edits. Any later exact-CI result must be appended as a dated follow-up tied to the candidate SHA and run ID.
 
+## Exact-candidate CI and PR follow-up — 2026-12-11 session
+
+This is a later verification of the candidate, not part of the initial dirty-worktree capture above. Raw GitHub timestamps below are on 2026-12-17 UTC, later than the supplied session date; they are preserved rather than backdated.
+
+- **Candidate:** `8774495c47c9d22ad53db94b6091958f4fa20797`, based on fetched `origin/main=72802fe3faeb8b6bdc53132f1c9ad841a94ee070`. Its tree differs from `origin/main` by exactly the 12 Feature 006 paths/hunks: generated-app workflow steps only, the WSGI body-length fix, the suite, spec, and evidence. No unrelated mixed-worktree changes were included. The candidate was formed with an isolated index; advancing the active branch preserved all 660 pre-existing working files/symlinks byte-for-byte. At candidate formation, the remaining worktree was mixed (104 modified, 60 untracked, 0 staged); at the subsequent documentation-verification check it was 106 modified tracked paths, 60 untracked paths, and 0 staged. In the presently resumed checkout, local `HEAD=7d1dd9893af782807f38ec9e86204f96a21e2419` while the remote PR branch remains at the candidate; the latest full-worktree status is 110 modified tracked paths, 187 untracked paths, and 0 staged. These full-worktree counts are not candidate scope.
+- **Clean archive of the exact commit:** `npm ci --prefix tools/generated_app_browser_qa --ignore-scripts --no-audit --no-fund` succeeded; `npm test --prefix tools/generated_app_browser_qa` — **3 tests passed, no skips** (25.782s); `npm audit --prefix tools/generated_app_browser_qa --audit-level=moderate` — **0 vulnerabilities**. `node --check`, `py_compile`, Ruff 0.17.5 on the server and harness, and the corrected Feature 006 Markdown-link/whitespace check passed.
+- **Exact-SHA Python CI:** [run 50111305759](https://github.com/ay23-byte/Ai-earn/actions/runs/50111305759), push event, head SHA exactly `8774495c47c9d22ad53db94b6091958f4fa20797`, completed **success** on 2026-12-17. All six jobs passed. The Linux/Python 3.13 job installed the pinned browser package, passed the moderate npm audit, and passed all three generated-app Chromium tests. Windows/Python 3.13 intentionally skipped the general unit-test step and passed the strict Windows Phase 3 gate; browser steps are scoped to Linux/Python 3.13.
+- **Cloud Staging CI:** [run 50111305875](https://github.com/ay23-byte/Ai-earn/actions/runs/50111305875) completed **success** on the same exact SHA. Docker build/security and disposable Compose smoke jobs passed; the main-only deploy hook was skipped. This is CI-only, not a remote deployment, soak, or launch approval.
+- **Focused PR:** [#145](https://github.com/ay23-byte/Ai-earn/pull/145) is open from `arena/47701250-ai-earn` to `main`, head SHA `8774495c47c9d22ad53db94b6091958f4fa20797`, with exactly 12 changed paths. It has not been merged. The PR-event Python run [50117740639](https://github.com/ay23-byte/Ai-earn/actions/runs/50117740639) uses the same head SHA and completed successfully at `2026-12-17T20:20:12Z`; all six jobs passed, including the Windows/Python 3.13 strict gate. The PR-event Cloud Staging run [50117740556](https://github.com/ay23-byte/Ai-earn/actions/runs/50117740556) passed, with the main-only deploy hook skipped. These are CI results, not deployment evidence.
+
+## P0.3 exact-candidate full-suite follow-up — 2026-12-17 UTC observation
+
+To reconcile contradictory historical local-suite totals without choosing an older result, a clean archive of exact candidate `8774495c47c9d22ad53db94b6091958f4fa20797` was tested with `PYTHONPATH=. python3 -m unittest discover -v` using Python 3.11.2. Result: **1,703 tests run; 1,650 passed; 53 skipped; 0 failures; exit 0** (1,252.393 seconds). The full skip-reason breakdown and the separate CI matrix evidence are recorded in [`MAIN_CI_EVIDENCE.md`](MAIN_CI_EVIDENCE.md). This is a local Linux-sandbox archive run on the exact source tree, not a substitute for the all-green GitHub matrix.
+
+The candidate contains schema migrations only through v38 and does not include `v39.py`, the local v39 tests, or worker-backup changes. Therefore this run does not attest schema-v39 parity or backup-first behavior. Those remain outside Feature 006/PR #145 and must not be folded into its 12-path diff.
+
 ## SHA-256 of relevant candidate files
 
 These hashes identify the tested working-tree inputs at evidence capture. They are not a substitute for a commit SHA or CI attestation.
@@ -64,7 +80,7 @@ These hashes identify the tested working-tree inputs at evidence capture. They a
 | `tools/generated_app_browser_qa/package-lock.json` | `070671c4c783aa84b34c60dba79c6e5203ff4d4171e65dd87b4864e840769db3` |
 | `tools/generated_app_browser_qa/test_generated_apps.py` | `2634849727d27c6b5e2f31a6817a55a00fba5a8348abb5f2ef7b21ed01742ef8` |
 | `tools/generated_app_browser_qa/browser.mjs` | `0c89b771764a327d1be1923a9f278df57962c0a7d2d140c005b64b31ebdee706` |
-| `tools/generated_app_browser_qa/README.md` | `90fe7c5c33adc906f41faee9ae9dbcf701e389e721e4b6528e3984f126873c9a` |
+| `tools/generated_app_browser_qa/README.md` | `a88f9a40b2504fa705b023eedac4147ffbca6ce76119b154adc88d249bc6f8bf` |
 
 ## Explicit limits
 

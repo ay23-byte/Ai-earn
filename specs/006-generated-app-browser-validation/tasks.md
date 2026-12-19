@@ -20,8 +20,8 @@
 - [x] **T007** Add pinned generated-app browser dependency installation, moderate-severity npm audit, and test execution to the existing Linux/Python 3.13 + Node 22 CI leg; do not change Windows or production deployment jobs.
 - [x] **T008** Verify `npm audit --prefix tools/generated_app_browser_qa --audit-level=moderate` reports zero vulnerabilities; retain the lockfile and test-only dependency boundary.
 - [x] **T009** Update this spec, README/runbook, completion ledger, feature matrix, and generated-app browser evidence with test scope, local evidence, exact baseline, and limits.
-- [ ] **T010** Run the full PR CI against a commit that contains this change and record the exact commit/run. The current working tree is dirty, so local passes and existing `main` workflows do not satisfy this task.
-- [ ] **T011** Open a focused PR only after the active branch can be updated without discarding or mixing its pre-existing changes; do not force-push or rewrite the already merged branch history.
+- [x] **T010** Run full candidate CI against a commit containing this change and record the exact commit/run. Candidate `8774495c47c9d22ad53db94b6091958f4fa20797`; push-event Python workflow [50111305759](https://github.com/ay23-byte/Ai-earn/actions/runs/50111305759) completed successfully across all six jobs, including generated-app install/audit/tests on Linux/Python 3.13. The duplicate PR-event run [50117740639](https://github.com/ay23-byte/Ai-earn/actions/runs/50117740639) also completed successfully on that exact SHA at `2026-12-17T20:20:12Z`, with all six jobs passing, including the Windows/Python 3.13 strict gate. The Cloud Staging PR run [50117740556](https://github.com/ay23-byte/Ai-earn/actions/runs/50117740556) passed; its main-only deploy hook was skipped. No deployment is claimed.
+- [x] **T011** Open a focused PR only after the active branch can be updated without discarding or mixing its pre-existing changes; do not force-push or rewrite the already merged branch history. PR [#145](https://github.com/ay23-byte/Ai-earn/pull/145) is open from `arena/47701250-ai-earn` to `main`, with a 12-path Feature 006 diff at the candidate SHA. It has not been merged.
 
 ## Phase 4: Registry-driven template rendering coverage
 
@@ -31,5 +31,6 @@
 
 - Current local result: three generated-app browser tests passed, including an eight-template homepage smoke; generated-browser npm audit reported zero vulnerabilities.
 - Baseline experiment: the suite failed against the fetched main source before the WSGI body-length correction and passed after applying only that file to a clean archive.
-- Remaining gate: T010 is not complete; no exact-SHA CI result exists for the uncommitted candidate.
+- Exact candidate `8774495c47c9d22ad53db94b6091958f4fa20797` has successful full Python push run `50111305759` and PR-event run `50117740639`; all six jobs passed in each, including the Windows/Python 3.13 strict gate. T010 is complete. The matching PR-event Cloud Staging run `50117740556` passed with the main-only deploy hook skipped.
+- T011 is complete: focused PR #145 is open and has not been merged.
 - This increment does not complete the M7 authenticated Product Factory owner journey, per-job browser QA evidence, live-provider execution, human accessibility acceptance, deployment, or release readiness.

@@ -116,8 +116,12 @@ def apply_repair(files: Mapping[str, bytes], check_id: str) -> tuple[dict[str, b
 
 
 def _default_strategy(files: Mapping[str, bytes], attempt: int) -> RepairStrategy | None:
-    """The only deterministic repair this engine ships: the allow-listed CSS fix."""
-    if attempt != 1:
+    """The only deterministic repair this engine ships: the allow-listed CSS fix.
+
+    ``bounded_repair`` passes the next build ordinal after a failed build, so the
+    first repair opportunity is numbered 2 (initial build is 1).
+    """
+    if attempt != 2:
         return None
     try:
         repaired, _meta = apply_repair(files, "responsive_layout")
@@ -142,11 +146,14 @@ def bounded_repair(
     build: Callable[[dict[str, bytes]], BuildResult],
     max_repair_attempts: int,
     strategy: Callable[[Mapping[str, bytes], int], RepairStrategy | None] | None = None,
+    on_attempt_reserved: Callable[[int, Mapping[str, bytes]], str | None] | None = None,
 ) -> BoundedRepairResult:
     """Build, then repair up to ``max_repair_attempts`` times, recording each attempt.
 
-    The attempt row is written **after** each build completes, so an attempt number
-    always corresponds to a build that actually finished.
+    An optional ``on_attempt_reserved`` hook persists an immutable candidate
+    snapshot after the database allocates its attempt number and before the
+    project is built or executed. If snapshot persistence fails, the reserved
+    attempt remains explicitly interrupted and the build does not run.
     """
     if not isinstance(max_repair_attempts, int) or not 1 <= max_repair_attempts <= 10:
         raise ValueError(f"max_repair_attempts must be an integer between 1 and 10, got {max_repair_attempts!r}")
@@ -174,6 +181,13 @@ def bounded_repair(
                 generation_id=generation_id,
                 kind="initial" if attempts_used == 0 else "repair",
                 cap=max_repair_attempts,
+                # A process crash after allocation must never look like a failed
+                # or passing build. The reserved row itself is durable evidence
+                # that execution may not have started; recovery treats it as
+                # not-executed and never silently reuses its number.
+                outcome="not_executed",
+                error_class="attempt_interrupted",
+                detail="Attempt was reserved before build execution; outcome not yet recorded.",
             )
         if not allocation.allocated:
             # Cap reached, or a tie this caller must retry as a whole transaction.
@@ -188,10 +202,22 @@ def bounded_repair(
             )
             break
 
+        snapshot_digest: str | None = None
+        if on_attempt_reserved is not None:
+            if allocation.attempt_number is None:
+                raise RepairRefused("The reserved attempt has no database-allocated number.")
+            snapshot_digest = on_attempt_reserved(allocation.attempt_number, dict(current))
+            if snapshot_digest is not None and not re.fullmatch(r"[0-9a-f]{64}", snapshot_digest):
+                raise RepairRefused("The persisted candidate snapshot returned an invalid SHA-256 digest.")
+
         result = build(current)
         attempts_used += 1
         final = result
 
+        persisted_detail = result.detail[:4096]
+        if snapshot_digest is not None:
+            marker = f"candidate_sha256={snapshot_digest}; "
+            persisted_detail = marker + result.detail[: 4096 - len(marker)]
         with state.transaction() as conn:  # type: ignore[attr-defined]
             recorded = conn.execute(
                 "UPDATE product_generation_attempts SET outcome=?, error_class=?, duration_ms=?, detail=? "
@@ -200,7 +226,7 @@ def bounded_repair(
                     result.outcome.value,
                     result.error_class or "",
                     int(result.duration_ms),
-                    result.detail[:4096],
+                    persisted_detail,
                     allocation.attempt_id,
                     generation_id,
                 ),
@@ -212,7 +238,7 @@ def bounded_repair(
                 )
         history.append(
             {
-                "attempt": str(attempts_used),
+                "attempt": str(allocation.attempt_number or attempts_used),
                 "outcome": result.outcome.value,
                 "detail": result.detail[:200],
                 "allocated": "yes" if allocation.allocated else "no",
@@ -228,11 +254,15 @@ def bounded_repair(
                 refusal_reasons=tuple(refused),
                 history=tuple(history),
             )
-
-        if attempts_used >= max_repair_attempts:
+        # A sandbox-unavailable/not-executed result cannot justify a repair: the
+        # failure belongs to the execution host, not to project code.
+        if result.outcome is BuildOutcome.NOT_EXECUTED:
             break
 
-        proposal = chosen(current, attempts_used + 1)
+        if allocation.attempt_number is not None and allocation.attempt_number >= max_repair_attempts:
+            break
+
+        proposal = chosen(current, (allocation.attempt_number or attempts_used) + 1)
         if proposal is None:
             # No applicable repair is a legitimate outcome; it is recorded, not hidden.
             history.append({"attempt": str(attempts_used), "outcome": "no_repair", "detail": "", "allocated": "n/a"})
