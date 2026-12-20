@@ -40,7 +40,7 @@ class StateMigrationV39Tests(unittest.TestCase):
         state.migrate_to_v39(backup, confirmed=True)
 
         self.assertTrue(backup.is_file())
-        self.assertEqual(LATEST_SCHEMA_VERSION, 40)
+        self.assertEqual(LATEST_SCHEMA_VERSION, 41)
         with sqlite3.connect(backup) as conn:
             self.assertEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), 38)
             self.assertEqual(

@@ -9,7 +9,7 @@
 - `GeneratedArtifacts` / `GeneratedAttemptArtifacts`: write-once per-generation project and candidate versions with content digests/manifests.
 - Existing browser QA and owner review evidence bound to Product Factory job/revision/package.
 
-## Proposed v40 record
+## Implemented v40 provider-call event record
 
 A migration is justified only for provider-call evidence; do not overload build attempts or lifecycle JSON. Proposed table: `product_generation_provider_events` (append-only).
 
@@ -40,3 +40,9 @@ Constraints: unique `(owner_id, id)`, indexes on `(owner_id, generation_id, occu
 - If a worker restarts with a `started` event but no terminal event, reconciliation inserts `outcome_unknown`; it never asserts the provider did not receive the request.
 - A retry uses a new call ID and preserves prior events. Same call ID/event kind replay is idempotent; conflicting binding/digest is refused.
 - Only digest/allow-listed metadata persist; project source remains in the existing versioned artifact store.
+
+## Implemented v41 consent record
+
+`product_generation_provider_consents` is one-to-one with a generation and persists the exact owner/revision/provider/model/mode binding, opaque non-secret provider-configuration SHA-256, disclosure version/text/SHA-256, consent timestamp, and nullable revocation timestamp/reason. It is owner-indexed, generation-FK-bound, included in generated PostgreSQL/RLS parity, and created by an explicit backup-first v40→v41 migration.
+
+The readiness route returns configuration and the exact disclosure without calling provider availability endpoints. Queue acceptance accepts only an exact confirmation payload for that disclosed provider config and approved revision. The worker revalidates the active consent/config hash before any provider interaction; each generation request also writes a start record whose transaction independently checks the grant and current persisted generation binding. Owner revocation and cancellation are scoped to the owning generation and retain artifacts. Credentials are excluded from the fingerprint, disclosure, and persisted evidence. Cancellation stops future calls but cannot recall an in-flight request already transmitted.

@@ -185,13 +185,32 @@ def run_generation_job(
         adapter = ProviderAdapter(cast(ProviderBase, provider))
         metadata = adapter.metadata()
         if (
-            not adapter.is_available()
-            or metadata["provider"] != str(generation["provider"])
+            metadata["provider"] != str(generation["provider"])
             or metadata["model"] != (str(generation["model"]) if generation["model"] else None)
             or metadata["mode"] != str(generation["generation_mode"])
         ):
             return {"outcome": "failed", "error_class": "provider_binding_changed"}
-        if metadata["provider"] in {"ollama", "openai"} and metadata["model"]:
+        if metadata["mode"] in {"local", "external"}:
+            if metadata["provider"] not in {"ollama", "openai"} or not metadata["model"]:
+                return {"outcome": "failed", "error_class": "provider_consent_unsupported"}
+            try:
+                config_sha256 = adapter.configuration_sha256()
+                from .provider_consent import assert_active_provider_consent
+
+                with state.transaction() as conn:
+                    assert_active_provider_consent(
+                        conn,
+                        owner_id=owner,
+                        generation_id=generation_id,
+                        revision_id=str(generation["revision_id"]),
+                        revision_hash=str(generation["revision_hash"]),
+                        provider=str(metadata["provider"]),
+                        model=str(metadata["model"]),
+                        mode=str(metadata["mode"]),
+                        provider_config_sha256=config_sha256,
+                    )
+            except Exception:
+                return {"outcome": "failed", "error_class": "provider_consent_invalid"}
             evidence = ProviderCallRecorder(
                 state,
                 owner_id=owner,

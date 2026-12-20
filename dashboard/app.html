@@ -613,6 +613,20 @@
               <label class="spec-confirm"><input type="checkbox" id="specFactoryQueueConfirm" disabled> I reviewed the linked product and confirm queueing this exact approved revision.</label>
               <div class="form-actions"><button type="button" class="button primary" id="specFactoryQueueButton" disabled>Queue factory job</button><span id="specFactoryQueueMessage" class="muted" role="status" aria-live="polite">Approve and link this revision before queueing.</span></div>
             </div>
+            <div class="spec-factory-queue" id="specProviderGeneration">
+              <h4>Provider-backed generation · separate explicit consent</h4>
+              <p class="muted">This is separate from deterministic Product Factory jobs. Loading or saving a specification does not contact a provider. Review the exact provider disclosure before you authorize a generation.</p>
+              <div class="form-actions">
+                <button type="button" class="button ghost" id="specProviderDisclosureButton">Review provider disclosure</button>
+                <span id="specProviderGenerationMessage" class="muted" role="status" aria-live="polite">No provider request has been made.</span>
+              </div>
+              <div id="specProviderDisclosure" class="notice" role="note" hidden></div>
+              <label class="spec-confirm" id="specProviderConsentLabel" hidden><input type="checkbox" id="specProviderConsentConfirm"> I have read the exact disclosure above and explicitly authorize this generation.</label>
+              <div class="form-actions">
+                <button type="button" class="button primary" id="specProviderGenerateButton" disabled>Queue provider-backed generation</button>
+                <button type="button" class="button ghost" id="specProviderRevokeButton" hidden>Revoke provider consent</button>
+              </div>
+            </div>
             <h4>Preserve owner decisions during regeneration</h4>
             <p class="muted">Edited fields are protected by default. An approved revision is treated as a full owner decision; choose fields to unlock before regenerating.</p>
             <div id="specUnlockFields" class="spec-unlock-fields"></div>

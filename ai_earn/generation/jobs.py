@@ -35,6 +35,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from .provider_consent import ProviderConsentError, assert_active_provider_consent, insert_provider_consent
+
 __all__ = [
     "AcceptedGeneration",
     "EnqueueFailed",
@@ -119,6 +121,10 @@ class GenerationRequest:
     model: str | None = None
     generation_mode: str = "external"
     max_repair_attempts: int = 3
+    provider_config_sha256: str = ""
+    consent_disclosure_version: str = ""
+    consent_disclosure_text: str = ""
+    consent_disclosure_sha256: str = ""
 
     def request_hash(self) -> bytes:
         """Stable digest of the semantically meaningful fields (not the key itself)."""
@@ -132,6 +138,9 @@ class GenerationRequest:
                 "model": self.model,
                 "generation_mode": self.generation_mode,
                 "max_repair_attempts": self.max_repair_attempts,
+                "provider_config_sha256": self.provider_config_sha256,
+                "consent_disclosure_version": self.consent_disclosure_version,
+                "consent_disclosure_sha256": self.consent_disclosure_sha256,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -181,6 +190,16 @@ def accept_generation(state: Any, jobs: Any, request: GenerationRequest) -> Acce
     """
     if not isinstance(request, GenerationRequest):
         raise TypeError("request must be a GenerationRequest")
+    consent_required = request.generation_mode in {"external", "local"}
+    if consent_required and request.provider not in {"openai", "ollama"}:
+        raise ProviderConsentError("Only the supported OpenAI-compatible and loopback Ollama providers can be consent-bound.")
+    if consent_required and not all((
+        request.provider_config_sha256,
+        request.consent_disclosure_version,
+        request.consent_disclosure_text,
+        request.consent_disclosure_sha256,
+    )):
+        raise ProviderConsentError("Explicit provider disclosure consent is required before queueing.")
     request_digest = request.request_hash()
     now = int(time.time())
 
@@ -198,6 +217,18 @@ def accept_generation(state: Any, jobs: Any, request: GenerationRequest) -> Acce
                 if bytes(stored_hash) != request_digest:
                     raise KeyConflict(
                         "operation_key conflict: the key was already used with a different request payload."
+                    )
+                if consent_required:
+                    assert_active_provider_consent(
+                        conn,
+                        owner_id=request.owner_id,
+                        generation_id=str(existing[0]),
+                        revision_id=request.revision_id,
+                        revision_hash=request.revision_hash,
+                        provider=request.provider,
+                        model=str(request.model or ""),
+                        mode=request.generation_mode,
+                        provider_config_sha256=request.provider_config_sha256,
                     )
                 return AcceptedGeneration(
                     generation_id=str(existing[0]),
@@ -234,8 +265,26 @@ def accept_generation(state: Any, jobs: Any, request: GenerationRequest) -> Acce
                     now,
                 ),
             )
+            if consent_required:
+                insert_provider_consent(
+                    conn,
+                    owner_id=request.owner_id,
+                    generation_id=generation_id,
+                    revision_id=request.revision_id,
+                    revision_hash=request.revision_hash,
+                    disclosure={
+                        "provider": request.provider,
+                        "model": str(request.model or ""),
+                        "mode": request.generation_mode,
+                        "provider_config_sha256": request.provider_config_sha256,
+                        "version": request.consent_disclosure_version,
+                        "text": request.consent_disclosure_text,
+                        "sha256": request.consent_disclosure_sha256,
+                    },
+                    consented_at=now,
+                )
             # Any failure here raises out of the state transaction, rolling the
-            # generation row back too.
+            # generation row and consent record back too.
             _enqueue(
                 jobs,
                 owner_id=request.owner_id,
@@ -250,7 +299,7 @@ def accept_generation(state: Any, jobs: Any, request: GenerationRequest) -> Acce
                 raise EnqueueFailed(
                     "The generation was not durably queued; no generation was created."
                 )
-    except (KeyConflict, EnqueueFailed):
+    except (KeyConflict, EnqueueFailed, ProviderConsentError):
         # These are precise, actionable outcomes and must not be flattened into a
         # generic queue failure -- a conflict is the caller's to fix, and telling
         # them "the queue is down" would send them down the wrong path.
@@ -301,21 +350,38 @@ def cancel_generation(state: Any, owner_id: str, generation_id: str) -> dict[str
         if row is None:
             raise LookupError("Generation not found.")
         current = str(row[0])
-        if current in {"cancelled"}:
-            return {"generation_id": generation_id, "status": "cancelled", "previous_status": current,
-                    "changed": False}
-        if current in {"failed", "not_executed"}:
-            # Terminal without success: nothing is running, so this is a no-op.
-            return {"generation_id": generation_id, "status": current, "previous_status": current,
-                    "changed": False}
-        target = "cancelled" if current in {"queued", "ready"} else "cancelling"
+        from .provider_consent import revoke_provider_consent
+
         now = int(time.time())
+        if current in {"cancelled", "failed", "not_executed"}:
+            # Terminal without running work is a state no-op, but cancellation is
+            # also an explicit owner revocation request and must revoke any grant.
+            revoked = revoke_provider_consent(
+                conn, owner_id=owner_id, generation_id=generation_id, now=now
+            )
+            return {
+                "generation_id": generation_id,
+                "status": current,
+                "previous_status": current,
+                "changed": revoked,
+                "consent_revoked": revoked,
+            }
+        target = "cancelled" if current in {"queued", "ready"} else "cancelling"
         conn.execute(
             "UPDATE product_generations SET status=?, cancellation_requested_at=?, updated_at=? "
             "WHERE id=? AND owner_id=?",
             (target, now, now, generation_id, owner_id),
         )
-        return {"generation_id": generation_id, "status": target, "previous_status": current, "changed": True}
+        revoked = revoke_provider_consent(
+            conn, owner_id=owner_id, generation_id=generation_id, now=now
+        )
+        return {
+            "generation_id": generation_id,
+            "status": target,
+            "previous_status": current,
+            "changed": True,
+            "consent_revoked": revoked,
+        }
 
 
 def claim_and_run(

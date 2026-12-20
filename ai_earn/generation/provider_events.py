@@ -84,6 +84,7 @@ class ProviderCallRecorder:
         provider: str,
         model: str,
         mode: str,
+        provider_config_sha256: str,
     ) -> str:
         if stage not in _STAGES or provider not in _ALLOWED_PROVIDER or mode != _ALLOWED_PROVIDER[provider]:
             raise ProviderEventError("Provider call identity or stage is unsupported.")
@@ -120,6 +121,22 @@ class ProviderCallRecorder:
                 or str(generation["generation_mode"]) != mode
             ):
                 raise ProviderEventError("Provider call does not match the persisted owner/revision/config binding.")
+            from .provider_consent import ProviderConsentError, assert_active_provider_consent
+
+            try:
+                assert_active_provider_consent(
+                    conn,
+                    owner_id=self.owner_id,
+                    generation_id=self.generation_id,
+                    revision_id=self.revision_id,
+                    revision_hash=self.revision_hash,
+                    provider=provider,
+                    model=model,
+                    mode=mode,
+                    provider_config_sha256=provider_config_sha256,
+                )
+            except ProviderConsentError as exc:
+                raise ProviderEventError("Provider request was blocked because consent is missing or invalid.") from exc
             occurred_at = self._next_timestamp(conn)
             conn.execute(
                 "INSERT INTO product_generation_provider_events(" 

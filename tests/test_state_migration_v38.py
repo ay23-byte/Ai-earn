@@ -44,7 +44,7 @@ class MigrationV38Tests(unittest.TestCase):
     # -- T017: latest version, fresh creation ------------------------------
 
     def test_latest_version_is_40(self) -> None:
-        self.assertEqual(LATEST_SCHEMA_VERSION, 40)
+        self.assertEqual(LATEST_SCHEMA_VERSION, 41)
         self.assertIn(38, SUPPORTED_STATE_VERSIONS)
         self.assertIn(39, SUPPORTED_STATE_VERSIONS)
 

@@ -34,7 +34,7 @@ def _req(key: str = "cancel-key-0001") -> GenerationRequest:
         operation_key=key,
         provider="fake",
         model="fake-1",
-        generation_mode="external",
+        generation_mode="simulated",
     )
 
 

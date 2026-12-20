@@ -19,6 +19,7 @@ from enum import Enum
 from typing import Any
 
 from .provider_events import ProviderCallRecorder
+from .provider_consent import ProviderConsentError, provider_config_sha256
 
 from ..ai_assistant import ProviderBase
 from .plan import GenerationPlan, PlanError, parse_plan, plan_prompt
@@ -97,9 +98,35 @@ class ProviderAdapter:
 
     # -- capability / metadata ------------------------------------------------
 
+    def _identity(self) -> tuple[str, str | None]:
+        """Read provider identity from configuration only; never invoke ``info()``.
+
+        Several built-in ``info()`` methods probe the provider over the network,
+        so using them for routing or disclosure would bypass consent and call
+        accounting. Unconfigured custom providers are identified by their explicit
+        attributes or class name and consequently cannot masquerade as a supported
+        consent-bound provider.
+        """
+        config = getattr(self.provider, "config", None)
+        name = getattr(config, "provider", None) if config is not None else None
+        model = getattr(config, "model", None) if config is not None else None
+        if not isinstance(name, str) or not name.strip():
+            name = getattr(self.provider, "provider", None)
+        if not isinstance(name, str) or not name.strip():
+            class_name = type(self.provider).__name__.lower()
+            name = "stub" if "stub" in class_name else class_name
+        if not isinstance(model, str) or not model:
+            model = getattr(self.provider, "model", None)
+        return str(name).strip().lower(), model if isinstance(model, str) and model else None
+
     @property
     def mode(self) -> GenerationMode:
-        return generation_mode_for(self.provider)
+        name, _model = self._identity()
+        if name in _SIMULATED_PROVIDERS:
+            return GenerationMode.SIMULATED
+        if name in _LOCAL_PROVIDERS:
+            return GenerationMode.LOCAL
+        return GenerationMode.EXTERNAL
 
     def is_available(self) -> bool:
         checker = getattr(self.provider, "is_available", None)
@@ -117,47 +144,47 @@ class ProviderAdapter:
         Metadata is configuration, so use the immutable config object instead and
         keep network probes out of evidence rendering.
         """
-        config = getattr(self.provider, "config", None)
-        provider_name = getattr(config, "provider", None)
-        model = getattr(config, "model", None)
-        if not isinstance(provider_name, str) or not provider_name:
-            info: dict[str, Any] = {}
-            reporter = getattr(self.provider, "info", None)
-            if callable(reporter):
-                try:
-                    reported = reporter()
-                    if isinstance(reported, dict):
-                        info = reported
-                except Exception:
-                    info = {}
-            provider_name = str(info.get("provider") or _provider_name(self.provider))
-            model = info.get("model")
+        provider_name, model = self._identity()
         return {
-            "provider": str(provider_name),
-            "model": str(model) if isinstance(model, str) and model else None,
+            "provider": provider_name,
+            "model": model,
             "mode": self.mode.value,
             "verified": False,
         }
+
+    def configuration_sha256(self) -> str:
+        """Hash non-secret configured provider identity/policy for consent binding."""
+        try:
+            return provider_config_sha256(self.provider)
+        except ProviderConsentError as exc:
+            raise ProviderUnavailable("The configured provider cannot be consent-bound.") from exc
 
     # -- generation ----------------------------------------------------------
 
     def _call(self, prompt: str, *, stage: str) -> str:
         metadata = self.metadata()
+        if metadata["provider"] in {"ollama", "openai"} and self.evidence is None:
+            raise ProviderUnavailable(
+                "Configured providers require persisted generation consent and call evidence before I/O."
+            )
         call_id: str | None = None
         if self.evidence is not None and metadata["provider"] in {"ollama", "openai"} and metadata["model"]:
+            try:
+                config_sha256 = self.configuration_sha256()
+            except ProviderUnavailable:
+                raise
             call_id = self.evidence.start(
                 stage=stage,
                 prompt=prompt,
                 provider=str(metadata["provider"]),
                 model=str(metadata["model"]),
                 mode=str(metadata["mode"]),
+                provider_config_sha256=config_sha256,
             )
         try:
-            if not self.is_available():
-                raise ProviderUnavailable(
-                    "The configured AI provider is not available. Configure one, or use the stub "
-                    "provider for simulated output."
-                )
+            # A provider availability probe is itself an external/local request
+            # and would escape the durable call ledger and 12-call ceiling. Perform
+            # only the generation request, which is recorded above before I/O.
             result = self.provider.generate(prompt)
             if not isinstance(result, dict):
                 raise ProviderUnavailable("The AI provider returned an unexpected response type.")

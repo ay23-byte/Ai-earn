@@ -530,11 +530,11 @@ class Phase9SchemaParityAndBackupDRTests(unittest.TestCase):
         schema = build_postgres_schema()
         self.assertEqual(schema.state_version, LATEST_SCHEMA_VERSION)
         self.assertEqual(schema.auth_version, 1)
-        # v38 generation, v39 lifecycle, and v40 provider-evidence tables are owner-scoped.
-        self.assertEqual(len(schema.all_state_tables), 91)
-        self.assertEqual(len(schema.tenant_tables), 89)
+        # v38 generation, v39 lifecycle, v40 provider events, and v41 consent are owner-scoped.
+        self.assertEqual(len(schema.all_state_tables), 92)
+        self.assertEqual(len(schema.tenant_tables), 90)
         self.assertEqual(len(schema.auth_tables), 4)
-        self.assertEqual(len(schema.all_state_tables) + len(schema.auth_tables), 95)
+        self.assertEqual(len(schema.all_state_tables) + len(schema.auth_tables), 96)
         lifecycle_tables = {"product_lifecycles", "product_lifecycle_events"}
         self.assertTrue(lifecycle_tables <= set(schema.all_state_tables))
         self.assertIn("product_generation_provider_events", schema.all_state_tables)

@@ -10,7 +10,7 @@ Bridge—not rebuild—the merged provider adapter, AI source generator, durable
 
 **Language/version**: Python 3.11+; CI matrix includes Python 3.11/3.13 on Linux/Windows.  
 **Primary dependencies**: Existing stdlib HTTP/provider stack, SQLite/PostgreSQL adapters, existing pinned Node/Chromium QA harness; no new runtime dependency planned.  
-**Storage**: SQLite migration v40 and generated PostgreSQL schema/RLS parity; existing ArtifactStore for write-once project versions.  
+**Storage**: SQLite migration v40 for provider-call events and v41 for durable owner/revision/provider-bound consent; generated PostgreSQL schema/RLS parity; existing ArtifactStore for write-once project versions.
 **Testing**: `unittest`; existing provider wire tests, generation/lifecycle suites, PostgreSQL integration, and pinned Chromium harness.  
 **Target platform**: Linux and Windows service/test paths; generated-code execution fails closed when the Linux namespace sandbox is unavailable. Chromium-generated-app QA is Linux-only unless existing supported tooling proves otherwise.  
 **Project type**: Python service, durable worker, owner dashboard, browser QA.  
@@ -33,7 +33,7 @@ Bridge—not rebuild—the merged provider adapter, AI source generator, durable
 1. Add provider-call event evidence with durable pre-call/start and terminal events, owner/generation/revision bindings, request/response digests, stage, trusted configured identity, bounded validated usage, and unknown outcomes. Keep raw prompts/output out of storage.
 2. Instrument adapter calls through an injected evidence sink so provider details are not embedded in generation JSON or inferred from model text. Pass provider usage through a validated contract.
 3. Add provider-backed repair strategy in the worker. Build failure output is reduced/redacted/capped; repair outputs are full candidates or a closed patch schema, validated by existing project/test/permission gates. The database attempt cap remains the authority.
-4. Add explicit per-generation external-call consent/config binding at queue time and expose the effective configured mode/model/disclosure to the owner before confirmation. Keep process-level live approval + key guard.
+4. Add v41 durable per-generation disclosure/consent binding and no-network authenticated readiness. Recheck the active grant and provider-configuration fingerprint inside the recorder immediately before every provider request; explicitly revoke on owner action/cancellation. Keep process-level live approval + key guard.
 5. Connect the existing Chromium QA runner to the exact generated artifact version via a private temporary export/runtime interface; persist browser observations only through existing authenticated binding checks. No caller-provided source label may grant pass status.
 6. Add an opt-in live acceptance entry point that uses already configured secrets only, requires explicit flag/guard, never runs in ordinary CI, enforces configured call/output ceiling, and emits redacted exact-SHA evidence.
 

@@ -981,5 +981,30 @@ class ProductSpecificationTests(unittest.TestCase):
             _check_integrity(conn)
 
 
+class ProviderConsentDashboardContractTests(unittest.TestCase):
+    """The product-specification dashboard requires user action before disclosure or queue calls."""
+
+    def test_dashboard_exposes_explicit_disclosure_confirmation_and_revocation(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        html = (root / "dashboard/app.html").read_text(encoding="utf-8")
+        script = (root / "dashboard/product-specifications.js").read_text(encoding="utf-8")
+        for element_id in (
+            "specProviderDisclosureButton",
+            "specProviderDisclosure",
+            "specProviderConsentConfirm",
+            "specProviderGenerateButton",
+            "specProviderRevokeButton",
+        ):
+            self.assertIn(f'id="{element_id}"', html)
+            self.assertIn(element_id, script)
+        self.assertIn('addEventListener("click", async () => {', script)
+        self.assertIn('apiJson(specUrl("generation"))', script)
+        self.assertIn('provider_consent = {', script)
+        self.assertIn('confirmed: true', script)
+        self.assertIn('/consent/revoke', script)
+        self.assertIn('No provider request has been made.', script)
+        self.assertIn('provider output/build/QA are not yet verified.', script)
+
+
 if __name__ == "__main__":
     unittest.main()

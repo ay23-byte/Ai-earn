@@ -7,6 +7,8 @@
   let fitRequestSequence = 0;
   let fitState = { revision_id: "", content_hash: "", evaluation: null, acknowledgment: null, blockers: [], loading: false, error: "" };
   const queuedJobs = new Map();
+  let providerReadiness = null;
+  let providerGenerationId = "";
   const $ = (id) => document.getElementById(id);
   const endpoint = "/api/v1/workspace/product-specifications";
 
@@ -455,6 +457,116 @@
     }
   }
 
+  function resetProviderConsent() {
+    providerReadiness = null;
+    providerGenerationId = "";
+    const disclosure = $("specProviderDisclosure");
+    if (disclosure) { disclosure.hidden = true; disclosure.textContent = ""; }
+    const consentLabel = $("specProviderConsentLabel");
+    const consent = $("specProviderConsentConfirm");
+    if (consentLabel) consentLabel.hidden = true;
+    if (consent) consent.checked = false;
+    const generate = $("specProviderGenerateButton");
+    if (generate) generate.disabled = true;
+    const revoke = $("specProviderRevokeButton");
+    if (revoke) revoke.hidden = true;
+    setText("specProviderGenerationMessage", "No provider request has been made. Review the disclosure to continue.");
+  }
+
+  function updateProviderConsentControls() {
+    const consent = $("specProviderConsentConfirm");
+    const generate = $("specProviderGenerateButton");
+    if (!generate) return;
+    const needsConsent = Boolean(providerReadiness && providerReadiness.requires_explicit_consent);
+    generate.disabled = !providerReadiness || Boolean(providerGenerationId) ||
+      (needsConsent && !(consent && consent.checked));
+  }
+
+  async function loadProviderDisclosure() {
+    if (!current || !apiState.account) throw new Error("Sign in and open a specification first.");
+    const readiness = await apiJson(specUrl("generation"));
+    if (!readiness || readiness.revision_id !== current.revision_id || readiness.revision_hash !== current.content_hash) {
+      throw new Error("The disclosure does not match this exact specification revision. Reload and review again.");
+    }
+    providerReadiness = readiness;
+    providerGenerationId = "";
+    const disclosure = $("specProviderDisclosure");
+    const label = $("specProviderConsentLabel");
+    const consent = $("specProviderConsentConfirm");
+    const revoke = $("specProviderRevokeButton");
+    if (disclosure) {
+      disclosure.hidden = false;
+      disclosure.textContent = readiness.disclosure
+        ? readiness.disclosure.text
+        : "Configured provider: " + readiness.provider + " · mode: " + readiness.mode +
+          ". This is a simulated fixture mode; no external-provider disclosure is required.";
+    }
+    if (label) label.hidden = !readiness.requires_explicit_consent;
+    if (consent) consent.checked = false;
+    if (revoke) revoke.hidden = true;
+    updateProviderConsentControls();
+    setText("specProviderGenerationMessage",
+      readiness.provider + " · " + (readiness.model || "model unavailable") + " · " + readiness.mode +
+      " · up to " + readiness.provider_call_ceiling + " calls · no network probe performed.");
+  }
+
+  async function queueProviderGeneration() {
+    if (!current || !providerReadiness || providerReadiness.revision_id !== current.revision_id ||
+        providerReadiness.revision_hash !== current.content_hash) {
+      throw new Error("Review the current revision's disclosure again before queueing.");
+    }
+    const consentControl = $("specProviderConsentConfirm");
+    if (providerReadiness.requires_explicit_consent && !(consentControl && consentControl.checked)) {
+      throw new Error("Read and explicitly confirm the provider disclosure before queueing.");
+    }
+    const payload = {
+      mode: "ai",
+      expected_revision_id: providerReadiness.revision_id,
+      expected_hash: providerReadiness.revision_hash,
+    };
+    if (providerReadiness.requires_explicit_consent) {
+      const disclosure = providerReadiness.disclosure;
+      payload.provider_consent = {
+        confirmed: true,
+        provider: providerReadiness.provider,
+        model: providerReadiness.model,
+        mode: providerReadiness.mode,
+        revision_id: providerReadiness.revision_id,
+        revision_hash: providerReadiness.revision_hash,
+        provider_config_sha256: disclosure.provider_config_sha256,
+        disclosure_version: disclosure.version,
+        disclosure_sha256: disclosure.sha256,
+      };
+    }
+    const result = await apiJson(specUrl("generation"), {
+      method: "POST", headers: headers(), body: JSON.stringify(payload),
+    });
+    providerGenerationId = String(result.generation_id || "");
+    if (!providerGenerationId) throw new Error("The server did not return a durable generation ID.");
+    const revoke = $("specProviderRevokeButton");
+    if (revoke) revoke.hidden = !providerReadiness.requires_explicit_consent;
+    const persisted = await apiJson("/api/v1/workspace/generation/" + encodeURIComponent(providerGenerationId));
+    if (!persisted || persisted.generation_id !== providerGenerationId || persisted.status !== result.status) {
+      throw new Error("The accepted generation could not be read back with its persisted status.");
+    }
+    setText("specProviderGenerationMessage",
+      "Generation " + providerGenerationId + " is persisted as " + persisted.status +
+      ". This is queue acceptance only; provider output/build/QA are not yet verified.");
+    return persisted;
+  }
+
+  async function revokeProviderConsent() {
+    if (!providerGenerationId) throw new Error("No accepted provider generation is selected.");
+    const result = await apiJson("/api/v1/workspace/generation/" + encodeURIComponent(providerGenerationId) + "/consent/revoke", {
+      method: "POST", headers: headers(), body: "{}",
+    });
+    setText("specProviderGenerationMessage",
+      result.changed ? "Provider consent revoked. Existing artifacts are retained; future provider calls are blocked." :
+        "Provider consent was already revoked. Existing artifacts are retained.");
+    const revoke = $("specProviderRevokeButton");
+    if (revoke) revoke.hidden = true;
+  }
+
   function renderValidation(spec) {
     const validation = spec.validation || {};
     const errorRoot = $("specValidationErrors");
@@ -505,6 +617,7 @@
   function renderSpec(spec) {
     if (!spec || !spec.content) return;
     current = spec;
+    resetProviderConsent();
     fitRequestSequence += 1;
     fitState = { revision_id: spec.revision_id, content_hash: spec.content_hash, evaluation: null, acknowledgment: null, blockers: [], loading: false, error: "" };
     renderGenerationProvenance(spec);
@@ -700,6 +813,7 @@
   }
 
   function clear() {
+    resetProviderConsent();
     current = null;
     fitRequestSequence += 1;
     fitState = { revision_id: "", content_hash: "", evaluation: null, acknowledgment: null, blockers: [], loading: false, error: "" };
@@ -735,6 +849,40 @@
   function specUrl(action) { return endpoint + "/" + encodeURIComponent(current.id) + (action ? "/" + action : ""); }
 
   function bind() {
+    const disclosureButton = $("specProviderDisclosureButton");
+    if (disclosureButton) disclosureButton.addEventListener("click", async () => {
+      disclosureButton.disabled = true;
+      try { await loadProviderDisclosure(); }
+      catch (err) {
+        providerReadiness = null;
+        updateProviderConsentControls();
+        setText("specProviderGenerationMessage", err.message);
+        showToast(err.message, "error");
+      } finally { disclosureButton.disabled = false; }
+    });
+    const consentConfirm = $("specProviderConsentConfirm");
+    if (consentConfirm) consentConfirm.addEventListener("change", updateProviderConsentControls);
+    const generateButton = $("specProviderGenerateButton");
+    if (generateButton) generateButton.addEventListener("click", async () => {
+      generateButton.disabled = true;
+      try {
+        await queueProviderGeneration();
+        showToast("Generation acceptance persisted. Output remains unverified until worker evidence is read back.", "success");
+      } catch (err) {
+        setText("specProviderGenerationMessage", err.message);
+        showToast(err.message, "error");
+      } finally { updateProviderConsentControls(); }
+    });
+    const revokeButton = $("specProviderRevokeButton");
+    if (revokeButton) revokeButton.addEventListener("click", async () => {
+      revokeButton.disabled = true;
+      try { await revokeProviderConsent(); }
+      catch (err) {
+        setText("specProviderGenerationMessage", err.message);
+        showToast(err.message, "error");
+      } finally { revokeButton.disabled = false; }
+    });
+
     const createForm = $("specCreateForm");
     if (createForm) createForm.addEventListener("submit", async (event) => {
       event.preventDefault();

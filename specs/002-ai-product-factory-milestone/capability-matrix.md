@@ -88,3 +88,16 @@ BLOCKED row covers two), and this summary is not a readiness score.
 The factory is strong where artifacts are produced and validated, and weakest exactly where it is
 supposed to tell the user the truth about fit: **C6/C17** are the milestone's core gap. C16 is the
 structural gap that makes the pipeline feel like disconnected screens.
+
+---
+
+## Feature 012 consent-enforcement follow-up (local; not exact-SHA CI)
+
+This addendum supplements, but does not rewrite, the historical matrix baseline above. It is based on the uncommitted v41 consent increment on `arena/5ccc5ae3-ai-earn`, whose starting HEAD was `36a5d97` (merged PR #152).
+
+| Capability | Status | Implementation evidence | Deterministic tests | Still missing |
+|---|---|---|---|---|
+| Durable owner/revision/provider/config/disclosure-bound consent | **PARTIAL** | SQLite v41, backup-first v40→v41 migration, generated PostgreSQL DDL/RLS; no-network readiness route; exact consent before queue; worker/event-time enforcement; explicit revocation and cancellation revocation | Consent route, owner isolation, stale/config mismatch, restart persistence, revocation, provider evidence, dashboard contract and migration/schema parity: part of 143 passed, no skips on Python 3.11.2; local release gate passed with 137 required artifacts | Real-browser verification of dashboard consent UX; full authenticated Chromium journey to generated artifact/review/export; worker crash/race acceptance; real PostgreSQL 16/RLS; Windows CI; exact-PR CI |
+| Live provider-generated artifact and browser acceptance | **BLOCKED** | No live provider was invoked; deterministic fixtures are deliberately separate from live acceptance | No live test run is authorized or claimed | Requires separate owner approval naming provider/model/endpoint/data retention/call cap/output cap and cost; then real Chromium against the resulting exact artifact |
+
+The test details and boundaries are recorded in [`docs/FEATURE_012_CONSENT_ACCEPTANCE_REPORT.md`](../../docs/FEATURE_012_CONSENT_ACCEPTANCE_REPORT.md). Do not add this addendum to the historical row counts above or claim the overall Feature 012 complete.

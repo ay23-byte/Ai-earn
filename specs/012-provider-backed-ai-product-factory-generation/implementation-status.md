@@ -1,8 +1,16 @@
 # Feature 012 implementation status
 
-**Candidate:** active branch `arena/5ccc5ae3-ai-earn`, code commit `b646e832c0bb872c81eca0219c58f8c7167d0e64`, PR [#152](https://github.com/ay23-byte/Ai-earn/pull/152) open against `main`. The follow-up evidence note is committed as `e8bb5bed187fc6eb3199661992d040bee040b22e`. Exact-PR checks observed on head `e8bb5be`: PostgreSQL 16 integration/RLS, Cloud API/S3/Worker, Docker build/dependency audit, and Compose staging smoke passed; the four Python matrix jobs were pending at last check, and the main-only staging deployment hook was skipped.
+## Current consent-enforcement increment — local worktree, not a release candidate
 
-## Completed locally in this increment
+**Overall status:** `PARTIALLY_IMPLEMENTED`. Consent controls are `IMPLEMENTED_NOT_END_TO_END_VERIFIED` only. The previous PR #152 is merged at `36a5d97`; this consent increment is uncommitted on `arena/5ccc5ae3-ai-earn` and has no exact-commit CI evidence.
+
+Implemented locally: backup-first SQLite v41 consent storage and generated PostgreSQL/RLS schema parity; no-network authenticated revision/provider disclosure; exact explicit consent bound to owner, generation, revision, provider/model/config fingerprint and disclosure digest; durable persistence and replay rejection; worker and per-call consent checks; explicit owner revocation and cancellation revocation; no provider availability probes in the generation flow. The combined focused consent/event/route/worker/cancellation/durability/migration/schema-parity/provider-wiring/UI-contract regression run passed 143/143 with no skips on Python 3.11.2. Compilation and JavaScript syntax checks passed. The local phase-5 release gate passed with schema v41, 92 state tables, 90 RLS tables, 137 required artifacts, and zero secret-scan offenders (see [`docs/FEATURE_012_CONSENT_ACCEPTANCE_REPORT.md`](../../docs/FEATURE_012_CONSENT_ACCEPTANCE_REPORT.md)). No actual provider call was made.
+
+Not done: real authenticated Chromium verification of the new dashboard consent UI; the complete browser specification-to-export journey; real generated-artifact Chromium acceptance; live-provider acceptance; Windows 3.11/3.13, real PostgreSQL 16/RLS, Cloud API/S3/Worker or staging verification for this increment; full Feature 012 worker restart/cancellation/concurrency and security acceptance. Live-only gates remain `BLOCKED` pending separate authorization. Do not infer feature completion from the focused deterministic tests.
+
+**Historical PR #152 candidate snapshot:** branch `arena/5ccc5ae3-ai-earn`, code commit `b646e832c0bb872c81eca0219c58f8c7167d0e64`, follow-up evidence commit `e8bb5bed187fc6eb3199661992d040bee040b22e`. PR #152 has since merged at `36a5d97`. The exact-PR checks then observed on head `e8bb5be` included PostgreSQL 16 integration/RLS, Cloud API/S3/Worker, Docker build/dependency audit, and Compose staging smoke; four Python matrix jobs were pending at that time and the main-only staging deployment hook was skipped. Those historical checks do not verify the new v41 consent increment.
+
+## Historical PR #152 implementation (merged; evidence from the pre-consent increment)
 
 - SQLite schema v40 provider-call evidence table; backup-first migration, structural checks, generated PostgreSQL DDL/RLS parity and owner-scoped history endpoint.
 - Provider adapter writes a durable `started` event before provider I/O and a response/failure event afterward. Prompts and response bodies are hashed and not stored; usage/correlation fields are bounded. Unfinished calls on a settled generation read as `outcome_unknown`.

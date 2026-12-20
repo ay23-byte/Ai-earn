@@ -144,16 +144,21 @@ REQUIRED_PHASE5_PATHS: tuple[str, ...] = (
     'ai_earn/lifecycle_states.py',
     'ai_earn/migrations/v39.py',
     'ai_earn/migrations/v40.py',
+    'ai_earn/migrations/v41.py',
+    'ai_earn/generation/provider_consent.py',
     'ai_earn/generation/provider_events.py',
     'ai_earn/generation/providers.py',
     'ai_earn/generation/ai_repair.py',
     'ai_earn/generation/repair.py',
     'ai_earn/generation/routes.py',
     'ai_earn/generation/worker.py',
+    'tests/test_generation_provider_consent.py',
     'tests/test_generation_provider_events.py',
     'tests/test_generation_routes.py',
     'tests/test_generation_worker_dispatch.py',
     'tests/test_state_migration_v40.py',
+    'tests/test_state_migration_v41.py',
+    'tests/test_product_specifications.py',
     'ai_earn/worker/__init__.py',
     'tests/test_migration_modules.py',
     'tests/test_pr105_postgres_persistence.py',
@@ -229,10 +234,10 @@ def evaluate_phase5_closure(
     # 1. Schema parity
     pg_schema = build_postgres_schema()
     schema_ok = (
-        LATEST_SCHEMA_VERSION == 40
+        LATEST_SCHEMA_VERSION == 41
         and len(pg_schema.auth_tables) == 4
-        and len(pg_schema.tenant_tables) == 89
-        and len(pg_schema.all_state_tables) == 91
+        and len(pg_schema.tenant_tables) == 90
+        and len(pg_schema.all_state_tables) == 92
     )
     checks["schema_parity"] = {
         "ok": schema_ok,

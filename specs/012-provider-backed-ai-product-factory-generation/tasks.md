@@ -5,8 +5,7 @@
 
 ## Phase 1 — Provider call evidence and bounds (US1)
 
-- [ ] T001 Add failing tests for no-call default, owner/config/revision-bound consent, and configured provider/model changes before implementation.
-- [ ] T001 Add failing tests for no-call default, owner/config/revision-bound consent, and configured provider/model changes before implementation.
+- [x] T001 Add no-call readiness, owner/config/revision-bound consent, provider/model/revision staleness, restart persistence, owner isolation, revocation, and event-time active-consent tests.
 - [x] T002 Add migration v40 provider-call event table, SQLite schema validation, migration/backup tests, generated PostgreSQL schema and RLS parity.
 - [x] T003 Instrument `ProviderAdapter` with durable call-start and terminal event callbacks, validated usage/correlation metadata, request/response digests, and no raw-content persistence.
 - [x] T004 Add owner-scoped readback and interrupted-call reconciliation to `outcome_unknown`; test foreign-owner 404, duplicate events, stale binding and conflicting digest.
@@ -23,8 +22,8 @@
 
 ## Phase 3 — Owner-confirmed lifecycle to real Chromium (US3/US4)
 
-- [ ] T012 Add readiness disclosure and required provider-consent request bound to exact owner/revision/provider/model/config and disclosure version.
-- [ ] T013 Update dashboard consent/confirmation/error state; show no success until durable readback; prove page load/spec save makes zero provider requests.
+- [x] T012 Add no-network authenticated readiness disclosure, exact owner/revision/provider/model/config-bound consent, durable v41 grant, pre-request worker/recorder enforcement, and explicit owner revocation.
+- [ ] T013 Finish dashboard consent acceptance: UI disclosure/confirmation/revocation and persisted status readback are implemented; still prove through authenticated browser that page load/spec save cause zero provider requests and that errors/restarts are handled.
 - [ ] T014 Extend the trusted Chromium harness to execute the exact persisted provider-generated project artifact in an isolated disposable runtime, not a local-template substitute.
 - [ ] T015 Capture load/navigation/responsive/basic-interaction/runtime/request/browser-failure observations; deny external HTTP(S); bind write/readback to generation, lifecycle, revision and package digest.
 - [ ] T016 Add actual failure/recovery browser cases, stale package/revision refusal, owner isolation and restart recovery; no source-label-only evidence may pass.

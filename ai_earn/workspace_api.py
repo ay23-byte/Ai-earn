@@ -1003,11 +1003,12 @@ class WorkspaceAPI:
                             operation_key=key,
                         )
                         return 201, self._ok({"job": job, "id": job["id"]})
-                # The generation-acceptance route lives under
-                # /product-specifications/{id}/generation but belongs to the
-                # generation surface, so it is offered before this block falls
-                # through to its own 404. Anything it does not claim still reaches
-                # that 404 unchanged.
+                # The generation disclosure and acceptance routes live under the
+                # specification resource. GET is configuration-only and performs
+                # no provider availability probe; POST requires the exact consent
+                # returned by this response for the acknowledged revision.
+                if len(parts) == 6 and parts[5] == "generation" and method == "GET":
+                    return self.generation_routes.readiness(token, parts[4])
                 if len(parts) == 6 and parts[5] == "generation" and method == "POST":
                     return self.generation_routes.create(token, parts[4], payload, key)
                 # Route 6: generation history for this specification.
@@ -1611,6 +1612,11 @@ class WorkspaceAPI:
         # 9. GET /generation/{id}/provider-events
         if len(parts) == 6 and parts[5] == "provider-events" and method == "GET":
             return True, routes.provider_events(token, parts[4])
+
+        # Owner-scoped explicit revocation is separate from cancellation: it
+        # blocks future provider calls while retaining current job/artifacts.
+        if len(parts) == 7 and parts[5:] == ["consent", "revoke"] and method == "POST":
+            return True, routes.revoke_consent(token, parts[4], payload)
 
         # 8. POST /generation/{id}/cancel
         if len(parts) == 6 and parts[5] == "cancel" and method == "POST":
