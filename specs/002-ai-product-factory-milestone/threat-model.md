@@ -54,8 +54,8 @@ the residual risk, and what this milestone must not weaken.
 | Threat | Control | Residual | Milestone rule |
 |---|---|---|---|
 | Revision mutated in place | Append-only revisions; `content_hash` | Low | Lifecycle transitions are also append-only |
-| Duplicate package/audit on retry | `operation_key` idempotency | Low | New endpoints reuse the same pattern |
-| False "completed" after interruption | Terminal-state handling; lease fencing in worker | Real PostgreSQL contention unrun | Lifecycle state must reflect artifacts that exist (FR-033) |
+| Duplicate package/audit on retry | Stable operation keys, durable Product Factory artifact-effect receipt, atomic write-once artifact creation, and SHA-256 reconciliation | Arbitrary external-provider effects remain at-least-once; no exactly-once claim | New endpoints reuse the same pattern; refuse digest conflicts |
+| False "completed" after interruption | Durable artifact receipt plus lease fencing and worker/factory heartbeat/reclaim | PostgreSQL CI tests queue contention/reclaim/RLS, but artifact-acceptance crash injection is SQLite/fake-store only | Lifecycle state must reflect artifacts that exist (FR-033) |
 
 ---
 
