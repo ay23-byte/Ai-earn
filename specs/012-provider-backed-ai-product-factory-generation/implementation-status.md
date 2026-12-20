@@ -1,6 +1,6 @@
 # Feature 012 implementation status
 
-**Worktree checkpoint:** active branch `arena/5ccc5ae3-ai-earn`, source HEAD `88690e4d7f6c8b375c0817d34ff9b70a2f9f2227`; edits are uncommitted and have no candidate commit SHA. This file reports local evidence only.
+**Candidate:** active branch `arena/5ccc5ae3-ai-earn`, commit `b646e832c0bb872c81eca0219c58f8c7167d0e64`, PR [#152](https://github.com/ay23-byte/Ai-earn/pull/152) open against `main`. Local test evidence below describes that worktree before commit; exact-SHA CI checks for this PR are not yet verified.
 
 ## Completed locally in this increment
 
