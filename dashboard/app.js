@@ -3275,8 +3275,11 @@ function initProductQaStudio() {
   });
 }
 
+let earnOsEnginesRefreshSequence = 0;
+
 async function refreshEarnOsEngines() {
   if (!apiState.account) return;
+  const refreshSequence = ++earnOsEnginesRefreshSequence;
   const safeGet = (url) => apiJson(url).catch(() => null);
   const [profRes, srcRes, runsRes, radarRes, prRes, jobsRes, chanRes, listRes, mktRes, deploymentRes, agentsRes, earnRes, recRes] = await Promise.all([
     safeGet("/api/v1/workspace/intel/profile"),
@@ -3293,6 +3296,9 @@ async function refreshEarnOsEngines() {
     safeGet("/api/v1/workspace/earnings-intel"),
     safeGet("/api/v1/workspace/reconciliation"),
   ]);
+  // A slower earlier refresh must not overwrite newer state (for example, the
+  // empty startup response arriving after a just-dispatched approval request).
+  if (refreshSequence !== earnOsEnginesRefreshSequence || !apiState.account) return;
 
   if (profRes && profRes.profile) {
     const p = profRes.profile;
