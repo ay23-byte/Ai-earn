@@ -54,7 +54,7 @@ workflow, and this matrix does not treat it as such.
 | Five deterministic package formats | **EXPERIMENTAL** | PDF/XLSX/Notion/Python/website asset; not proof of commercial completeness |
 | Marketplace adapters | **EXPERIMENTAL / UNVERIFIED LIVE** | Fakes only; no live listing claimed |
 | Production hosting / live payments | **BLOCKED** | `readiness.LIVE_BLOCKED`; infrastructure unprovisioned |
-| Cloud worker + durable queue | **EXPERIMENTAL** | Lease fencing and recovery tested locally; real PostgreSQL contention unrun |
+| Cloud worker + durable queue | **EXPERIMENTAL** | Product-build artifact receipts, write-once storage, digest reconciliation, lease renewal/reclaim, and stale-completion fencing are merged on `main` (`fd7397a`). Focused fault-injection and full local tests pass; PostgreSQL CI covers real queue contention/reclaim/RLS, while staging uses disposable MinIO. Exact-main Windows jobs were still running at last check; no live AWS S3 or arbitrary provider exactly-once guarantee. Delivery remains at-least-once. |
 
 ---
 

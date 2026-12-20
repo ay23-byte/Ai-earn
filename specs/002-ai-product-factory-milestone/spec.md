@@ -581,6 +581,8 @@ distinct.
 Recovery requirement: after any interrupted run, the product's reported state MUST match the artifacts
 that actually exist.
 
+**P1.2 implementation/evidence note (2026-12-19):** On merged `main` (`fd7397acad320b0fbe870590706de9e3fb5954f0`), Product Factory package creation records a durable `prepared` effect receipt before the object-store call, uses write-once storage, verifies/reconciles an existing object by digest, then records `accepted` before the factory completion is considered durable. Queue and factory leases heartbeat and reclaim; stale queue completion is lease-fenced. Deterministic local tests cover acceptance-then-crash, expiry/reclaim, duplicate delivery/concurrent writers, conflicting digest, reclaimed artifact recovery, and both heartbeats. PostgreSQL CI covers generic queue contention/reclaim and RLS, not the artifact-store crash window; staging uses MinIO, not live AWS S3. Treat delivery as at-least-once; these controls do not prove exactly-once behavior for arbitrary external providers. Overall evidence and remaining blockers are tracked in [`docs/COMPLETION_LEDGER.md`](../../docs/COMPLETION_LEDGER.md).
+
 ---
 
 ## Assumptions and Open Questions
