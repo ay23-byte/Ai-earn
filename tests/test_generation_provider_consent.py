@@ -14,7 +14,6 @@ from tests.test_generation_routes import _Base
 from ai_earn.generation.provider_consent import (
     ProviderConsentError,
     assert_active_provider_consent,
-    provider_config_sha256,
     validate_consent_payload,
 )
 from ai_earn.generation.providers import ProviderAdapter, ProviderUnavailable
