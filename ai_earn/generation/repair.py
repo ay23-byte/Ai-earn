@@ -146,9 +146,14 @@ def bounded_repair(
     build: Callable[[dict[str, bytes]], BuildResult],
     max_repair_attempts: int,
     strategy: Callable[[Mapping[str, bytes], int], RepairStrategy | None] | None = None,
+    failure_strategy: Callable[[Mapping[str, bytes], int, BuildResult], RepairStrategy | None] | None = None,
     on_attempt_reserved: Callable[[int, Mapping[str, bytes]], str | None] | None = None,
 ) -> BoundedRepairResult:
     """Build, then repair up to ``max_repair_attempts`` times, recording each attempt.
+
+    ``failure_strategy`` is an optional provider-backed strategy receiving only
+    the actual failed BuildResult. When supplied it takes precedence over the
+    deterministic strategy; there is no fallback if it declines or fails.
 
     An optional ``on_attempt_reserved`` hook persists an immutable candidate
     snapshot after the database allocates its attempt number and before the
@@ -262,10 +267,29 @@ def bounded_repair(
         if allocation.attempt_number is not None and allocation.attempt_number >= max_repair_attempts:
             break
 
-        proposal = chosen(current, (allocation.attempt_number or attempts_used) + 1)
+        if failure_strategy is not None:
+            try:
+                proposal = failure_strategy(
+                    current,
+                    (allocation.attempt_number or attempts_used) + 1,
+                    result,
+                )
+            except Exception as exc:
+                reason = (
+                    str(exc)[:200]
+                    if isinstance(exc, RepairRefused)
+                    else f"Provider repair was refused after {type(exc).__name__}."
+                )
+                refused.append(reason)
+                history.append({"attempt": str(attempts_used), "outcome": "refused", "detail": reason, "allocated": "n/a"})
+                break
+        else:
+            proposal = chosen(current, (allocation.attempt_number or attempts_used) + 1)
         if proposal is None:
             # No applicable repair is a legitimate outcome; it is recorded, not hidden.
             history.append({"attempt": str(attempts_used), "outcome": "no_repair", "detail": "", "allocated": "n/a"})
+            if failure_strategy is not None:
+                break
             continue
         allowed, reason = proposed_change_is_permitted(proposal.path, proposal.content)
         if not allowed:

@@ -615,6 +615,7 @@ class OpenAICompatibleProvider(ProviderBase):
                 "model": self.config.model,
                 "messages": messages,
                 "temperature": self.config.temperature,
+                "max_tokens": 1024,
             },
         )
         choices = response.get("choices")

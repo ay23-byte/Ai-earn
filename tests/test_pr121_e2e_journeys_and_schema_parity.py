@@ -530,14 +530,14 @@ class Phase9SchemaParityAndBackupDRTests(unittest.TestCase):
         schema = build_postgres_schema()
         self.assertEqual(schema.state_version, LATEST_SCHEMA_VERSION)
         self.assertEqual(schema.auth_version, 1)
-        # v38 added generation + attempt tables; v39 adds the two lifecycle
-        # tables. All four carry owner_id and therefore participate in RLS.
-        self.assertEqual(len(schema.all_state_tables), 90)
-        self.assertEqual(len(schema.tenant_tables), 88)
+        # v38 generation, v39 lifecycle, and v40 provider-evidence tables are owner-scoped.
+        self.assertEqual(len(schema.all_state_tables), 91)
+        self.assertEqual(len(schema.tenant_tables), 89)
         self.assertEqual(len(schema.auth_tables), 4)
-        self.assertEqual(len(schema.all_state_tables) + len(schema.auth_tables), 94)
+        self.assertEqual(len(schema.all_state_tables) + len(schema.auth_tables), 95)
         lifecycle_tables = {"product_lifecycles", "product_lifecycle_events"}
         self.assertTrue(lifecycle_tables <= set(schema.all_state_tables))
+        self.assertIn("product_generation_provider_events", schema.all_state_tables)
         self.assertTrue(lifecycle_tables <= set(schema.tenant_tables))
         generated_ddl = "\n".join(schema.state_statements)
         self.assertIn("CREATE TABLE IF NOT EXISTS product_lifecycles", generated_ddl)

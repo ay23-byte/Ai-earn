@@ -1608,6 +1608,10 @@ class WorkspaceAPI:
         if len(parts) == 5 and method == "GET":
             return True, routes.status(token, parts[4])
 
+        # 9. GET /generation/{id}/provider-events
+        if len(parts) == 6 and parts[5] == "provider-events" and method == "GET":
+            return True, routes.provider_events(token, parts[4])
+
         # 8. POST /generation/{id}/cancel
         if len(parts) == 6 and parts[5] == "cancel" and method == "POST":
             return True, routes.cancel(token, parts[4], payload, key)

@@ -192,6 +192,7 @@ class RealGenerationCallTests(_ServerCase):
         self.assertEqual(posts[0]["authorization"], "Bearer " + _KEY.decode())
 
         self.assertIn(b'"model": "test-model"', posts[0]["body"] or b'"model":"test-model"')
+        self.assertIn(b'"max_tokens": 1024', posts[0]["body"] or b'"max_tokens":1024')
         self.assertEqual(result["model"], "test-model")
         self.assertIn("files", result["output"])
         self.assertEqual(result["verification"], "draft_unverified")

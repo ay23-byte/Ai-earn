@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
+from .provider_events import ProviderCallRecorder
+
 from ..ai_assistant import ProviderBase
 from .plan import GenerationPlan, PlanError, parse_plan, plan_prompt
 
@@ -87,6 +89,7 @@ class ProviderAdapter:
 
     provider: ProviderBase
     timeout_seconds: int = 60
+    evidence: ProviderCallRecorder | None = None
 
     def __post_init__(self) -> None:
         if not hasattr(self.provider, "generate"):
@@ -108,45 +111,72 @@ class ProviderAdapter:
             return False
 
     def metadata(self) -> dict[str, Any]:
-        """Provider identity for persistence. ``verified`` is never true here."""
-        info: dict[str, Any] = {}
-        reporter = getattr(self.provider, "info", None)
-        if callable(reporter):
-            try:
-                reported = reporter()
-                if isinstance(reported, dict):
-                    info = reported
-            except Exception:
-                info = {}
-        model = info.get("model")
+        """Configured provider identity for persistence; never claim verification.
+
+        Built-in provider ``info()`` methods perform network availability probes.
+        Metadata is configuration, so use the immutable config object instead and
+        keep network probes out of evidence rendering.
+        """
+        config = getattr(self.provider, "config", None)
+        provider_name = getattr(config, "provider", None)
+        model = getattr(config, "model", None)
+        if not isinstance(provider_name, str) or not provider_name:
+            info: dict[str, Any] = {}
+            reporter = getattr(self.provider, "info", None)
+            if callable(reporter):
+                try:
+                    reported = reporter()
+                    if isinstance(reported, dict):
+                        info = reported
+                except Exception:
+                    info = {}
+            provider_name = str(info.get("provider") or _provider_name(self.provider))
+            model = info.get("model")
         return {
-            "provider": str(info.get("provider") or _provider_name(self.provider)),
+            "provider": str(provider_name),
             "model": str(model) if isinstance(model, str) and model else None,
             "mode": self.mode.value,
-            # AI output is unreviewed until sandbox execution and owner review both
-            # happen. There is deliberately no code path that sets this true.
             "verified": False,
         }
 
     # -- generation ----------------------------------------------------------
 
-    def _call(self, prompt: str) -> str:
-        if not self.is_available():
-            raise ProviderUnavailable(
-                "The configured AI provider is not available. Configure one, or use the stub "
-                "provider for simulated output."
+    def _call(self, prompt: str, *, stage: str) -> str:
+        metadata = self.metadata()
+        call_id: str | None = None
+        if self.evidence is not None and metadata["provider"] in {"ollama", "openai"} and metadata["model"]:
+            call_id = self.evidence.start(
+                stage=stage,
+                prompt=prompt,
+                provider=str(metadata["provider"]),
+                model=str(metadata["model"]),
+                mode=str(metadata["mode"]),
             )
         try:
+            if not self.is_available():
+                raise ProviderUnavailable(
+                    "The configured AI provider is not available. Configure one, or use the stub "
+                    "provider for simulated output."
+                )
             result = self.provider.generate(prompt)
-        except ProviderUnavailable:
-            raise
+            if not isinstance(result, dict):
+                raise ProviderUnavailable("The AI provider returned an unexpected response type.")
+            output = result.get("output")
+            if not isinstance(output, str) or not output.strip():
+                raise ProviderUnavailable("The AI provider returned no output.")
         except Exception as exc:
+            if call_id is not None and self.evidence is not None:
+                self.evidence.finish(call_id, event_kind="failed", error_code=type(exc).__name__)
+            if isinstance(exc, ProviderUnavailable):
+                raise
             raise ProviderUnavailable(f"The AI provider failed while generating: {type(exc).__name__}.") from exc
-        if not isinstance(result, dict):
-            raise ProviderUnavailable("The AI provider returned an unexpected response type.")
-        output = result.get("output")
-        if not isinstance(output, str) or not output.strip():
-            raise ProviderUnavailable("The AI provider returned no output.")
+        if call_id is not None and self.evidence is not None:
+            self.evidence.finish(
+                call_id,
+                event_kind="response_received",
+                response=output,
+                usage=result.get("usage"),
+            )
         return output
 
     def draft_plan(self, requirements: str) -> GenerationPlan:
@@ -155,10 +185,12 @@ class ProviderAdapter:
             prompt = plan_prompt(requirements)
         except PlanError as exc:
             raise ProviderUnavailable(str(exc)) from exc
-        return parse_plan(self._call(prompt))
+        return parse_plan(self._call(prompt, stage="plan"))
 
-    def draft_source(self, prompt: str) -> str:
+    def draft_source(self, prompt: str, *, stage: str = "source") -> str:
         """Ask the provider for source files. Callers must parse the payload."""
         if not isinstance(prompt, str) or not prompt.strip():
             raise ProviderUnavailable("A source-generation prompt is required.")
-        return self._call(prompt)
+        if stage not in {"source", "repair"}:
+            raise ProviderUnavailable("The provider generation stage is invalid.")
+        return self._call(prompt, stage=stage)

@@ -179,6 +179,8 @@ from .migrations import v38 as _migration_v38
 from .migrations.v38 import _V38_SCHEMA
 from .migrations import v39 as _migration_v39
 from .migrations.v39 import _V39_SCHEMA
+from .migrations import v40 as _migration_v40
+from .migrations.v40 import _V40_SCHEMA
 from .lifecycle_states import STATES as _PRODUCT_LIFECYCLE_STATES, is_allowed as _lifecycle_transition_allowed
 from .migrations.v37 import _V37_EVENTS_SCHEMA
 from .migrations.v36 import (
@@ -241,10 +243,11 @@ _apply_v36 = _migration_v36.apply
 _apply_v37 = _migration_v37.apply
 _apply_v38 = _migration_v38.apply
 _apply_v39 = _migration_v39.apply
+_apply_v40 = _migration_v40.apply
 
 APPLICATION_ID = 0x41494533  # AIE3, distinct from the auth-only database.
 SCHEMA_VERSION = 1  # New files still bootstrap as version 1; upgrades are explicit.
-LATEST_SCHEMA_VERSION = 39
+LATEST_SCHEMA_VERSION = 40
 SUPPORTED_STATE_VERSIONS = frozenset(range(1, LATEST_SCHEMA_VERSION + 1))
 
 
@@ -826,6 +829,18 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
                 ("repair_number", "INTEGER", 0, 0), ("details_json", "TEXT", 1, 0),
                 ("occurred_at", "INTEGER", 1, 0),
             ]
+        if version >= 40:
+            expected_columns["product_generation_provider_events"] = [
+                ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0),
+                ("generation_id", "TEXT", 1, 0), ("revision_id", "TEXT", 1, 0),
+                ("revision_hash", "TEXT", 1, 0), ("provider_call_id", "TEXT", 1, 0),
+                ("stage", "TEXT", 1, 0), ("event_kind", "TEXT", 1, 0),
+                ("provider", "TEXT", 1, 0), ("model", "TEXT", 1, 0),
+                ("mode", "TEXT", 1, 0), ("request_sha256", "TEXT", 1, 0),
+                ("response_sha256", "TEXT", 0, 0), ("usage_json", "TEXT", 1, 0),
+                ("correlation_id", "TEXT", 0, 0), ("error_code", "TEXT", 1, 0),
+                ("occurred_at", "INTEGER", 1, 0),
+            ]
         expected_columns["deployment_releases"] = [
             ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0), ("product_id", "TEXT", 1, 0),
             ("factory_job_id", "TEXT", 1, 0), ("action", "TEXT", 1, 0), ("target", "TEXT", 1, 0),
@@ -1009,6 +1024,11 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
             ("index", "product_lifecycles_idea_idx"),
             ("index", "product_lifecycles_generation_idx"),
             ("index", "product_lifecycle_events_history_idx"),
+        ])
+    if version >= 40:
+        expected_objects.extend([
+            ("index", "product_generation_provider_events_history_idx"),
+            ("index", "product_generation_provider_events_call_idx"),
         ])
     if version >= 29:
         expected_objects.append(("index", "ai_provider_configs_owner_idx"))
@@ -1348,6 +1368,8 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
         schemas.append(_V38_SCHEMA)
     if version >= 39:
         schemas.append(_V39_SCHEMA)
+    if version >= 40:
+        schemas.append(_V40_SCHEMA)
     for schema in schemas:
         for name, statement in schema.items():
             # v24 alters project_tasks via ALTER TABLE; sql formatting differs from CREATE literal, so rely on PRAGMA table_info instead
@@ -2988,6 +3010,19 @@ class StateStorage:
             self.backup_to(backup, confirmed=True)
             _apply_v39(conn)
             if _validate_schema(conn) != 39:
+                raise StateStorageError("Migration produced an incompatible schema.")
+            _check_integrity(conn)
+
+    def migrate_to_v40(self, backup: Path, *, confirmed: bool = False) -> None:
+        """Upgrade version 39 to provider-call evidence after a verified backup."""
+        if confirmed is not True:
+            raise StateStorageError("Explicit confirmation is required to migrate state.")
+        with self.transaction() as conn:
+            if _validate_schema(conn) != 39:
+                raise StateStorageError("Only version 39 can be upgraded to version 40.")
+            self.backup_to(backup, confirmed=True)
+            _apply_v40(conn)
+            if _validate_schema(conn) != 40:
                 raise StateStorageError("Migration produced an incompatible schema.")
             _check_integrity(conn)
 

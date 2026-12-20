@@ -24,12 +24,12 @@ class TestPhase5ReleaseGate(unittest.TestCase):
     def test_evaluate_phase5_closure_passes_on_repo(self) -> None:
         report = evaluate_phase5_closure()
         self.assertTrue(report["ok"], json.dumps(report, indent=2))
-        # v39 adds two owner-scoped lifecycle tables and their RLS policies.
-        # Keep exact counts so PostgreSQL parity drift cannot be absorbed by a range.
-        self.assertEqual(report["checks"]["schema_parity"]["schema_version"], 39)
+        # v39 lifecycle plus v40 provider-evidence tables remain owner-scoped.
+        # Exact counts prevent PostgreSQL parity drift from being absorbed by a range.
+        self.assertEqual(report["checks"]["schema_parity"]["schema_version"], 40)
         self.assertEqual(report["checks"]["schema_parity"]["auth_tables"], 4)
-        self.assertEqual(report["checks"]["schema_parity"]["state_tables"], 90)
-        self.assertEqual(report["checks"]["schema_parity"]["rls_tables"], 88)
+        self.assertEqual(report["checks"]["schema_parity"]["state_tables"], 91)
+        self.assertEqual(report["checks"]["schema_parity"]["rls_tables"], 89)
         self.assertEqual(
             report["checks"]["phase5_artifacts"]["total_required"],
             len(REQUIRED_PHASE5_PATHS),

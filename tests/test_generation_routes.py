@@ -574,9 +574,9 @@ class StatusNoveltyTests(unittest.TestCase):
 
 
 class RouteInventoryTests(unittest.TestCase):
-    """T060: exactly eight new routes, matching contracts §11."""
+    """Feature 012 adds one owner-scoped provider-evidence readback route."""
 
-    def test_the_contract_lists_exactly_eight_routes(self) -> None:
+    def test_the_contract_lists_eight_base_routes_plus_the_provider_events_extension(self) -> None:
         text = Path("specs/004-ai-product-creation-engine/contracts/api.md").read_text(
             encoding="utf-8"
         )
@@ -597,8 +597,12 @@ class RouteInventoryTests(unittest.TestCase):
                 ("POST", "/generation/{id}/cancel"),
             },
         )
+        feature_012 = Path("specs/012-provider-backed-ai-product-factory-generation/contracts/api.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("GET /api/v1/workspace/generation/{generation_id}/provider-events", feature_012)
 
-    def test_the_dispatcher_implements_exactly_eight_shapes(self) -> None:
+    def test_the_dispatcher_implements_the_base_shapes_and_evidence_extension(self) -> None:
         source = Path("ai_earn/generation/routes.py").read_text(encoding="utf-8")
         public = [
             name
@@ -606,6 +610,7 @@ class RouteInventoryTests(unittest.TestCase):
             if f"    def {name}(" in source
         ]
         self.assertEqual(len(public), 8, public)
+        self.assertIn("    def provider_events(", source)
         # A binary route must not be smuggled through the JSON dispatcher.
         dispatch_source = Path("ai_earn/workspace_api.py").read_text(encoding="utf-8")
         self.assertIn("def generation_file(", dispatch_source)
