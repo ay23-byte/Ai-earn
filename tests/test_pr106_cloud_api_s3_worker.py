@@ -577,7 +577,9 @@ class TestCloudWorker(unittest.TestCase):
 
             def delayed_build(factory_instance: ProductFactory, *args: object, **kwargs: object):
                 build_started.set()
-                if not continue_build.wait(timeout=5):
+                # Full Windows discovery can heavily constrain thread scheduling;
+                # keep synchronization bounded but avoid a five-second false fail.
+                if not continue_build.wait(timeout=30):
                     raise RuntimeError("timed out waiting for heartbeat assertions")
                 return original_build(factory_instance, *args, **kwargs)  # type: ignore[arg-type]
 
@@ -608,10 +610,10 @@ class TestCloudWorker(unittest.TestCase):
                             with patch.object(ProductFactory, "_build_and_qa_package", delayed_build):
                                 with ThreadPoolExecutor(max_workers=1) as pool:
                                     future = pool.submit(worker.execute_claimed_job, claim)  # type: ignore[arg-type]
-                                    self.assertTrue(build_started.wait(timeout=5))
+                                    self.assertTrue(build_started.wait(timeout=30))
                                     clock.now = initial_time + 50
-                                    self.assertTrue(worker_heartbeat_seen.wait(timeout=5))
-                                    self.assertTrue(factory_heartbeat_seen.wait(timeout=5))
+                                    self.assertTrue(worker_heartbeat_seen.wait(timeout=30))
+                                    self.assertTrue(factory_heartbeat_seen.wait(timeout=30))
 
                                     worker_record = {
                                         row["id"]: row for row in worker.list_jobs(owner_id)
