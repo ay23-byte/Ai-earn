@@ -1,6 +1,6 @@
 # Feature 012 implementation status
 
-**Candidate:** active branch `arena/5ccc5ae3-ai-earn`, commit `b646e832c0bb872c81eca0219c58f8c7167d0e64`, PR [#152](https://github.com/ay23-byte/Ai-earn/pull/152) open against `main`. Local test evidence below describes that worktree before commit; exact-SHA CI checks for this PR are not yet verified.
+**Candidate:** active branch `arena/5ccc5ae3-ai-earn`, code commit `b646e832c0bb872c81eca0219c58f8c7167d0e64`, PR [#152](https://github.com/ay23-byte/Ai-earn/pull/152) open against `main`. The follow-up evidence note is committed as `e8bb5bed187fc6eb3199661992d040bee040b22e`. Exact-PR checks observed on head `e8bb5be`: PostgreSQL 16 integration/RLS, Cloud API/S3/Worker, Docker build/dependency audit, and Compose staging smoke passed; the four Python matrix jobs were pending at last check, and the main-only staging deployment hook was skipped.
 
 ## Completed locally in this increment
 
