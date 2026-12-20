@@ -11,6 +11,7 @@
 - Require exact `confirmed: true` consent for OpenAI-compatible and Ollama queue acceptance; stale revision, model/provider/config/disclosure mismatch, missing consent, or revoked replay is rejected before enqueue.
 - Persist the presented disclosure and grant with the generation; recheck the active grant and provider fingerprint in worker dispatch and transactionally at every durable provider-call start immediately before generation I/O.
 - Added explicit owner-scoped `POST /generation/{id}/consent/revoke`. Cancellation also revokes consent. Revocation prevents future requests but cannot recall a request already sent.
+- The Product Lifecycle AI queue now accepts the same consent object returned for its exact specification revision; idempotent lifecycle replay re-enters the generation consent gate and refuses revoked consent.
 - Removed provider availability probes from generation flow. They would otherwise be untracked network requests outside the durable call limit. No live provider was called during this work.
 
 ## Deterministic verification observed
@@ -31,7 +32,7 @@ The earlier 143-test run above predates the final adapter and dashboard edits an
 python -m unittest tests.test_generation_provider_consent tests.test_generation_provider_events tests.test_generation_routes tests.test_generation_worker_dispatch tests.test_generation_plan_and_provider tests.test_generation_provider_wiring tests.test_scenario_d_repair_ai_output -v
 ```
 
-A separate follow-up of the v41/v40/migration-module/dashboard-contract/schema-parity checks passed **9 tests, no skips** in 7.135 seconds. The phase-5 release gate also passed locally after updating its inventory and schema expectations: schema v41, 92 state tables, 90 RLS tables, 4 auth tables, 137 required artifacts present, zero secret-scan offenders, and the live-payments gate remained blocked as designed. The release-gate result predates this final adapter edit and was not rerun. These are local deterministic results, not exact-commit CI.
+A separate follow-up of the v41/v40/migration-module/dashboard-contract/schema-parity checks passed **9 tests, no skips** in 7.135 seconds. After the Product Lifecycle queue was wired to the consent gate, the latest focused consent/lifecycle/route run passed **61 tests, no skips** in 120.405 seconds; Ruff, compileall, diff checks, and the regular Mypy gate also passed on that working tree. The phase-5 release gate passed locally at schema v41, 92 state tables, 90 RLS tables, 137 required artifacts present, and zero secret-scan offenders; this release-gate result predates the lifecycle queue edits and was not rerun. These are local deterministic results, not exact-commit CI.
 
 ## Still open; do not mark complete
 

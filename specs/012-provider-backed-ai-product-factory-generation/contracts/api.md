@@ -65,6 +65,8 @@ The request must include the current revision ID/hash and, for external/local pr
 
 The owner grant and exact disclosed text/digest are persisted durably with the generation before enqueue. Missing, false, stale, mismatched, revoked, cross-owner or changed-provider configuration consent is refused before provider dispatch. Existing approval and fit-acknowledgment gates remain authoritative; process-level live approval and credentials remain separately required. Responses include durable IDs/status, never prompts, generated content, or secrets.
 
+The lifecycle queue route `POST /api/v1/workspace/product-lifecycles/{lifecycle_id}/generation/queue` accepts the same `provider_consent` object for `engine: "ai"`. Callers obtain it from the specification readiness response; the consent is forwarded to the same generation acceptance gate. Lifecycle queue replay rechecks the generation's durable consent, so a replay after revocation is refused. The `factory` engine does not accept provider consent because it does not make provider calls.
+
 ## Explicit consent revocation
 
 `POST /api/v1/workspace/generation/{generation_id}/consent/revoke`

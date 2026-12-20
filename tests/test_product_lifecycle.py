@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from tests import private_temp_directory
 
+from ai_earn.ai_assistant import AIProviderConfig
 from ai_earn.auth import AuthService
 from ai_earn.auth_storage import AuthStorage
 from ai_earn.generation.artifacts import GeneratedArtifacts, GeneratedAttemptArtifacts
@@ -67,15 +68,30 @@ _FILES = {
 }
 
 
-class _FakeExternalProvider:
+class _FakeOllamaFixture:
+    """Deterministic in-process Ollama-shaped output; never performs HTTP I/O."""
+
+    def __init__(self) -> None:
+        self.config = AIProviderConfig(
+            provider="ollama",
+            mode="sandbox",
+            model="fixture-v1",
+            base_url="http://127.0.0.1:11434",
+        )
+
     def info(self) -> dict[str, str]:
-        return {"provider": "fake", "model": "fake-1"}
+        return {"provider": "ollama", "model": self.config.model}
 
     def is_available(self) -> bool:
         return True
 
     def generate(self, prompt: str) -> dict[str, str]:
-        if "You are generating the source files" in prompt:
+        if "Repair one failed generated Python application" in prompt:
+            output = json.dumps({
+                "path": "app.py",
+                "content": _FILES["files"][0]["content"] + "# deterministic fixture repair\n",
+            })
+        elif "You are generating the source files" in prompt:
             output = json.dumps(_FILES)
         else:
             output = json.dumps(_PLAN)
@@ -99,7 +115,7 @@ class ProductLifecycleTests(unittest.TestCase):
                 self.root / f"before-v{version}.sqlite3", confirmed=True
             )
         self.artifacts = InMemoryArtifactStore()
-        self.provider = _FakeExternalProvider()
+        self.provider = _FakeOllamaFixture()
         self.api = WorkspaceAPI(
             self.auth,
             self.state,
@@ -154,6 +170,27 @@ class ProductLifecycleTests(unittest.TestCase):
             {"requirement_id": requirement_id, **details}
             for requirement_id, details in current.items()
         ]
+
+    def _provider_consent(self, specification_id: str) -> dict[str, object]:
+        status, body = self.api.dispatch(
+            "GET",
+            f"/api/v1/workspace/product-specifications/{specification_id}/generation",
+            self.token,
+        )
+        self.assertEqual(status, 200, body)
+        ready = body["data"]
+        disclosure = ready["disclosure"]
+        return {
+            "confirmed": True,
+            "provider": ready["provider"],
+            "model": ready["model"],
+            "mode": ready["mode"],
+            "revision_id": ready["revision_id"],
+            "revision_hash": ready["revision_hash"],
+            "provider_config_sha256": disclosure["provider_config_sha256"],
+            "disclosure_version": disclosure["version"],
+            "disclosure_sha256": disclosure["sha256"],
+        }
 
     def _acknowledged(self, *, key: str, max_repairs: int = 3) -> dict:
         record = self._specification(key=key, max_repairs=max_repairs)
@@ -239,11 +276,51 @@ class ProductLifecycleTests(unittest.TestCase):
             "POST",
             f"{base}/{lifecycle_id}/generation/queue",
             self.token,
-            {"engine": "ai"},
+            {
+                "engine": "ai",
+                "provider_consent": self._provider_consent(lifecycle["specification_id"]),
+            },
             operation_key=key + "_queue",
         )
         self.assertEqual(status, 202)
         return acknowledged, body["data"]["lifecycle"]
+
+    def test_lifecycle_ai_queue_requires_consent_and_replay_rechecks_revocation(self) -> None:
+        acknowledged = self._acknowledged(key="m2_lifecycle_consent_01", max_repairs=0)
+        path = f"/api/v1/workspace/product-lifecycles/{acknowledged['id']}/generation/queue"
+        operation_key = "m2_lifecycle_consent_queue_01"
+        status, missing = self.api.dispatch(
+            "POST", path, self.token, {"engine": "ai"}, operation_key=operation_key
+        )
+        self.assertEqual(status, 409)
+        self.assertEqual(missing["error"]["code"], "provider_consent_required")
+        with self.state.transaction() as conn:
+            self.assertEqual(int(conn.execute("SELECT COUNT(*) FROM product_generations").fetchone()[0]), 0)
+
+        consent = self._provider_consent(acknowledged["specification_id"])
+        status, accepted = self.api.dispatch(
+            "POST", path, self.token,
+            {"engine": "ai", "provider_consent": consent},
+            operation_key=operation_key,
+        )
+        self.assertEqual(status, 202, accepted)
+        generation_id = accepted["data"]["lifecycle"]["generation"]["generation_id"]
+        revoke_status, _ = self.api.dispatch(
+            "POST",
+            f"/api/v1/workspace/generation/{generation_id}/consent/revoke",
+            self.token,
+            {},
+            operation_key="m2_lifecycle_consent_revoke_01",
+        )
+        self.assertEqual(revoke_status, 200)
+        replay_status, replay = self.api.dispatch(
+            "POST", path,
+            self.token,
+            {"engine": "ai", "provider_consent": consent},
+            operation_key=operation_key,
+        )
+        self.assertEqual(replay_status, 409)
+        self.assertEqual(replay["error"]["code"], "provider_consent_required")
 
     def _worker(self) -> CloudWorker:
         return CloudWorker(
@@ -661,16 +738,19 @@ class ProductLifecycleTests(unittest.TestCase):
         )
         self.assertEqual(acknowledged_replay["events"], acknowledged["events"])
 
+        consent = self._provider_consent(specification["specification_id"])
         queued = self.lifecycle.queue_generation(
             self.token,
             specification["id"],
             engine="ai",
+            provider_consent=consent,
             operation_key="m2_action_replay_queue_01",
         )
         queued_replay = self.lifecycle.queue_generation(
             self.token,
             specification["id"],
             engine="ai",
+            provider_consent=consent,
             operation_key="m2_action_replay_queue_01",
         )
         self.assertEqual(queued_replay["generation_id"], queued["generation_id"])

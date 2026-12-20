@@ -878,18 +878,26 @@ class ProductLifecycleService:
         lifecycle_id: str,
         *,
         engine: str = "ai",
+        provider_consent: Mapping[str, Any] | None = None,
         operation_key: str,
     ) -> dict[str, Any]:
         ident = self._id(lifecycle_id, "lifecycle_id")
         key = self._key(operation_key)
         if engine not in {"ai", "factory"}:
             raise ProductLifecycleValidationError("engine must be 'ai' or 'factory'.")
+        if provider_consent is not None and not isinstance(provider_consent, Mapping):
+            raise ProductLifecycleValidationError("provider_consent must be an object.")
+        if engine == "factory" and provider_consent is not None:
+            raise ProductLifecycleValidationError("provider_consent applies only to AI generation.")
+        consent_values = dict(provider_consent) if provider_consent is not None else None
         snapshot = self.get(token, ident, recover=False)
         request_values = {
             "engine": engine,
             "revision_id": snapshot["revision_id"],
             "revision_hash": snapshot["revision_hash"],
         }
+        if consent_values is not None:
+            request_values["provider_consent"] = consent_values
         replay = self._replay_if_present(
             token, ident, action="generation_queued", operation_key=key,
             request_values=request_values,
@@ -908,6 +916,26 @@ class ProductLifecycleService:
                     or not generation["job_id"]
                 ):
                     raise ProductLifecycleEvidenceError("The replayed AI generation is no longer bound to this lifecycle.")
+                # Route every AI replay through the generation idempotency gate as
+                # well: this rechecks active consent/config and refuses replay after
+                # revocation rather than returning a stale lifecycle snapshot.
+                routes = self._generation_routes()
+                route_payload = {
+                    "mode": "ai",
+                    "max_repair_attempts": int(replay["max_repair_attempts"]) + 1,
+                    "expected_revision_id": replay["revision_id"],
+                    "expected_hash": replay["revision_hash"],
+                }
+                if consent_values is not None:
+                    route_payload["provider_consent"] = consent_values
+                accepted_status, _accepted = routes.create(
+                    token,
+                    str(replay["specification_id"]),
+                    route_payload,
+                    self._component_key(replay["owner_id"], ident, "ai-generation", key),
+                )
+                if accepted_status not in {200, 202}:
+                    raise ProductLifecycleConflict("The replayed AI generation consent is no longer active.")
                 replay["generation"] = {
                     "generation_id": generation_id,
                     "status": str(generation["status"]),
@@ -945,6 +973,7 @@ class ProductLifecycleService:
                     "max_repair_attempts": snapshot["max_repair_attempts"] + 1,
                     "expected_revision_id": snapshot["revision_id"],
                     "expected_hash": snapshot["revision_hash"],
+                    **({"provider_consent": consent_values} if consent_values is not None else {}),
                 },
                 route_key,
             )

@@ -806,11 +806,12 @@ class WorkspaceAPI:
                             operation_key=key,
                         )})
                     if group == "generation" and action == "queue":
-                        values = self._only(payload, {"engine"})
+                        values = self._only(payload, {"engine", "provider_consent"})
                         result = lifecycle.queue_generation(
                             token,
                             lifecycle_id,
                             engine=values.get("engine", "ai"),
+                            provider_consent=values.get("provider_consent"),
                             operation_key=key,
                         )
                         accepted_status = result.get("generation", {}).get("accepted_status")
