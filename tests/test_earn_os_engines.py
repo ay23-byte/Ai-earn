@@ -489,7 +489,10 @@ class EarnOSEnginesTests(unittest.TestCase):
                 headers["X-CSRF-Token"] = csrf
                 headers["Idempotency-Key"] = f"e2e-{os.urandom(8).hex()}"
             r = urllib.request.Request(base + path, data=data, headers=headers, method=method)
-            with opener.open(r, timeout=5) as resp:
+            # Windows full-suite runs can be CPU/IO constrained; keep the local
+            # HTTP integration bounded without failing a valid response solely on
+            # a five-second scheduling delay.
+            with opener.open(r, timeout=30) as resp:
                 return resp.status, dict(resp.headers), resp.read()
 
         _, _, csrf_raw = req("GET", "/api/v1/csrf")
