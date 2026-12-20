@@ -51,6 +51,7 @@ from .inspection import (
     reader_for,
 )
 from .jobs import GenerationRequest, accept_generation, cancel_generation
+from .provider_events import list_provider_events
 
 __all__ = [
     "GenerationRoutes",
@@ -565,6 +566,19 @@ class GenerationRoutes:
             read_right=reader_for(artifacts, owner, right),
         )
         return 200, self._api._ok({"from": left, "to": right, **result})
+
+    # -- 9. GET /generation/{id}/provider-events -------------------------
+
+    def provider_events(self, token: str, generation_id: str) -> tuple[int, dict]:
+        """Read sanitized provider-call evidence for this owner's generation."""
+        owner = self._owner(token)
+        try:
+            with self._state.transaction() as conn:
+                generation_row(conn, owner, generation_id)
+        except GenerationNotFound:
+            raise
+        events = list_provider_events(self._state, owner_id=owner, generation_id=generation_id)
+        return 200, self._api._ok({"generation_id": generation_id, "events": events})
 
     # -- 8. POST /generation/{id}/cancel ----------------------------------
 

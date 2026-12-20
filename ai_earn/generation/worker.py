@@ -16,9 +16,11 @@ from ..product_specifications import ProductSpecificationEngine
 from ..storage.artifact_store import ArtifactStore
 from .ai_generator import SourceUnavailable, generate_source
 from .artifacts import GeneratedArtifacts, GeneratedAttemptArtifacts, GeneratedArtifactStoreError
+from .ai_repair import propose_provider_repair
 from .build import BuildOutcome
 from .plan import PlanError
 from .providers import ProviderAdapter, ProviderUnavailable
+from .provider_events import ProviderCallRecorder
 from .repair import bounded_repair
 
 
@@ -189,6 +191,15 @@ def run_generation_job(
             or metadata["mode"] != str(generation["generation_mode"])
         ):
             return {"outcome": "failed", "error_class": "provider_binding_changed"}
+        if metadata["provider"] in {"ollama", "openai"} and metadata["model"]:
+            evidence = ProviderCallRecorder(
+                state,
+                owner_id=owner,
+                generation_id=generation_id,
+                revision_id=str(generation["revision_id"]),
+                revision_hash=str(generation["revision_hash"]),
+            )
+            adapter = ProviderAdapter(cast(ProviderBase, provider), evidence=evidence)
 
         specifications = ProductSpecificationEngine(worker_auth, state)
         specifications.set_fit_evaluator_from_module()
@@ -278,6 +289,9 @@ def run_generation_job(
                 files=files,
                 build=build_and_store,
                 max_repair_attempts=cap,
+                failure_strategy=(
+                    lambda candidate, _attempt, failure: propose_provider_repair(adapter, candidate, failure)
+                ) if metadata["provider"] in {"ollama", "openai"} else None,
                 on_attempt_reserved=lambda number, candidate: attempt_artifacts.store_attempt(
                     owner_id=owner,
                     generation_id=generation_id,

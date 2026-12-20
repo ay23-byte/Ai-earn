@@ -1,0 +1,176 @@
+"""Durable provider-call evidence stores hashes/usage, never prompts or output."""
+from __future__ import annotations
+
+import json
+import types
+import unittest
+
+from tests.test_generation_routes import _Base
+
+from ai_earn.generation.provider_events import MAX_PROVIDER_CALLS_PER_GENERATION, ProviderCallRecorder, ProviderEventError, list_provider_events
+from ai_earn.generation.providers import ProviderAdapter
+
+
+class ProviderEventPersistenceTests(_Base):
+    def _bind_openai(self) -> dict:
+        generation = self.create_generation(key="provider_events_generation_01")
+        with self.state.transaction() as conn:
+            conn.execute(
+                "UPDATE product_generations SET provider='openai',model='gpt-test',generation_mode='external' "
+                "WHERE id=? AND owner_id=?",
+                (generation["generation_id"], self.owner_id),
+            )
+        return generation
+
+    def _recorder(self, generation: dict) -> ProviderCallRecorder:
+        return ProviderCallRecorder(
+            self.state,
+            owner_id=self.owner_id,
+            generation_id=generation["generation_id"],
+            revision_id=generation["revision_id"],
+            revision_hash=generation["revision_hash"],
+            clock=lambda: 1_800_000_000,
+        )
+
+    def test_adapter_records_start_and_redacted_response_evidence(self) -> None:
+        generation = self._bind_openai()
+        recorder = self._recorder(generation)
+
+        class Provider:
+            config = types.SimpleNamespace(provider="openai", model="gpt-test")
+
+            def is_available(self) -> bool:
+                return True
+
+            def generate(self, prompt: str) -> dict:
+                self.prompt = prompt
+                return {
+                    "output": "secret generated source that is never stored",
+                    "usage": {"prompt_tokens": 9, "completion_tokens": 12},
+                }
+
+        provider = Provider()
+        returned = ProviderAdapter(provider, evidence=recorder).draft_source("owner brief")
+        self.assertEqual(returned, "secret generated source that is never stored")
+        events = list_provider_events(
+            self.state, owner_id=self.owner_id, generation_id=generation["generation_id"]
+        )
+        self.assertEqual([event["event_kind"] for event in events], ["started", "response_received"])
+        self.assertEqual(events[0]["stage"], "source")
+        self.assertEqual(events[0]["provider"], "openai")
+        self.assertEqual(events[1]["usage"], {
+            "completion_tokens": 12,
+            "prompt_tokens": 9,
+            "provenance": "provider_reported",
+        })
+        self.assertEqual(len(events[0]["request_sha256"]), 64)
+        self.assertEqual(len(events[1]["response_sha256"]), 64)
+        encoded = json.dumps(events)
+        self.assertNotIn("owner brief", encoded)
+        self.assertNotIn("secret generated source", encoded)
+
+    def test_orphaned_started_event_is_reported_as_unknown(self) -> None:
+        generation = self._bind_openai()
+        self._recorder(generation).start(
+            stage="plan",
+            prompt="private idea text",
+            provider="openai",
+            model="gpt-test",
+            mode="external",
+        )
+        with self.state.transaction() as conn:
+            conn.execute("UPDATE product_generations SET status='failed' WHERE id=?", (generation["generation_id"],))
+        events = list_provider_events(
+            self.state, owner_id=self.owner_id, generation_id=generation["generation_id"]
+        )
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["event_kind"], "outcome_unknown")
+        self.assertEqual(events[0]["error_code"], "worker_interrupted")
+        self.assertNotIn("private idea text", json.dumps(events))
+
+    def test_provider_call_budget_counts_durable_started_calls(self) -> None:
+        generation = self._bind_openai()
+        recorder = self._recorder(generation)
+        for number in range(MAX_PROVIDER_CALLS_PER_GENERATION):
+            recorder.start(
+                stage="plan",
+                prompt=f"bounded request {number}",
+                provider="openai",
+                model="gpt-test",
+                mode="external",
+            )
+        with self.assertRaisesRegex(ProviderEventError, "budget"):
+            recorder.start(
+                stage="plan",
+                prompt="must not start",
+                provider="openai",
+                model="gpt-test",
+                mode="external",
+            )
+        events = list_provider_events(
+            self.state, owner_id=self.owner_id, generation_id=generation["generation_id"]
+        )
+        self.assertEqual(len(events), MAX_PROVIDER_CALLS_PER_GENERATION)
+        self.assertEqual(len({event["provider_call_id"] for event in events}), MAX_PROVIDER_CALLS_PER_GENERATION)
+
+    def test_provider_events_are_owner_scoped(self) -> None:
+        generation = self._bind_openai()
+        self._recorder(generation).start(
+            stage="plan",
+            prompt="private",
+            provider="openai",
+            model="gpt-test",
+            mode="external",
+        )
+        self.assertEqual(
+            list_provider_events(
+                self.state,
+                owner_id=str(self.auth.profile(self.other_token)["id"]),
+                generation_id=generation["generation_id"],
+            ),
+            [],
+        )
+        path = f"/api/v1/workspace/generation/{generation['generation_id']}/provider-events"
+        status, body = self.api.dispatch("GET", path, self.token)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(body["data"]["events"]), 1)
+        foreign_status, foreign_body = self.api.dispatch("GET", path, self.other_token)
+        self.assertEqual(foreign_status, 404)
+        self.assertEqual(foreign_body["error"]["code"], "not_found")
+
+    def test_recorder_refuses_config_or_revision_mismatch(self) -> None:
+        generation = self._bind_openai()
+        recorder = ProviderCallRecorder(
+            self.state,
+            owner_id=self.owner_id,
+            generation_id=generation["generation_id"],
+            revision_id=generation["revision_id"],
+            revision_hash="0" * 64,
+        )
+        with self.assertRaisesRegex(Exception, "binding"):
+            recorder.start(
+                stage="plan",
+                prompt="private",
+                provider="openai",
+                model="gpt-test",
+                mode="external",
+            )
+
+    def test_terminal_event_is_idempotent_but_conflict_is_refused(self) -> None:
+        generation = self._bind_openai()
+        recorder = self._recorder(generation)
+        call_id = recorder.start(
+            stage="plan",
+            prompt="private",
+            provider="openai",
+            model="gpt-test",
+            mode="external",
+        )
+        recorder.finish(call_id, event_kind="response_received", response="plan")
+        recorder.finish(call_id, event_kind="response_received", response="plan")
+        with self.assertRaisesRegex(Exception, "Conflicting"):
+            recorder.finish(call_id, event_kind="response_received", response="different")
+
+
+if __name__ == "__main__":
+    unittest.main()

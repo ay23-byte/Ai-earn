@@ -26,10 +26,10 @@ class TestReleaseBundleAndPromotionHardening(unittest.TestCase):
         self.assertTrue(manifest["ok"])
         self.assertEqual(manifest["schema_version"], LATEST_SCHEMA_VERSION)
         self.assertEqual(manifest["postgres_parity"]["auth_tables"], 4)
-        # v39 adds two owner-scoped lifecycle tables and their RLS policies.
-        self.assertEqual(manifest["postgres_parity"]["state_tables"], 90)
-        self.assertEqual(manifest["postgres_parity"]["rls_tables"], 88)
-        self.assertEqual(len(CRITICAL_RELEASE_ARTIFACTS), 151)
+        # v40 adds the owner-scoped provider evidence table and its RLS policy.
+        self.assertEqual(manifest["postgres_parity"]["state_tables"], 91)
+        self.assertEqual(manifest["postgres_parity"]["rls_tables"], 89)
+        self.assertEqual(len(CRITICAL_RELEASE_ARTIFACTS), 160)
         self.assertEqual(len(CRITICAL_RELEASE_ARTIFACTS), len(set(CRITICAL_RELEASE_ARTIFACTS)))
         self.assertTrue(manifest["live_blocked"])
         self.assertFalse(manifest["ready_for_public_launch"])

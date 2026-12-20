@@ -135,6 +135,122 @@ class ProductGenerationWorkerTests(_Base):
         self.assertEqual(str(settled["status"]), "completed")
         self.assertIsNone(settled["lease_id"])
 
+    def test_configured_provider_call_evidence_is_bound_to_generated_job(self) -> None:
+        import types
+
+        from ai_earn.generation.provider_events import list_provider_events
+
+        class EvidenceProvider(_FakeExternalProvider):
+            config = types.SimpleNamespace(provider="openai", model="gpt-test")
+
+            def info(self) -> dict[str, str]:
+                return {"provider": "openai", "model": "gpt-test"}
+
+        provider = EvidenceProvider()
+        self.api._generation_provider = provider
+        accepted = self.create_generation(key="worker_generation_provider_events_01")
+        generation_id = accepted["generation_id"]
+        worker = CloudWorker(self.state, artifact_store=self.store, generation_provider=provider)
+        claimed = worker.claim_next_job(owner_id=self.owner_id)
+        passed = BuildResult(
+            outcome=BuildOutcome.PASSED,
+            detail="Generated tests passed in the isolated build runner.",
+            executed=True,
+            duration_ms=10,
+        )
+        with patch("ai_earn.generation.build.build_project", return_value=passed):
+            result = worker.execute_claimed_job(claimed)
+        self.assertEqual(result["result"]["status"], "ready")
+        events = list_provider_events(self.state, owner_id=self.owner_id, generation_id=generation_id)
+        self.assertEqual([event["event_kind"] for event in events], [
+            "started", "response_received", "started", "response_received"
+        ])
+        self.assertEqual([event["stage"] for event in events], ["plan", "plan", "source", "source"])
+        self.assertTrue(all(event["provider"] == "openai" and event["mode"] == "external" for event in events))
+        self.assertTrue(all(len(event["request_sha256"]) == 64 for event in events))
+        self.assertTrue(all(event["response_sha256"] for event in events if event["event_kind"] == "response_received"))
+        self.assertFalse(any("You are generating" in str(event) for event in events))
+
+    def test_provider_repair_uses_actual_failure_and_preserves_attempt_history(self) -> None:
+        import types
+
+        from ai_earn.generation.provider_events import list_provider_events
+
+        repair_files = {
+            "files": [
+                {"path": "app.py", "content": "def message():\n    return 'broken'\n"},
+                {
+                    "path": "tests/test_generated_application.py",
+                    "content": "import unittest\nfrom app import message\n\nclass AppTests(unittest.TestCase):\n    def test_message(self):\n        self.assertEqual(message(), 'fixed')\n",
+                },
+            ]
+        }
+
+        class RepairProvider:
+            config = types.SimpleNamespace(provider="openai", model="gpt-test")
+            prompts: list[str] = []
+
+            def info(self) -> dict[str, str]:
+                return {"provider": "openai", "model": "gpt-test"}
+
+            def is_available(self) -> bool:
+                return True
+
+            def generate(self, prompt: str) -> dict[str, str]:
+                self.prompts.append(prompt)
+                if "Repair one failed generated Python application" in prompt:
+                    output = json.dumps({"path": "app.py", "content": "def message():\n    return 'fixed'\n"})
+                elif "You are generating the source files" in prompt:
+                    output = json.dumps(repair_files)
+                else:
+                    output = json.dumps(_PLAN)
+                return {"output": output, "usage": {"prompt_tokens": 20, "completion_tokens": 15}}
+
+        provider = RepairProvider()
+        self.api._generation_provider = provider
+        accepted = self.create_generation(key="worker_generation_provider_repair_01")
+        generation_id = accepted["generation_id"]
+        worker = CloudWorker(self.state, artifact_store=self.store, generation_provider=provider)
+        claimed = worker.claim_next_job(owner_id=self.owner_id)
+
+        def measured_build(files: dict[str, bytes]) -> BuildResult:
+            if b"broken" in files.get("app.py", b""):
+                return BuildResult(
+                    outcome=BuildOutcome.FAILED,
+                    detail="Generated test assertion failed in app.py.",
+                    executed=True,
+                    duration_ms=12,
+                    error_class="test_failure",
+                    output_tail='File "/tmp/generated/app.py", line 2, in message\\nAuthorization: Bearer secret-token-value-should-never-leave-host\\nAssertionError: expected fixed',
+                )
+            return BuildResult(
+                outcome=BuildOutcome.PASSED,
+                detail="Generated tests passed after provider repair.",
+                executed=True,
+                duration_ms=14,
+            )
+
+        with patch("ai_earn.generation.build.build_project", side_effect=measured_build):
+            result = worker.execute_claimed_job(claimed)
+        self.assertEqual(result["result"]["status"], "ready")
+        repair_prompt = next(prompt for prompt in provider.prompts if "Repair one failed generated Python application" in prompt)
+        self.assertIn("Authorization: Bearer [redacted]", repair_prompt)
+        self.assertNotIn("secret-token-value-should-never-leave-host", repair_prompt)
+        with self.state.transaction() as conn:
+            attempts = conn.execute(
+                "SELECT attempt_number,kind,outcome FROM product_generation_attempts "
+                "WHERE generation_id=? ORDER BY attempt_number",
+                (generation_id,),
+            ).fetchall()
+        self.assertEqual([(int(row[0]), str(row[1]), str(row[2])) for row in attempts], [
+            (1, "initial", "failed"), (2, "repair", "passed")
+        ])
+        events = list_provider_events(self.state, owner_id=self.owner_id, generation_id=generation_id)
+        self.assertEqual([event["stage"] for event in events if event["event_kind"] == "started"], [
+            "plan", "source", "repair"
+        ])
+        self.assertEqual(events[-1]["usage"]["provenance"], "provider_reported")
+
     def test_provider_binding_change_fails_closed_without_a_build_attempt(self) -> None:
         accepted = self.create_generation(key="worker_generation_binding_01")
         generation_id = accepted["generation_id"]
