@@ -245,14 +245,19 @@ jobs:
           test_status=${PIPESTATUS[0]}
           set -e
           if [ "$test_status" -ne 0 ]; then
-            safe_tail=$(tail -n 100 /tmp/postgres-integration.log | sed -E 's#postgres(ql)?://[^[:space:]\")]+#[redacted DSN]#g; s#pg_ci_password|app_ci_password#[redacted]#g' | tr '\n' ' ' | sed 's/%/%25/g; s/\r/%0D/g')
+            failure_detail=$(awk '/^(FAIL|ERROR): / {capture=1} capture {print}' /tmp/postgres-integration.log)
+            if [ -z "$failure_detail" ]; then
+              failure_detail=$(tail -n 40 /tmp/postgres-integration.log)
+            fi
+            safe_detail=$(printf '%s\n' "$failure_detail" | sed -E 's#postgres(ql)?://[^[:space:]\")]+#[redacted DSN]#g; s#pg_ci_password|app_ci_password#[redacted]#g')
+            annotation_detail=$(printf '%s' "$safe_detail" | tr '\n' ' ' | cut -c1-3500 | sed 's/%/%25/g; s/\r/%0D/g')
             {
               echo "## PostgreSQL integration failure details"
               echo '```text'
-              printf '%s\n' "$safe_tail" | fold -s -w 160
+              printf '%s\n' "$safe_detail" | fold -s -w 160
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
-            printf '::error title=PostgreSQL integration details::%s\n' "$safe_tail"
+            printf '::error title=PostgreSQL integration details::%s\n' "$annotation_detail"
           fi
           exit "$test_status"
 
