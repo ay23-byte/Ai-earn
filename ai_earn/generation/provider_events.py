@@ -9,6 +9,8 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
+from .transactions import owner_transaction
+
 
 class ProviderEventError(RuntimeError):
     """Provider evidence could not be persisted or its binding was invalid."""
@@ -99,7 +101,7 @@ class ProviderCallRecorder:
             sort_keys=True,
             separators=(",", ":"),
         ).encode("utf-8")
-        with self.state.transaction() as conn:
+        with owner_transaction(self.state, self.owner_id) as conn:
             call_count = conn.execute(
                 "SELECT COUNT(DISTINCT provider_call_id) FROM product_generation_provider_events "
                 "WHERE owner_id=? AND generation_id=?",
@@ -178,7 +180,7 @@ class ProviderCallRecorder:
         if isinstance(correlation_id, str):
             candidate = "".join(c for c in correlation_id if c.isalnum() or c in "_.-")[:128]
             safe_correlation = candidate or None
-        with self.state.transaction() as conn:
+        with owner_transaction(self.state, self.owner_id) as conn:
             start = conn.execute(
                 "SELECT id FROM product_generation_provider_events "
                 "WHERE owner_id=? AND generation_id=? AND provider_call_id=? AND event_kind='started'",
@@ -228,7 +230,7 @@ class ProviderCallRecorder:
 
 def list_provider_events(state: Any, *, owner_id: str, generation_id: str) -> list[dict[str, Any]]:
     """Read provider events for one owner, deriving unknown outcomes from starts."""
-    with state.transaction() as conn:
+    with owner_transaction(state, owner_id) as conn:
         generation = conn.execute(
             "SELECT status FROM product_generations WHERE id=? AND owner_id=?",
             (generation_id, owner_id),

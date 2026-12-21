@@ -95,6 +95,10 @@ jobs:
         if: runner.os == 'Linux' && matrix.python-version == '3.13'
         run: node tools/browser_qa/smoke.mjs
 
+      - name: Run Feature 012 authenticated generation and real-product preview acceptance
+        if: runner.os == 'Linux' && matrix.python-version == '3.13'
+        run: python -m unittest tests.test_generation_browser_e2e -v
+
       - name: Install pinned generated-app browser QA tooling
         if: runner.os == 'Linux' && matrix.python-version == '3.13'
         run: npm ci --prefix tools/generated_app_browser_qa --ignore-scripts --no-audit --no-fund

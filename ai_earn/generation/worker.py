@@ -22,6 +22,7 @@ from .plan import PlanError
 from .providers import ProviderAdapter, ProviderUnavailable
 from .provider_events import ProviderCallRecorder
 from .repair import bounded_repair
+from .transactions import owner_transaction
 
 
 class GenerationJobError(RuntimeError):
@@ -64,7 +65,7 @@ def run_generation_job(
 
     token = worker_auth.token
     owner = _owner(worker_auth, token)
-    with jobs.transaction() as conn:
+    with owner_transaction(jobs, owner) as conn:
         job = conn.execute(
             "SELECT owner_id,payload_json FROM worker_jobs WHERE id=? AND owner_id=?",
             (job_id, owner),
@@ -87,7 +88,7 @@ def run_generation_job(
     ):
         raise GenerationJobError("Generation worker payload has an invalid generation ID.")
 
-    with state.transaction() as conn:
+    with owner_transaction(state, owner) as conn:
         generation = conn.execute(
             "SELECT id,owner_id,specification_id,revision_id,revision_hash,status,provider,model,"
             "generation_mode,max_repair_attempts,job_id FROM product_generations "
@@ -121,6 +122,7 @@ def run_generation_job(
                 job_id,
                 lambda _payload: {"outcome": "not_executed"},
                 claimed_lease_id=claimed_lease_id,
+                owner_id=owner,
             )
         if last_outcome == BuildOutcome.PASSED.value:
             try:
@@ -132,6 +134,7 @@ def run_generation_job(
                     job_id,
                     lambda _payload: {"outcome": "failed"},
                     claimed_lease_id=claimed_lease_id,
+                    owner_id=owner,
                 )
             return claim_and_run(
                 state,
@@ -139,6 +142,7 @@ def run_generation_job(
                 job_id,
                 lambda _payload: {"outcome": "ready"},
                 claimed_lease_id=claimed_lease_id,
+                owner_id=owner,
             )
         if last_outcome == BuildOutcome.NOT_EXECUTED.value:
             return claim_and_run(
@@ -147,6 +151,7 @@ def run_generation_job(
                 job_id,
                 lambda _payload: {"outcome": "not_executed"},
                 claimed_lease_id=claimed_lease_id,
+                owner_id=owner,
             )
         if last_outcome == "cancelled":
             return claim_and_run(
@@ -155,6 +160,7 @@ def run_generation_job(
                 job_id,
                 lambda _payload: {"outcome": "cancelled"},
                 claimed_lease_id=claimed_lease_id,
+                owner_id=owner,
             )
         if last_outcome == BuildOutcome.FAILED.value and len(attempts) >= cap:
             return claim_and_run(
@@ -163,6 +169,7 @@ def run_generation_job(
                 job_id,
                 lambda _payload: {"outcome": "failed"},
                 claimed_lease_id=claimed_lease_id,
+                owner_id=owner,
             )
         try:
             source_files = _read_stored_files(artifacts, owner, generation_id)
@@ -173,6 +180,7 @@ def run_generation_job(
                 job_id,
                 lambda _payload: {"outcome": "not_executed"},
                 claimed_lease_id=claimed_lease_id,
+                owner_id=owner,
             )
     else:
         source_files = None
@@ -197,7 +205,7 @@ def run_generation_job(
                 config_sha256 = adapter.configuration_sha256()
                 from .provider_consent import assert_active_provider_consent
 
-                with state.transaction() as conn:
+                with owner_transaction(state, owner) as conn:
                     assert_active_provider_consent(
                         conn,
                         owner_id=owner,
@@ -252,7 +260,7 @@ def run_generation_job(
             return {"outcome": "failed", "error_class": "fit_acknowledgment_missing"}
 
         factory = ProductFactory(worker_auth, state, artifact_store=artifact_store)
-        with state.transaction() as conn:
+        with owner_transaction(state, owner) as conn:
             root = conn.execute(
                 "SELECT product_id,product_type FROM product_specifications WHERE id=? AND owner_id=?",
                 (generation["specification_id"], owner),
@@ -336,4 +344,5 @@ def run_generation_job(
         job_id,
         work,
         claimed_lease_id=claimed_lease_id,
+        owner_id=owner,
     )

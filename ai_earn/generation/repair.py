@@ -22,6 +22,7 @@ from typing import Callable, Mapping
 from .. import product_qa
 from .attempts import allocate_attempt, attempt_count
 from .build import BuildOutcome, BuildResult
+from .transactions import owner_transaction
 
 __all__ = [
     "BoundedRepairResult",
@@ -179,7 +180,7 @@ def bounded_repair(
         # phase, that ran builds whose attempt could not be written down: measured
         # at 4 builds executed and 2 rows recorded. The ledger is the evidence that
         # the bound was honoured, so a build it cannot record must not happen.
-        with state.transaction() as conn:  # type: ignore[attr-defined]
+        with owner_transaction(state, owner_id) as conn:
             allocation = allocate_attempt(
                 conn,
                 owner_id=owner_id,
@@ -223,7 +224,7 @@ def bounded_repair(
         if snapshot_digest is not None:
             marker = f"candidate_sha256={snapshot_digest}; "
             persisted_detail = marker + result.detail[: 4096 - len(marker)]
-        with state.transaction() as conn:  # type: ignore[attr-defined]
+        with owner_transaction(state, owner_id) as conn:
             recorded = conn.execute(
                 "UPDATE product_generation_attempts SET outcome=?, error_class=?, duration_ms=?, detail=? "
                 "WHERE id=? AND generation_id=?",
@@ -306,7 +307,7 @@ def bounded_repair(
         current = dict(current)
         current[proposal.path] = proposal.content
 
-    with state.transaction() as conn:  # type: ignore[attr-defined]
+    with owner_transaction(state, owner_id) as conn:
         used = attempt_count(conn, generation_id)
     if final is None:
         # The ledger was already full when this call started, so no build ran.

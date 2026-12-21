@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sqlite3
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -20,6 +21,7 @@ from ai_earn.invoices import Invoices
 from ai_earn.opportunities import Opportunities
 from ai_earn.order_drafts import OrderDrafts
 from ai_earn.postgres_adapter import PostgresAdapterUnavailable
+from ai_earn.generation.artifacts import GeneratedArtifacts, GeneratedArtifactStoreError
 from ai_earn.product_factory import ProductFactory
 from ai_earn.product_fit import to_acknowledgment_fit
 from ai_earn.product_specifications import (
@@ -29,6 +31,8 @@ from ai_earn.product_specifications import (
 from ai_earn.products import Products
 from ai_earn.services import Services
 from ai_earn.state_storage import LATEST_SCHEMA_VERSION, StateStorage
+from ai_earn.storage.artifact_store import LocalArtifactStore
+from ai_earn.workspace_api import WorkspaceAPI
 from ai_earn.storage import (
     HybridRow,
     PostgresAuthStorage,
@@ -661,6 +665,174 @@ class RealPostgresRLSIsolationTests(unittest.TestCase):
             operation_key="tenant-a-spec-queue",
         )
 
+        # Feature 012 v41 consent and generation ownership are verified against the
+        # actual PostgreSQL schema under the provisioned NOBYPASSRLS application role.
+        self.assertEqual(LATEST_SCHEMA_VERSION, 41)
+        with self.pg_state_admin.transaction() as schema_conn:
+            self.assertEqual(schema_conn.schema_version(), 41)
+        from ai_earn.worker.cloud_worker import ensure_worker_schema
+        ensure_worker_schema(self.pg_state_admin, apply_rls=True)
+        with self._psycopg.connect(self._admin_dsn, autocommit=True) as grant_conn:
+            grant_conn.execute(
+                f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {self._schema_name} TO PUBLIC"
+            )
+            grant_conn.execute(
+                f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {self._schema_name} TO PUBLIC"
+            )
+
+        class FixtureProvider:
+            config = types.SimpleNamespace(provider="openai", model="pg-fixture-only")
+
+            def is_available(self):
+                return True
+
+            def generate(self, _prompt):
+                raise AssertionError("The PostgreSQL consent acceptance must not call a provider.")
+
+        artifact_tmp = tempfile.TemporaryDirectory(prefix="pg-feature012-artifacts-")
+        self.addCleanup(artifact_tmp.cleanup)
+        artifact_store = LocalArtifactStore(Path(artifact_tmp.name) / "store")
+        api = WorkspaceAPI(
+            auth,
+            self.pg_state_app,
+            artifact_store=artifact_store,
+            generation_provider=FixtureProvider(),
+        )
+        # The schema was installed through the privileged fixture connection;
+        # requests use only the least-privileged owner-bound application store.
+        api._generation_worker_store = self.pg_state_app
+        readiness_path = f"/api/v1/workspace/product-specifications/{specification['id']}/generation"
+        readiness_status, readiness_body = api.dispatch("GET", readiness_path, tok_a)
+        self.assertEqual(readiness_status, 200, readiness_body)
+        readiness = readiness_body["data"]
+        self.assertTrue(readiness["requires_explicit_consent"])
+        disclosure = readiness["disclosure"]
+        consent = {
+            "confirmed": True,
+            "provider": readiness["provider"],
+            "model": readiness["model"],
+            "mode": readiness["mode"],
+            "revision_id": readiness["revision_id"],
+            "revision_hash": readiness["revision_hash"],
+            "provider_config_sha256": disclosure["provider_config_sha256"],
+            "disclosure_version": disclosure["version"],
+            "disclosure_sha256": disclosure["sha256"],
+        }
+        accept_status, accepted_body = api.dispatch(
+            "POST",
+            readiness_path,
+            tok_a,
+            {
+                "expected_revision_id": readiness["revision_id"],
+                "expected_hash": readiness["revision_hash"],
+                "provider_consent": consent,
+                "max_repair_attempts": 1,
+            },
+            operation_key="pg-feature012-generation-accept",
+        )
+        self.assertEqual(accept_status, 202, accepted_body)
+        generation_id = accepted_body["data"]["generation_id"]
+        revision_hash = str(approved["content_hash"])
+        with self.pg_state_app.transaction(owner_id=owner_a) as conn:
+            worker_job_id_row = conn.execute(
+                "SELECT job_id FROM product_generations WHERE id=? AND owner_id=?",
+                (generation_id, owner_a),
+            ).fetchone()
+            self.assertIsNotNone(worker_job_id_row)
+            worker_job_id = str(worker_job_id_row[0])
+            self.assertEqual(
+                conn.execute("SELECT status FROM worker_jobs WHERE id=?", (worker_job_id,)).fetchone(),
+                ("queued",),
+            )
+        with self.pg_state_app.transaction(owner_id=owner_b) as conn:
+            self.assertEqual(
+                conn.execute("SELECT id FROM worker_jobs WHERE id=?", (worker_job_id,)).fetchall(),
+                [],
+            )
+        self.assertEqual(accepted_body["data"]["revision_hash"], revision_hash)
+
+        with self.pg_state_app.transaction(owner_id=owner_a) as conn:
+            self.assertEqual(
+                conn.execute("SELECT owner_id,status FROM product_generations WHERE id=?", (generation_id,)).fetchone(),
+                (owner_a, "queued"),
+            )
+            consent_row = conn.execute(
+                "SELECT owner_id,revision_id,revision_hash,provider,mode,revoked_at "
+                "FROM product_generation_provider_consents WHERE generation_id=?",
+                (generation_id,),
+            ).fetchone()
+            self.assertEqual(
+                consent_row,
+                (owner_a, approved["revision_id"], revision_hash, "openai", "external", None),
+            )
+
+        # API reads and a fresh DB connection both confirm durable owner-scoped state.
+        status_code, status_body = api.dispatch(
+            "GET", f"/api/v1/workspace/generation/{generation_id}", tok_a
+        )
+        self.assertEqual(status_code, 200, status_body)
+        self.assertEqual(status_body["data"]["status"], "queued")
+        self.assertEqual(
+            api.dispatch("GET", f"/api/v1/workspace/generation/{generation_id}", tok_b)[0],
+            404,
+        )
+        reopened = PostgresStateStorage(dsn=self._app_dsn, use_pool=False)
+        try:
+            with reopened.transaction(owner_id=owner_a) as conn:
+                self.assertEqual(
+                    conn.execute("SELECT status FROM product_generations WHERE id=?", (generation_id,)).fetchone(),
+                    ("queued",),
+                )
+                self.assertEqual(
+                    conn.execute(
+                        "SELECT generation_id FROM product_generation_provider_consents WHERE generation_id=?",
+                        (generation_id,),
+                    ).fetchone(),
+                    (generation_id,),
+                )
+        finally:
+            reopened.close()
+
+        # Artifact retrieval additionally requires the authenticated owner's RLS-visible
+        # ready generation and the artifact backend's owner namespace.
+        artifacts = GeneratedArtifacts(artifact_store)
+        artifacts.store_generation(
+            owner_id=owner_a,
+            generation_id=generation_id,
+            files={"app.py": b"FEATURE_012_PG_FIXTURE = True\n"},
+        )
+        with self.pg_state_app.transaction(owner_id=owner_a) as conn:
+            conn.execute(
+                "UPDATE product_generations SET status='ready',verified=0,updated_at=30001 WHERE id=? AND owner_id=?",
+                (generation_id, owner_a),
+            )
+        file_status, source, _headers = api.generation_file(tok_a, generation_id, "app.py")
+        self.assertEqual(file_status, 200)
+        self.assertEqual(source, b"FEATURE_012_PG_FIXTURE = True\n")
+        hidden_status, _hidden, _headers = api.generation_file(tok_b, generation_id, "app.py")
+        self.assertEqual(hidden_status, 404)
+        with self.assertRaises(GeneratedArtifactStoreError):
+            artifacts.manifest(owner_id=owner_b, generation_id=generation_id)
+
+        with self._psycopg.connect(self._app_dsn) as app_connection:
+            app_role_name = str(app_connection.execute("SELECT current_user").fetchone()[0])
+        with self._psycopg.connect(self._admin_dsn) as inspection:
+            role_flags = inspection.execute(
+                "SELECT rolsuper,rolbypassrls FROM pg_roles WHERE rolname=%s",
+                (app_role_name,),
+            ).fetchone()
+            self.assertIsNotNone(role_flags, "RLS assertions must use the configured application role")
+            self.assertFalse(bool(role_flags[0]), "The application role must not be PostgreSQL superuser")
+            self.assertFalse(bool(role_flags[1]), "The application role must be NOBYPASSRLS")
+            for table_name in ("product_generations", "product_generation_provider_consents"):
+                policy_state = inspection.execute(
+                    "SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid=%s::regclass",
+                    (table_name,),
+                ).fetchone()
+                self.assertIsNotNone(policy_state, table_name)
+                self.assertTrue(bool(policy_state[0]), f"RLS is disabled for {table_name}")
+                self.assertTrue(bool(policy_state[1]), f"FORCE RLS is disabled for {table_name}")
+
         # Direct SQL under owner_b cannot see, update, delete, or spoof owner_a rows.
         with self.pg_state_app.transaction(owner_id=owner_b) as conn:
             leaked = conn.execute("SELECT id FROM opportunities WHERE id = %s", (opp_a,)).fetchall()
@@ -676,6 +848,29 @@ class RealPostgresRLSIsolationTests(unittest.TestCase):
             self.assertEqual(
                 conn.execute("SELECT id FROM product_specification_events WHERE specification_id=%s", (specification["id"],)).fetchall(),
                 [],
+            )
+            self.assertEqual(
+                conn.execute("SELECT id FROM product_generations WHERE id=%s", (generation_id,)).fetchall(),
+                [],
+            )
+            self.assertEqual(
+                conn.execute(
+                    "SELECT id FROM product_generation_provider_consents WHERE generation_id=%s",
+                    (generation_id,),
+                ).fetchall(),
+                [],
+            )
+            self.assertEqual(
+                conn.execute("UPDATE product_generations SET status='failed' WHERE id=%s", (generation_id,)).rowcount,
+                0,
+            )
+            self.assertEqual(
+                conn.execute(
+                    "UPDATE product_generation_provider_consents SET revoked_at=30001, "
+                    "revocation_code='owner_revoked' WHERE generation_id=%s",
+                    (generation_id,),
+                ).rowcount,
+                0,
             )
             self.assertEqual(
                 conn.execute("SELECT job_id FROM product_specification_job_bindings WHERE job_id=%s", (queued["id"],)).fetchall(),
