@@ -1014,7 +1014,7 @@ class RealPostgresRLSIsolationTests(unittest.TestCase):
                 finally:
                     release_admission.set()
                 admitted_call = admission_future.result(timeout=5)
-                self.assertEqual(admitted_call, "started")
+                self.assertRegex(admitted_call, r"^[0-9a-f]{32}$")
                 self.assertTrue(revoke_future.result(timeout=5))
         with self.pg_state_app.transaction(owner_id=owner_a) as conn:
             admitted_event = conn.execute(
