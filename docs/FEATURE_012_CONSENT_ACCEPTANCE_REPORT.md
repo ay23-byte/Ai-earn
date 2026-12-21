@@ -2,7 +2,7 @@
 
 **Status:** Consent controls remain implemented. Deterministic authenticated generation-to-artifact-to-real-Chromium-preview acceptance is now `VERIFIED_LOCALLY`; overall Feature 012 remains `PARTIALLY_IMPLEMENTED` because live-provider acceptance, owner-dashboard consent UX review/export, and PostgreSQL 16 execution of the new RLS assertions remain outstanding.
 
-**Source:** branch `arena/5ccc5ae3-ai-earn`, based on merged main commit `b344b287fc32ee925ea83982248c181232f2e9ac`. The acceptance and RLS work is currently uncommitted; this report describes the local worktree, not an exact-commit CI result.
+**Source:** branch `arena/5ccc5ae3-ai-earn`, based on merged main commit `b344b287fc32ee925ea83982248c181232f2e9ac`; focused review is open in PR [#154](https://github.com/ay23-byte/Ai-earn/pull/154). This report records local verification and does not claim exact-head CI until the PR checks complete.
 
 ## Implemented in this increment
 
