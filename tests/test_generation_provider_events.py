@@ -8,22 +8,46 @@ import unittest
 from tests.test_generation_routes import _Base
 
 from ai_earn.generation.provider_events import MAX_PROVIDER_CALLS_PER_GENERATION, ProviderCallRecorder, ProviderEventError, list_provider_events
+from ai_earn.generation.provider_consent import insert_provider_consent, provider_disclosure, revoke_provider_consent
 from ai_earn.generation.providers import ProviderAdapter
 
 
 class ProviderEventPersistenceTests(_Base):
     def _bind_openai(self) -> dict:
         generation = self.create_generation(key="provider_events_generation_01")
+        provider = types.SimpleNamespace(
+            config=types.SimpleNamespace(provider="openai", model="gpt-test")
+        )
+        disclosure = provider_disclosure(
+            provider,
+            revision_id=generation["revision_id"],
+            revision_hash=generation["revision_hash"],
+        )
         with self.state.transaction() as conn:
             conn.execute(
                 "UPDATE product_generations SET provider='openai',model='gpt-test',generation_mode='external' "
                 "WHERE id=? AND owner_id=?",
                 (generation["generation_id"], self.owner_id),
             )
+            insert_provider_consent(
+                conn,
+                owner_id=self.owner_id,
+                generation_id=generation["generation_id"],
+                revision_id=generation["revision_id"],
+                revision_hash=generation["revision_hash"],
+                disclosure=disclosure,
+                consented_at=1_800_000_000,
+            )
+        self.provider_config_sha256 = disclosure["provider_config_sha256"]
         return generation
 
     def _recorder(self, generation: dict) -> ProviderCallRecorder:
-        return ProviderCallRecorder(
+        class TestRecorder(ProviderCallRecorder):
+            def start(self, **kwargs):
+                kwargs.setdefault("provider_config_sha256", self.test_config_sha256)
+                return super().start(**kwargs)
+
+        recorder = TestRecorder(
             self.state,
             owner_id=self.owner_id,
             generation_id=generation["generation_id"],
@@ -31,6 +55,8 @@ class ProviderEventPersistenceTests(_Base):
             revision_hash=generation["revision_hash"],
             clock=lambda: 1_800_000_000,
         )
+        recorder.test_config_sha256 = self.provider_config_sha256
+        return recorder
 
     def test_adapter_records_start_and_redacted_response_evidence(self) -> None:
         generation = self._bind_openai()
@@ -138,6 +164,30 @@ class ProviderEventPersistenceTests(_Base):
         self.assertEqual(foreign_status, 404)
         self.assertEqual(foreign_body["error"]["code"], "not_found")
 
+    def test_recorder_refuses_call_after_owner_revokes_consent(self) -> None:
+        generation = self._bind_openai()
+        recorder = self._recorder(generation)
+        with self.state.transaction() as conn:
+            self.assertTrue(revoke_provider_consent(
+                conn,
+                owner_id=self.owner_id,
+                generation_id=generation["generation_id"],
+                now=1_800_000_001,
+            ))
+        with self.assertRaisesRegex(ProviderEventError, "consent"):
+            recorder.start(
+                stage="source",
+                prompt="this must never reach the provider",
+                provider="openai",
+                model="gpt-test",
+                mode="external",
+                provider_config_sha256=self.provider_config_sha256,
+            )
+        events = list_provider_events(
+            self.state, owner_id=self.owner_id, generation_id=generation["generation_id"]
+        )
+        self.assertEqual(events, [])
+
     def test_recorder_refuses_config_or_revision_mismatch(self) -> None:
         generation = self._bind_openai()
         recorder = ProviderCallRecorder(
@@ -154,6 +204,7 @@ class ProviderEventPersistenceTests(_Base):
                 provider="openai",
                 model="gpt-test",
                 mode="external",
+                provider_config_sha256=self.provider_config_sha256,
             )
 
     def test_terminal_event_is_idempotent_but_conflict_is_refused(self) -> None:

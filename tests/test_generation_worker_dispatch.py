@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import types
 import unittest
 from unittest.mock import patch
 
@@ -52,8 +53,11 @@ _FILES = {
 
 
 class _FakeExternalProvider:
+    # Provider-shaped test double; generation goes only to this in-process fixture.
+    config = types.SimpleNamespace(provider="openai", model="fake-1")
+
     def info(self) -> dict[str, str]:
-        return {"provider": "fake", "model": "fake-1"}
+        return {"provider": "openai", "model": "fake-1"}
 
     def is_available(self) -> bool:
         return True
@@ -256,8 +260,10 @@ class ProductGenerationWorkerTests(_Base):
         generation_id = accepted["generation_id"]
 
         class ChangedProvider(_FakeExternalProvider):
+            config = types.SimpleNamespace(provider="openai", model="other-model")
+
             def info(self) -> dict[str, str]:
-                return {"provider": "other-provider", "model": "other-model"}
+                return {"provider": "openai", "model": "other-model"}
 
         worker = CloudWorker(
             self.state,

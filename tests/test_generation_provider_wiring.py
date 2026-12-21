@@ -114,6 +114,15 @@ class _EnvCase(unittest.TestCase):
                 os.environ[name] = value
 
 
+class _FixtureEvidence:
+    """Transport-only local-fixture evidence; not durable or acceptance evidence."""
+    def start(self, **_kwargs):
+        return "loopback-fixture-call"
+
+    def finish(self, *_args, **_kwargs):
+        return None
+
+
 class ProviderFactoryTests(_EnvCase):
     """Resolution, refusal and the ''no silent default'' rule."""
 
@@ -205,7 +214,7 @@ class EndToEndGenerationTests(_EnvCase):
     def test_generate_source_returns_the_provider_files_and_marks_them_unverified(self) -> None:
         from ai_earn.generation.providers import ProviderAdapter
 
-        adapter = ProviderAdapter(generation_provider_from_env())
+        adapter = ProviderAdapter(generation_provider_from_env(), evidence=_FixtureEvidence())
         result = generate_source(adapter, self._plan())
 
         self.assertEqual(set(result.files), {"app.py", "tests/test_generated_application.py"})
@@ -231,7 +240,7 @@ class EndToEndGenerationTests(_EnvCase):
         from ai_earn.generation.providers import ProviderAdapter
 
         with self.assertRaises(Exception):
-            generate_source(ProviderAdapter(provider), self._plan())
+            generate_source(ProviderAdapter(provider, evidence=_FixtureEvidence()), self._plan())
 
     def test_generated_source_passes_the_real_sandbox(self) -> None:
         """The whole point of M3: provider output reaches the sandbox and executes.
@@ -247,7 +256,7 @@ class EndToEndGenerationTests(_EnvCase):
         if not sandbox_prerequisites_met():
             self.skipTest("the Linux namespace sandbox is unavailable on this host")
 
-        result = generate_source(ProviderAdapter(generation_provider_from_env()), self._plan())
+        result = generate_source(ProviderAdapter(generation_provider_from_env(), evidence=_FixtureEvidence()), self._plan())
         self.assertFalse(result.verified, "provider output starts unverified")
 
         built = build_project(result.files)

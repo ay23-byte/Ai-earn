@@ -59,6 +59,15 @@ _BROKEN = {
 _FIXED = b"def add(a, b):\n    return a + b\n"
 
 
+class _FixtureEvidence:
+    """Transport-only loopback fixture; this is not durable consent evidence."""
+    def start(self, **_kwargs):
+        return "scenario-d-loopback-call"
+
+    def finish(self, *_args, **_kwargs):
+        return None
+
+
 class _Provider(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -170,7 +179,7 @@ class ScenarioDRepairTests(unittest.TestCase):
 
     def test_provider_output_really_fails_the_sandbox(self) -> None:
         """The premise: the generated project must fail for a real reason."""
-        result = generate_source(ProviderAdapter(generation_provider_from_env()), self._plan())
+        result = generate_source(ProviderAdapter(generation_provider_from_env(), evidence=_FixtureEvidence()), self._plan())
         built = build_project(result.files)
         self._require_execution(built)
         self.assertEqual(
@@ -181,7 +190,7 @@ class ScenarioDRepairTests(unittest.TestCase):
         self.assertIn("FAIL", built.detail.upper())
 
     def test_a_genuine_repair_fixes_the_project(self) -> None:
-        result = generate_source(ProviderAdapter(generation_provider_from_env()), self._plan())
+        result = generate_source(ProviderAdapter(generation_provider_from_env(), evidence=_FixtureEvidence()), self._plan())
 
         def strategy(files, attempt):
             # `attempt` is the number of the attempt about to run, so the first
@@ -208,7 +217,7 @@ class ScenarioDRepairTests(unittest.TestCase):
 
     def test_repair_that_weakens_the_test_is_refused(self) -> None:
         """Deleting the assertion must not be accepted as a repair."""
-        result = generate_source(ProviderAdapter(generation_provider_from_env()), self._plan())
+        result = generate_source(ProviderAdapter(generation_provider_from_env(), evidence=_FixtureEvidence()), self._plan())
 
         weakened = (
             b"import unittest\n"
@@ -243,7 +252,7 @@ class ScenarioDRepairTests(unittest.TestCase):
         self.assertEqual(outcome.final.outcome, BuildOutcome.FAILED)
 
     def test_the_loop_is_bounded_and_stops_without_a_fix(self) -> None:
-        result = generate_source(ProviderAdapter(generation_provider_from_env()), self._plan())
+        result = generate_source(ProviderAdapter(generation_provider_from_env(), evidence=_FixtureEvidence()), self._plan())
         outcome = bounded_repair(
             self.store,
             owner_id=_OWNER,

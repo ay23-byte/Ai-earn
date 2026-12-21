@@ -8,6 +8,7 @@ HTTP, and a unit test on the route object would prove something narrower.
 from __future__ import annotations
 
 import re
+import types
 import unittest
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,8 @@ class _StubProvider:
     the routes only need metadata here, but a stub that could not survive the real
     adapter would be testing a shape no deployment can have.
     """
+
+    config = types.SimpleNamespace(provider="stub", model="stub-1", mode="sandbox")
 
     def info(self) -> dict[str, str]:
         return {"provider": "stub", "model": "stub-1"}
@@ -98,12 +101,30 @@ class _Base(unittest.TestCase):
     # -- helpers -----------------------------------------------------------
 
     def create_generation(self, *, key: str = "generation_route_key_1") -> dict[str, Any]:
-        status, body = self.api.dispatch(
-            "POST",
-            f"/api/v1/workspace/product-specifications/{self.specification_id}/generation",
-            self.token,
-            {"mode": "ai", "operation_key": key},
-        )
+        path = f"/api/v1/workspace/product-specifications/{self.specification_id}/generation"
+        status, disclosed = self.api.dispatch("GET", path, self.token)
+        self.assertEqual(status, 200, disclosed)
+        data = disclosed["data"]
+        payload: dict[str, Any] = {
+            "mode": "ai",
+            "operation_key": key,
+            "expected_revision_id": data["revision_id"],
+            "expected_hash": data["revision_hash"],
+        }
+        if data.get("requires_explicit_consent"):
+            grant = data["disclosure"]
+            payload["provider_consent"] = {
+                "confirmed": True,
+                "provider": data["provider"],
+                "model": data["model"],
+                "mode": data["mode"],
+                "revision_id": data["revision_id"],
+                "revision_hash": data["revision_hash"],
+                "provider_config_sha256": grant["provider_config_sha256"],
+                "disclosure_version": grant["version"],
+                "disclosure_sha256": grant["sha256"],
+            }
+        status, body = self.api.dispatch("POST", path, self.token, payload)
         self.assertIn(status, {200, 202}, body)
         return body["data"]
 
@@ -472,13 +493,13 @@ class CancelRouteTests(_Base):
 
 
 class ErrorMappingTests(unittest.TestCase):
-    """T058: every one of the thirteen types maps through ``workspace_api``."""
+    """Every generation refusal type maps through ``workspace_api``."""
 
     def test_every_documented_type_maps_to_its_status_and_code(self) -> None:
         """Iterating the table is what makes a rename fail here, not in production."""
         from ai_earn import workspace_api as module
 
-        self.assertEqual(len(ERROR_STATUS), 13, "the contract names thirteen types")
+        self.assertEqual(len(ERROR_STATUS), 14, "the contract includes the consent refusal")
         # Build a bare instance without touching the filesystem or auth.
         api = module.WorkspaceAPI.__new__(module.WorkspaceAPI)
         for name, (expected_status, expected_code) in ERROR_STATUS.items():
@@ -521,6 +542,7 @@ class StatusNoveltyTests(unittest.TestCase):
         documented = {
             "GenerationRevisionNotAcknowledged": 409,
             "GenerationProviderUnavailable": 409,
+            "GenerationProviderConsentRequired": 409,
             "GenerationModeUnsupported": 422,
             "GenerationValidationError": 422,
             "GenerationNotReady": 409,

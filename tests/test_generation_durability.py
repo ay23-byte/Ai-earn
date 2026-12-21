@@ -98,7 +98,7 @@ def _request(**overrides: object) -> GenerationRequest:
         "mode": "ai",
         "provider": "fake",
         "model": "fake-1",
-        "generation_mode": "external",
+        "generation_mode": "simulated",
         "max_repair_attempts": 3,
     }
     payload.update(overrides)

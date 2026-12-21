@@ -7,6 +7,7 @@ so any branch on provider name would surface immediately as a failure here.
 from __future__ import annotations
 
 import json
+import types
 import unittest
 
 from ai_earn.ai_assistant import ProviderBase, StubProvider
@@ -27,6 +28,8 @@ from ai_earn.generation.providers import (
 
 class _SyntheticProvider(ProviderBase):
     """Not stub/openai/ollama/hosted. Exercises the protocol, not the name."""
+
+    config = types.SimpleNamespace(provider="synthetic-test", model="synthetic-1")
 
     def __init__(self, payload: object) -> None:
         self.payload = payload

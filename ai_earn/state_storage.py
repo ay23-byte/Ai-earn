@@ -181,6 +181,8 @@ from .migrations import v39 as _migration_v39
 from .migrations.v39 import _V39_SCHEMA
 from .migrations import v40 as _migration_v40
 from .migrations.v40 import _V40_SCHEMA
+from .migrations import v41 as _migration_v41
+from .migrations.v41 import _V41_SCHEMA
 from .lifecycle_states import STATES as _PRODUCT_LIFECYCLE_STATES, is_allowed as _lifecycle_transition_allowed
 from .migrations.v37 import _V37_EVENTS_SCHEMA
 from .migrations.v36 import (
@@ -244,10 +246,11 @@ _apply_v37 = _migration_v37.apply
 _apply_v38 = _migration_v38.apply
 _apply_v39 = _migration_v39.apply
 _apply_v40 = _migration_v40.apply
+_apply_v41 = _migration_v41.apply
 
 APPLICATION_ID = 0x41494533  # AIE3, distinct from the auth-only database.
 SCHEMA_VERSION = 1  # New files still bootstrap as version 1; upgrades are explicit.
-LATEST_SCHEMA_VERSION = 40
+LATEST_SCHEMA_VERSION = 41
 SUPPORTED_STATE_VERSIONS = frozenset(range(1, LATEST_SCHEMA_VERSION + 1))
 
 
@@ -841,6 +844,17 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
                 ("correlation_id", "TEXT", 0, 0), ("error_code", "TEXT", 1, 0),
                 ("occurred_at", "INTEGER", 1, 0),
             ]
+        if version >= 41:
+            expected_columns["product_generation_provider_consents"] = [
+                ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0),
+                ("generation_id", "TEXT", 1, 0), ("revision_id", "TEXT", 1, 0),
+                ("revision_hash", "TEXT", 1, 0), ("provider", "TEXT", 1, 0),
+                ("model", "TEXT", 1, 0), ("mode", "TEXT", 1, 0),
+                ("provider_config_sha256", "TEXT", 1, 0), ("disclosure_version", "TEXT", 1, 0),
+                ("disclosure_text", "TEXT", 1, 0), ("disclosure_sha256", "TEXT", 1, 0),
+                ("consented_at", "INTEGER", 1, 0), ("revoked_at", "INTEGER", 0, 0),
+                ("revocation_code", "TEXT", 1, 0),
+            ]
         expected_columns["deployment_releases"] = [
             ("id", "TEXT", 1, 1), ("owner_id", "TEXT", 1, 0), ("product_id", "TEXT", 1, 0),
             ("factory_job_id", "TEXT", 1, 0), ("action", "TEXT", 1, 0), ("target", "TEXT", 1, 0),
@@ -1030,6 +1044,8 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
             ("index", "product_generation_provider_events_history_idx"),
             ("index", "product_generation_provider_events_call_idx"),
         ])
+    if version >= 41:
+        expected_objects.append(("index", "product_generation_provider_consents_owner_idx"))
     if version >= 29:
         expected_objects.append(("index", "ai_provider_configs_owner_idx"))
         expected_objects.append(("index", "ai_token_usage_owner_idx"))
@@ -1370,6 +1386,8 @@ def _validate_schema(conn: sqlite3.Connection) -> int:
         schemas.append(_V39_SCHEMA)
     if version >= 40:
         schemas.append(_V40_SCHEMA)
+    if version >= 41:
+        schemas.append(_V41_SCHEMA)
     for schema in schemas:
         for name, statement in schema.items():
             # v24 alters project_tasks via ALTER TABLE; sql formatting differs from CREATE literal, so rely on PRAGMA table_info instead
@@ -2412,6 +2430,18 @@ def _check_product_lifecycle_integrity(conn: sqlite3.Connection) -> None:
             raise StateStorageError("Product lifecycle release approval is missing its artifact hash.")
 
 
+def _check_provider_consent_integrity(conn: sqlite3.Connection) -> None:
+    bad = conn.execute(
+        "SELECT c.id FROM product_generation_provider_consents c "
+        "LEFT JOIN product_generations g ON g.id=c.generation_id "
+        "WHERE g.id IS NULL OR g.owner_id<>c.owner_id OR g.revision_id<>c.revision_id "
+        "OR g.revision_hash<>c.revision_hash OR g.provider<>c.provider OR g.model<>c.model "
+        "OR g.generation_mode<>c.mode LIMIT 1"
+    ).fetchone()
+    if bad is not None:
+        raise StateStorageError("Provider consent is not bound to its exact generation configuration.")
+
+
 def _check_integrity(conn: sqlite3.Connection) -> None:
     # Integrity validators use named columns; backup/recovery connections may
     # be opened outside StateStorage.transaction and otherwise return tuples.
@@ -2428,6 +2458,8 @@ def _check_integrity(conn: sqlite3.Connection) -> None:
         _check_distribution_integrity(conn)
     if version >= 39:
         _check_product_lifecycle_integrity(conn)
+    if version >= 41:
+        _check_provider_consent_integrity(conn)
     if version >= 34:
         _check_product_specification_integrity(conn)
     if version >= 3:
@@ -3023,6 +3055,19 @@ class StateStorage:
             self.backup_to(backup, confirmed=True)
             _apply_v40(conn)
             if _validate_schema(conn) != 40:
+                raise StateStorageError("Migration produced an incompatible schema.")
+            _check_integrity(conn)
+
+    def migrate_to_v41(self, backup: Path, *, confirmed: bool = False) -> None:
+        """Upgrade version 40 to durable owner-bound provider consent after backup."""
+        if confirmed is not True:
+            raise StateStorageError("Explicit confirmation is required to migrate state.")
+        with self.transaction() as conn:
+            if _validate_schema(conn) != 40:
+                raise StateStorageError("Only version 40 can be upgraded to version 41.")
+            self.backup_to(backup, confirmed=True)
+            _apply_v41(conn)
+            if _validate_schema(conn) != 41:
                 raise StateStorageError("Migration produced an incompatible schema.")
             _check_integrity(conn)
 

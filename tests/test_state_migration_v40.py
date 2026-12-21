@@ -26,7 +26,7 @@ class StateMigrationV40Tests(unittest.TestCase):
         backup = self.root / "before-v40.sqlite3"
         self.state.migrate_to_v40(backup, confirmed=True)
         self.assertTrue(backup.is_file())
-        self.assertEqual(LATEST_SCHEMA_VERSION, 40)
+        self.assertEqual(LATEST_SCHEMA_VERSION, 41)
         with sqlite3.connect(backup) as conn:
             self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 39)
             self.assertEqual(
@@ -58,7 +58,7 @@ class StateMigrationV40Tests(unittest.TestCase):
                 )
         schema = build_postgres_schema()
         self.assertIn("product_generation_provider_events", schema.owner_tables)
-        self.assertEqual(schema.state_version, 40)
+        self.assertEqual(schema.state_version, 41)
         self.assertIn("ALTER TABLE product_generation_provider_events ENABLE ROW LEVEL SECURITY", schema.rls_statements)
         self.assertEqual(list(_V40_SCHEMA), ["product_generation_provider_events"])
 

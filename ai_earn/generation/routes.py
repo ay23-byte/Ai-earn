@@ -1,4 +1,4 @@
-"""The eight generation routes (T057), plus the thirteen-way error classification.
+"""Feature 004 generation routes plus Feature 012 consent/evidence extensions.
 
 Kept out of ``workspace_api`` because that module is already ~1500 lines and its
 ``dispatch`` method is the wrong place to add route bodies: every addition there
@@ -38,6 +38,7 @@ from .errors import (
     GenerationNotReady,
     GenerationPathInvalid,
     GenerationProviderUnavailable,
+    GenerationProviderConsentRequired,
     GenerationRevisionNotAcknowledged,
     OperationKeyConflict,
 )
@@ -52,6 +53,11 @@ from .inspection import (
 )
 from .jobs import GenerationRequest, accept_generation, cancel_generation
 from .provider_events import list_provider_events
+from .provider_consent import (
+    ProviderConsentError,
+    provider_disclosure,
+    validate_consent_payload,
+)
 
 __all__ = [
     "GenerationRoutes",
@@ -113,49 +119,17 @@ class GenerationRoutes:
             cached = store
         return cached
 
-    def _provided_mode(self, mode: str) -> str:
-        """Map the request's ``mode`` onto an available provider, or refuse.
-
-        The mode that is *persisted and reported* comes from the provider instance
-        (``providers.generation_mode_for``), never from this request field. This is
-        the FR-009 distinction: a caller asking for ``ai`` does not get to claim the
-        output was external, and a simulated provider does not become real because
-        someone named it so.
-        """
-        if mode not in SUPPORTED_MODES:
-            raise GenerationModeUnsupported(
-                "Only mode 'ai' is supported here; the template path is the existing factory route."
-            )
-        provider = getattr(self._api, "_generation_provider", None) or getattr(
-            self._api, "generation_provider", None
-        )
-        if provider is None:
-            raise GenerationProviderUnavailable(
-                "No AI generation provider is configured for this workspace."
-            )
-        from .providers import ProviderAdapter, ProviderUnavailable
-
-        try:
-            adapter = ProviderAdapter(provider)
-            available = adapter.is_available()
-        except ProviderUnavailable as exc:
-            raise GenerationProviderUnavailable(str(exc)) from exc
-        if not available:
-            raise GenerationProviderUnavailable(
-                "The configured AI provider is not available. Configure one, or use the "
-                "stub provider for simulated output."
-            )
-        return adapter.metadata()["mode"]
-
     # -- 1. POST /product-specifications/{id}/generation --------------------
 
     def create(self, token: str, specification_id: str, payload: Mapping[str, Any], key: str) -> tuple[int, dict]:
         owner = self._owner(token)
-        values = self._api._only(dict(payload), {"mode", "max_repair_attempts", "expected_revision_id", "expected_hash"})
+        values = self._api._only(
+            dict(payload),
+            {"mode", "max_repair_attempts", "expected_revision_id", "expected_hash", "provider_consent"},
+        )
         mode = values.get("mode", "ai")
-        if not isinstance(mode, str):
-            raise GenerationModeUnsupported("mode must be a string.")
-        generation_mode = self._provided_mode(mode)
+        if not isinstance(mode, str) or mode not in SUPPORTED_MODES:
+            raise GenerationModeUnsupported("Only mode 'ai' is supported here.")
 
         max_attempts = values.get("max_repair_attempts", 3)
         if type(max_attempts) is not int or not 1 <= max_attempts <= 10:
@@ -169,7 +143,26 @@ class GenerationRoutes:
             expected_revision_id=values.get("expected_revision_id"),
             expected_hash=values.get("expected_hash"),
         )
-        provider_meta = self._provider_metadata()
+        provider = self._provider()
+        try:
+            provider_meta = self._provider_metadata()
+        except GenerationProviderUnavailable:
+            raise
+        generation_mode = str(provider_meta["mode"])
+        consent_payload = values.get("provider_consent")
+        disclosure: dict[str, str] | None = None
+        if generation_mode in {"local", "external"}:
+            try:
+                disclosure = provider_disclosure(
+                    provider,
+                    revision_id=revision_id,
+                    revision_hash=revision_hash,
+                )
+                validate_consent_payload(consent_payload, disclosure)
+            except ProviderConsentError as exc:
+                raise GenerationProviderConsentRequired(str(exc)) from exc
+        elif consent_payload is not None:
+            raise GenerationProviderConsentRequired("Consent payload is not valid for a simulated provider.")
 
         request = GenerationRequest(
             owner_id=owner,
@@ -178,17 +171,22 @@ class GenerationRoutes:
             revision_hash=revision_hash,
             operation_key=key,
             mode=mode,
-            provider=provider_meta["provider"],
+            provider=str(provider_meta["provider"]),
             model=provider_meta["model"],
             generation_mode=generation_mode,
             max_repair_attempts=max_attempts,
+            provider_config_sha256=disclosure["provider_config_sha256"] if disclosure else "",
+            consent_disclosure_version=disclosure["version"] if disclosure else "",
+            consent_disclosure_text=disclosure["text"] if disclosure else "",
+            consent_disclosure_sha256=disclosure["sha256"] if disclosure else "",
         )
         try:
             accepted = accept_generation(self._state, self._jobs(), request)
         except OperationKeyConflict as exc:
             raise exc
+        except ProviderConsentError as exc:
+            raise GenerationProviderConsentRequired(str(exc)) from exc
         except Exception as exc:
-
             if type(exc).__name__ == "KeyConflict":
                 raise OperationKeyConflict(str(exc)) from exc
             raise GenerationEnqueueFailed(
@@ -215,15 +213,64 @@ class GenerationRoutes:
         }
         return (200 if accepted.replayed else 202), self._api._ok(body)
 
-    def _provider_metadata(self) -> dict[str, Any]:
-        from .providers import ProviderAdapter
-
+    def _provider(self) -> Any:
         provider = getattr(self._api, "_generation_provider", None) or getattr(
             self._api, "generation_provider", None
         )
         if provider is None:
             raise GenerationProviderUnavailable("No AI generation provider is configured.")
-        return ProviderAdapter(provider).metadata()
+        return provider
+
+    def _provider_metadata(self) -> dict[str, Any]:
+        from .providers import ProviderAdapter, ProviderUnavailable
+
+        try:
+            return ProviderAdapter(self._provider()).metadata()
+        except ProviderUnavailable as exc:
+            raise GenerationProviderUnavailable(str(exc)) from exc
+
+    def readiness(self, token: str, specification_id: str) -> tuple[int, dict]:
+        """Return a no-network provider/revision disclosure before the owner confirms."""
+        owner = self._owner(token)
+        revision_id, revision_hash = self._resolve_acknowledged_revision(
+            owner,
+            specification_id,
+            expected_revision_id=None,
+            expected_hash=None,
+        )
+        provider = self._provider()
+        metadata = self._provider_metadata()
+        mode = str(metadata["mode"])
+        body: dict[str, Any] = {
+            "specification_id": specification_id,
+            "revision_id": revision_id,
+            "revision_hash": revision_hash,
+            "provider": metadata["provider"],
+            "model": metadata["model"],
+            "mode": mode,
+            "configured_mode": str(getattr(getattr(provider, "config", None), "mode", "unspecified") or "unspecified"),
+            "verified": False,
+            "provider_call_ceiling": 12,
+            "output_token_ceiling": 1024,
+            "requires_explicit_consent": mode in {"local", "external"},
+            "network_probe_performed": False,
+        }
+        if mode in {"local", "external"}:
+            try:
+                disclosure = provider_disclosure(
+                    provider,
+                    revision_id=revision_id,
+                    revision_hash=revision_hash,
+                )
+            except ProviderConsentError as exc:
+                raise GenerationProviderConsentRequired(str(exc)) from exc
+            body["disclosure"] = {
+                "version": disclosure["version"],
+                "text": disclosure["text"],
+                "sha256": disclosure["sha256"],
+                "provider_config_sha256": disclosure["provider_config_sha256"],
+            }
+        return 200, self._api._ok(body)
 
     def _resolve_acknowledged_revision(
         self,
@@ -582,6 +629,23 @@ class GenerationRoutes:
 
     # -- 8. POST /generation/{id}/cancel ----------------------------------
 
+    def revoke_consent(self, token: str, generation_id: str, payload: Mapping[str, Any]) -> tuple[int, dict]:
+        """Revoke this owner's durable grant without deleting generated artifacts."""
+        owner = self._owner(token)
+        self._api._only(dict(payload), set())
+        from .provider_consent import revoke_provider_consent
+
+        with self._state.transaction() as conn:
+            generation_row(conn, owner, generation_id)
+            changed = revoke_provider_consent(
+                conn, owner_id=owner, generation_id=generation_id
+            )
+        return 200, self._api._ok({
+            "generation_id": generation_id,
+            "revoked": True,
+            "changed": changed,
+        })
+
     def cancel(self, token: str, generation_id: str, payload: Mapping[str, Any], key: str) -> tuple[int, dict]:
         owner = self._owner(token)
         self._api._only(dict(payload), set())
@@ -608,6 +672,7 @@ class GenerationRoutes:
                 "status": status,
                 "previous_status": result["previous_status"],
                 "cancelled": True,
+                "consent_revoked": bool(result.get("consent_revoked", False)),
                 # Cancelling destroys nothing that was produced (contracts §7).
                 "artifacts_retained": True,
             }

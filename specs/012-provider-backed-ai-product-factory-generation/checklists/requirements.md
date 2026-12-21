@@ -7,4 +7,5 @@
 - [x] Real provider, provider-wire server, template, and real Chromium evidence are distinguished.
 - [x] Missing live-provider configuration leaves live acceptance blocked rather than falsely passed.
 - [ ] Owner/operator chooses exact provider model, endpoint/retention constraints and hard usage cap before any live acceptance call.
-- [ ] Review v40 migration approach and confirm exact current API route before implementation.
+- [x] Review v40 migration approach and confirm exact current API route before implementation.
+- [x] Add v41 backup-first consent migration with generated PostgreSQL/RLS schema parity.

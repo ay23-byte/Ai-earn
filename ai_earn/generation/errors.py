@@ -34,6 +34,7 @@ __all__ = [
     "GenerationNotReady",
     "GenerationPathInvalid",
     "GenerationProviderUnavailable",
+    "GenerationProviderConsentRequired",
     "GenerationRevisionNotAcknowledged",
     "GenerationValidationError",
     "OperationKeyConflict",
@@ -75,6 +76,10 @@ class GenerationRevisionNotAcknowledged(Exception):
 
 class GenerationProviderUnavailable(Exception):
     """No usable provider is configured for the requested mode (409)."""
+
+
+class GenerationProviderConsentRequired(Exception):
+    """Provider disclosure consent is absent, stale, or revoked (409)."""
 
 
 class GenerationModeUnsupported(Exception):
@@ -124,6 +129,7 @@ def generation_error_status(exc: BaseException) -> tuple[int, str]:
 ERROR_STATUS: Final[dict[str, tuple[int, str]]] = {
     "GenerationRevisionNotAcknowledged": (409, "generation_revision_not_acknowledged"),
     "GenerationProviderUnavailable": (409, "generation_provider_unavailable"),
+    "GenerationProviderConsentRequired": (409, "provider_consent_required"),
     "GenerationModeUnsupported": (422, "generation_mode_unsupported"),
     "GenerationValidationError": (422, "generation_invalid"),
     "GenerationNotReady": (409, "generation_not_ready"),
