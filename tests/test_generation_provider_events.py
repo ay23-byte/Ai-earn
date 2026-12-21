@@ -1,6 +1,7 @@
 """Durable provider-call evidence stores hashes/usage, never prompts or output."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import types
 import unittest
@@ -9,7 +10,8 @@ from tests.test_generation_routes import _Base
 
 from ai_earn.generation.provider_events import MAX_PROVIDER_CALLS_PER_GENERATION, ProviderCallRecorder, ProviderEventError, list_provider_events
 from ai_earn.generation.provider_consent import insert_provider_consent, provider_disclosure, revoke_provider_consent
-from ai_earn.generation.providers import ProviderAdapter
+from ai_earn.ai_assistant import ProviderOutcomeUnknownError
+from ai_earn.generation.providers import ProviderAdapter, ProviderUnavailable
 
 
 class ProviderEventPersistenceTests(_Base):
@@ -95,6 +97,25 @@ class ProviderEventPersistenceTests(_Base):
         self.assertNotIn("owner brief", encoded)
         self.assertNotIn("secret generated source", encoded)
 
+    def test_ambiguous_transport_outcome_is_recorded_without_retry_claim(self) -> None:
+        generation = self._bind_openai()
+        recorder = self._recorder(generation)
+
+        class Provider:
+            config = types.SimpleNamespace(provider="openai", model="gpt-test")
+
+            def generate(self, _prompt: str) -> dict:
+                raise ProviderOutcomeUnknownError("private transport detail must not be stored")
+
+        with self.assertRaises(ProviderUnavailable):
+            ProviderAdapter(Provider(), evidence=recorder).draft_source("owner brief")
+        events = list_provider_events(
+            self.state, owner_id=self.owner_id, generation_id=generation["generation_id"]
+        )
+        self.assertEqual([event["event_kind"] for event in events], ["started", "outcome_unknown"])
+        self.assertEqual(events[-1]["error_code"], "transport_outcome_unknown")
+        self.assertNotIn("private transport detail", json.dumps(events))
+
     def test_orphaned_started_event_is_reported_as_unknown(self) -> None:
         generation = self._bind_openai()
         self._recorder(generation).start(
@@ -137,6 +158,33 @@ class ProviderEventPersistenceTests(_Base):
             self.state, owner_id=self.owner_id, generation_id=generation["generation_id"]
         )
         self.assertEqual(len(events), MAX_PROVIDER_CALLS_PER_GENERATION)
+        self.assertEqual(len({event["provider_call_id"] for event in events}), MAX_PROVIDER_CALLS_PER_GENERATION)
+
+    def test_concurrent_sqlite_call_admission_never_exceeds_budget(self) -> None:
+        generation = self._bind_openai()
+        recorder = self._recorder(generation)
+
+        def start_call(index: int) -> str:
+            try:
+                recorder.start(
+                    stage="source",
+                    prompt=f"concurrent request {index}",
+                    provider="openai",
+                    model="gpt-test",
+                    mode="external",
+                )
+            except ProviderEventError as exc:
+                self.assertIn("budget", str(exc))
+                return "refused"
+            return "started"
+
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            outcomes = list(pool.map(start_call, range(16)))
+        self.assertEqual(outcomes.count("started"), MAX_PROVIDER_CALLS_PER_GENERATION)
+        self.assertEqual(outcomes.count("refused"), 16 - MAX_PROVIDER_CALLS_PER_GENERATION)
+        events = list_provider_events(
+            self.state, owner_id=self.owner_id, generation_id=generation["generation_id"]
+        )
         self.assertEqual(len({event["provider_call_id"] for event in events}), MAX_PROVIDER_CALLS_PER_GENERATION)
 
     def test_provider_events_are_owner_scoped(self) -> None:

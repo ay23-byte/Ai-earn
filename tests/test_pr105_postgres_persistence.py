@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+import threading
 import os
 from pathlib import Path
 import sqlite3
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -22,6 +24,7 @@ from ai_earn.opportunities import Opportunities
 from ai_earn.order_drafts import OrderDrafts
 from ai_earn.postgres_adapter import PostgresAdapterUnavailable
 from ai_earn.generation.artifacts import GeneratedArtifacts, GeneratedArtifactStoreError
+from ai_earn.generation.provider_events import ProviderCallRecorder, ProviderEventError
 from ai_earn.product_factory import ProductFactory
 from ai_earn.product_fit import to_acknowledgment_fit
 from ai_earn.product_specifications import (
@@ -893,6 +896,139 @@ class RealPostgresRLSIsolationTests(unittest.TestCase):
         with self.pg_state_app.transaction(owner_id=None) as conn:
             rows = conn.execute("SELECT id FROM opportunities").fetchall()
             self.assertEqual(rows, [])
+
+        # At the 11-call boundary, two simultaneous provider-call admissions must
+        # not both observe the same remaining slot. The delay widens the read/insert
+        # race for the old COUNT-then-INSERT implementation; the per-generation row
+        # lock makes the second transaction recount after the first commits.
+        recorder = ProviderCallRecorder(
+            self.pg_state_app,
+            owner_id=owner_a,
+            generation_id=generation_id,
+            revision_id=str(readiness["revision_id"]),
+            revision_hash=revision_hash,
+        )
+        call_arguments = {
+            "stage": "source",
+            "prompt": "concurrency-budget-test",
+            "provider": "openai",
+            "model": "pg-fixture-only",
+            "mode": "external",
+            "provider_config_sha256": disclosure["provider_config_sha256"],
+        }
+        for _ in range(11):
+            recorder.start(**call_arguments)
+
+        original_next_timestamp = ProviderCallRecorder._next_timestamp
+
+        def delay_after_read(current_recorder, conn):
+            timestamp = original_next_timestamp(current_recorder, conn)
+            time.sleep(0.1)
+            return timestamp
+
+        def concurrent_start(_index: int) -> str:
+            try:
+                recorder.start(**call_arguments)
+            except ProviderEventError:
+                return "budget_refused"
+            return "started"
+
+        with mock.patch.object(ProviderCallRecorder, "_next_timestamp", delay_after_read):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                outcomes = list(pool.map(concurrent_start, (1, 2)))
+        self.assertCountEqual(outcomes, ["started", "budget_refused"])
+        with self.pg_state_app.transaction(owner_id=owner_a) as conn:
+            total_calls = conn.execute(
+                "SELECT COUNT(DISTINCT provider_call_id) FROM product_generation_provider_events "
+                "WHERE owner_id=? AND generation_id=?",
+                (owner_a, generation_id),
+            ).fetchone()
+        self.assertEqual(int(total_calls[0]), 12)
+
+        # A consent revocation racing call admission is serialized on the consent
+        # grant row. The call marker is the admission boundary: it commits either
+        # before revocation or admission observes revoked consent; no start may be
+        # written after a revocation that won the row-lock race.
+        second_status, second_body = api.dispatch(
+            "POST",
+            readiness_path,
+            tok_a,
+            {
+                "expected_revision_id": readiness["revision_id"],
+                "expected_hash": readiness["revision_hash"],
+                "provider_consent": consent,
+                "max_repair_attempts": 1,
+            },
+            operation_key="pg-feature012-revoke-race",
+        )
+        self.assertEqual(second_status, 202, second_body)
+        second_generation_id = second_body["data"]["generation_id"]
+        revoke_recorder = ProviderCallRecorder(
+            self.pg_state_app,
+            owner_id=owner_a,
+            generation_id=second_generation_id,
+            revision_id=str(readiness["revision_id"]),
+            revision_hash=revision_hash,
+        )
+        from ai_earn.generation import provider_consent as provider_consent_module
+
+        consent_checked = threading.Event()
+        release_admission = threading.Event()
+        original_check = provider_consent_module.assert_active_provider_consent
+
+        def pause_after_check(*args, **kwargs):
+            row = original_check(*args, **kwargs)
+            consent_checked.set()
+            if not release_admission.wait(timeout=5):
+                raise TimeoutError("test did not release provider-call admission")
+            return row
+
+        def admit_call() -> str:
+            try:
+                return revoke_recorder.start(**call_arguments)
+            except ProviderEventError as exc:
+                return f"refused:{exc}"
+
+        def revoke_grant() -> bool:
+            from ai_earn.generation.provider_consent import revoke_provider_consent
+
+            with self.pg_state_app.transaction(owner_id=owner_a) as conn:
+                return revoke_provider_consent(
+                    conn,
+                    owner_id=owner_a,
+                    generation_id=second_generation_id,
+                )
+
+        with mock.patch.object(
+            provider_consent_module,
+            "assert_active_provider_consent",
+            side_effect=pause_after_check,
+        ):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                admission_future = pool.submit(admit_call)
+                self.assertTrue(consent_checked.wait(timeout=5), "call did not reach the consent check")
+                revoke_future = pool.submit(revoke_grant)
+                try:
+                    time.sleep(0.1)
+                    self.assertFalse(revoke_future.done(), "revocation bypassed the in-progress call admission lock")
+                finally:
+                    release_admission.set()
+                admitted_call = admission_future.result(timeout=5)
+                self.assertEqual(admitted_call, "started")
+                self.assertTrue(revoke_future.result(timeout=5))
+        with self.pg_state_app.transaction(owner_id=owner_a) as conn:
+            admitted_event = conn.execute(
+                "SELECT event_kind FROM product_generation_provider_events "
+                "WHERE generation_id=? AND provider_call_id=?",
+                (second_generation_id, admitted_call),
+            ).fetchone()
+            revoked = conn.execute(
+                "SELECT revoked_at FROM product_generation_provider_consents "
+                "WHERE generation_id=? AND owner_id=?",
+                (second_generation_id, owner_a),
+            ).fetchone()
+        self.assertEqual(str(admitted_event[0]), "started")
+        self.assertIsNotNone(revoked[0])
 
 
 if __name__ == "__main__":

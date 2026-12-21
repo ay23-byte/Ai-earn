@@ -21,7 +21,7 @@ from typing import Any
 from .provider_events import ProviderCallRecorder
 from .provider_consent import ProviderConsentError, provider_config_sha256
 
-from ..ai_assistant import ProviderBase
+from ..ai_assistant import ProviderBase, ProviderOutcomeUnknownError
 from .plan import GenerationPlan, PlanError, parse_plan, plan_prompt
 
 __all__ = [
@@ -193,7 +193,11 @@ class ProviderAdapter:
                 raise ProviderUnavailable("The AI provider returned no output.")
         except Exception as exc:
             if call_id is not None and self.evidence is not None:
-                self.evidence.finish(call_id, event_kind="failed", error_code=type(exc).__name__)
+                self.evidence.finish(
+                    call_id,
+                    event_kind=("outcome_unknown" if isinstance(exc, ProviderOutcomeUnknownError) else "failed"),
+                    error_code=("transport_outcome_unknown" if isinstance(exc, ProviderOutcomeUnknownError) else type(exc).__name__),
+                )
             if isinstance(exc, ProviderUnavailable):
                 raise
             raise ProviderUnavailable(f"The AI provider failed while generating: {type(exc).__name__}.") from exc

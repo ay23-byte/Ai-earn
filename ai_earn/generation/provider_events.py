@@ -102,16 +102,20 @@ class ProviderCallRecorder:
             separators=(",", ":"),
         ).encode("utf-8")
         with owner_transaction(self.state, self.owner_id) as conn:
-            call_count = conn.execute(
-                "SELECT COUNT(DISTINCT provider_call_id) FROM product_generation_provider_events "
-                "WHERE owner_id=? AND generation_id=?",
-                (self.owner_id, self.generation_id),
-            ).fetchone()
-            if int(call_count[0] if call_count else 0) >= MAX_PROVIDER_CALLS_PER_GENERATION:
-                raise ProviderEventError("Provider call budget for this generation is exhausted.")
-            generation = conn.execute(
+            # Serialize call admission per generation on PostgreSQL. Under READ
+            # COMMITTED, two transactions that only COUNT existing events can both
+            # observe 11 and each admit a twelfth-plus call. Lock the durable parent
+            # row first; every contender then performs its COUNT in a fresh statement
+            # snapshot after the previous admission commits. SQLite's transaction
+            # already starts with BEGIN IMMEDIATE and serializes writers.
+            generation_query = (
                 "SELECT revision_id,revision_hash,provider,model,generation_mode "
-                "FROM product_generations WHERE id=? AND owner_id=?",
+                "FROM product_generations WHERE id=? AND owner_id=?"
+            )
+            if callable(getattr(conn, "bind_owner", None)):
+                generation_query += " FOR UPDATE"
+            generation = conn.execute(
+                generation_query,
                 (self.generation_id, self.owner_id),
             ).fetchone()
             if (
@@ -123,6 +127,13 @@ class ProviderCallRecorder:
                 or str(generation["generation_mode"]) != mode
             ):
                 raise ProviderEventError("Provider call does not match the persisted owner/revision/config binding.")
+            call_count = conn.execute(
+                "SELECT COUNT(DISTINCT provider_call_id) FROM product_generation_provider_events "
+                "WHERE owner_id=? AND generation_id=?",
+                (self.owner_id, self.generation_id),
+            ).fetchone()
+            if int(call_count[0] if call_count else 0) >= MAX_PROVIDER_CALLS_PER_GENERATION:
+                raise ProviderEventError("Provider call budget for this generation is exhausted.")
             from .provider_consent import ProviderConsentError, assert_active_provider_consent
 
             try:
@@ -136,6 +147,7 @@ class ProviderCallRecorder:
                     model=model,
                     mode=mode,
                     provider_config_sha256=provider_config_sha256,
+                    lock_grant=True,
                 )
             except ProviderConsentError as exc:
                 raise ProviderEventError("Provider request was blocked because consent is missing or invalid.") from exc

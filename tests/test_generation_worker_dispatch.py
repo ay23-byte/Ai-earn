@@ -255,6 +255,39 @@ class ProductGenerationWorkerTests(_Base):
         ])
         self.assertEqual(events[-1]["usage"]["provenance"], "provider_reported")
 
+    def test_reclaimed_job_does_not_retry_an_ambiguous_provider_call(self) -> None:
+        from ai_earn.generation.provider_events import ProviderCallRecorder, list_provider_events
+        from ai_earn.generation.providers import ProviderAdapter
+
+        accepted = self.create_generation(key="worker_generation_ambiguous_01")
+        adapter = ProviderAdapter(self.provider)
+        recorder = ProviderCallRecorder(
+            self.state,
+            owner_id=self.owner_id,
+            generation_id=accepted["generation_id"],
+            revision_id=accepted["revision_id"],
+            revision_hash=accepted["revision_hash"],
+        )
+        recorder.start(
+            stage="plan",
+            prompt="prior provider request with unknown result",
+            provider="openai",
+            model="fake-1",
+            mode="external",
+            provider_config_sha256=adapter.configuration_sha256(),
+        )
+        worker = CloudWorker(self.state, artifact_store=self.store, generation_provider=self.provider)
+        claimed = worker.claim_next_job(owner_id=self.owner_id)
+        with patch.object(self.provider, "generate", side_effect=AssertionError("must not retry the provider call")) as invoke:
+            result = worker.execute_claimed_job(claimed)
+        self.assertEqual(result["result"]["status"], "failed")
+        invoke.assert_not_called()
+        events = list_provider_events(
+            self.state, owner_id=self.owner_id, generation_id=accepted["generation_id"]
+        )
+        self.assertEqual([event["event_kind"] for event in events], ["started", "outcome_unknown"])
+        self.assertEqual(events[-1]["error_code"], "worker_interrupted")
+
     def test_provider_binding_change_fails_closed_without_a_build_attempt(self) -> None:
         accepted = self.create_generation(key="worker_generation_binding_01")
         generation_id = accepted["generation_id"]

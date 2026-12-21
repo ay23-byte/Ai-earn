@@ -27,7 +27,7 @@ import secrets
 import sqlite3
 import time
 from dataclasses import dataclass
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request
 from typing import Any, Dict, List, Mapping
@@ -91,6 +91,10 @@ _TRANSITIONS: dict[tuple[Any, str], str] = {
 
 class AssistantError(Exception):
     pass
+
+
+class ProviderOutcomeUnknownError(AssistantError):
+    """Transport failed after dispatch may have reached the configured provider."""
 
 
 class ApprovalError(Exception):
@@ -534,8 +538,14 @@ class OpenAICompatibleProvider(ProviderBase):
             with _open_direct(request, timeout=self.config.timeout_seconds) as response:
                 status = response.getcode()
                 raw = response.read(self._MAX_RESPONSE_BYTES + 1)
-        except (URLError, TimeoutError, OSError, ValueError) as exc:
-            raise AssistantError("OpenAI-compatible request failed; check base_url and connectivity.") from exc
+        except HTTPError as exc:
+            raise AssistantError(f"OpenAI-compatible endpoint returned HTTP {exc.code}.") from exc
+        except (URLError, TimeoutError, OSError) as exc:
+            raise ProviderOutcomeUnknownError(
+                "OpenAI-compatible transport failed after dispatch may have reached the provider."
+            ) from exc
+        except ValueError as exc:
+            raise AssistantError("OpenAI-compatible request could not be formed.") from exc
         if type(status) is not int or not 200 <= status < 300:
             raise AssistantError(f"OpenAI-compatible endpoint returned HTTP {status}.")
         if len(raw) > self._MAX_RESPONSE_BYTES:
@@ -688,8 +698,14 @@ class OllamaProvider(ProviderBase):
             with _open_local(request, timeout=timeout or self.config.timeout_seconds) as response:
                 status = response.getcode()
                 raw = response.read(self._MAX_RESPONSE_BYTES + 1)
-        except (URLError, TimeoutError, OSError, ValueError) as exc:
-            raise AssistantError("Local Ollama request failed; check that Ollama is running.") from exc
+        except HTTPError as exc:
+            raise AssistantError(f"Local Ollama returned HTTP {exc.code}.") from exc
+        except (URLError, TimeoutError, OSError) as exc:
+            raise ProviderOutcomeUnknownError(
+                "Local Ollama transport failed after the request may have reached the service."
+            ) from exc
+        except ValueError as exc:
+            raise AssistantError("Local Ollama request could not be formed.") from exc
         if type(status) is not int or not 200 <= status < 300:
             raise AssistantError(f"Local Ollama returned HTTP {status}.")
         if len(raw) > self._MAX_RESPONSE_BYTES:
