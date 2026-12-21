@@ -381,19 +381,37 @@ class PostgresCapTests(unittest.TestCase):
         only correct handling is: report it, and let the caller retry with a *new*
         transaction. This asserts both halves.
         """
-        cap = 2
+        cap, workers = 2, 6
         self._seed_generation(_GEN)
-        self._run_concurrently(_GEN, cap=cap, workers=6)
-        self.assertEqual(self._count(_GEN), cap)
+        results = self._run_concurrently(_GEN, cap=cap, workers=workers)
+        stored = self._count(_GEN)
+        winners = [entry for entry in results if entry[0] == "won"]
+        self.assertEqual(len(results), workers, "every contender must settle")
+        self.assertGreater(stored, 0, "contention must not starve the allocator completely")
+        self.assertLessEqual(stored, cap, "a contention burst must never exceed the cap")
+        self.assertEqual(
+            len(winners), stored, "every reported allocation must correspond to a committed row"
+        )
+        self.assertTrue(any(entry[0] != "won" for entry in results), "a capped burst must reject contenders")
 
-        # The transaction was aborted by the tie; a fresh one must succeed and be
-        # the caller's explicit retry, not an implicit in-place retry.
-        outcome = None
+        # Unique-tie losers abort their whole PostgreSQL transaction; they do not
+        # reserve an attempt number. A fresh transaction may explicitly retry into
+        # any capacity left by the burst. Requiring the burst itself to fill cap
+        # would be flaky: several callers can lose the same MAX(attempt_number) race.
+        if stored < cap:
+            with self.storage.transaction(owner_id=_OWNER) as conn:
+                retry = allocate_attempt(
+                    conn, owner_id=_OWNER, generation_id=_GEN, kind="repair", cap=cap
+                )
+            self.assertTrue(retry.allocated, "a fresh transaction must be able to use remaining capacity")
+            stored = self._count(_GEN)
+        self.assertEqual(stored, cap)
+
+        # Once full, a separate transaction must report the ordinary cap condition.
         with self.storage.transaction(owner_id=_OWNER) as conn:
-            allocation = allocate_attempt(
+            outcome = allocate_attempt(
                 conn, owner_id=_OWNER, generation_id=_GEN, kind="repair", cap=cap
             )
-            outcome = allocation
         self.assertFalse(outcome.allocated)
         self.assertEqual(outcome.reason, "cap_reached")
 
