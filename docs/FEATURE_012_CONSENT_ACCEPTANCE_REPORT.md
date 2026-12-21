@@ -1,6 +1,6 @@
 # Feature 012 — Provider Consent Enforcement Increment
 
-**Status:** Consent controls remain implemented. Deterministic authenticated generation-to-artifact-to-real-Chromium-preview acceptance is now `VERIFIED_LOCALLY`; overall Feature 012 remains `PARTIALLY_IMPLEMENTED` because live-provider acceptance, owner-dashboard consent UX review/export, and PostgreSQL 16 execution of the new RLS assertions remain outstanding.
+**Status:** Consent controls remain implemented. Deterministic authenticated generation-to-artifact-to-real-Chromium-preview acceptance is `VERIFIED_LOCALLY`; the new PostgreSQL 16/NOBYPASSRLS consent/generation/artifact assertions passed on PR candidate `ec1748c3b6fe2b867fcecd3f1a9bf433bb78023f`. Overall Feature 012 remains `PARTIALLY_IMPLEMENTED` because live-provider acceptance and owner-dashboard consent UX/review-export remain outstanding.
 
 **Source:** branch `arena/5ccc5ae3-ai-earn`, based on merged main commit `b344b287fc32ee925ea83982248c181232f2e9ac`; focused review is open in PR [#154](https://github.com/ay23-byte/Ai-earn/pull/154). This report records local verification and does not claim exact-head CI until the PR checks complete.
 
@@ -73,9 +73,11 @@ python -m unittest tests.test_generation_provider_consent tests.test_generation_
 
 Local checks also passed: `python -m compileall -q ai_earn/generation tests/test_generation_browser_e2e.py tests/test_pr105_postgres_persistence.py`, Ruff on changed Python modules/tests, regular `.venv/bin/mypy` across 253 source files, `node --check tools/browser_qa/generation_preview_chromium.mjs`, and `git diff --check`. An exploratory strict mypy run across the generation modules is not clean because of existing transitive errors in `windows_security.py`, `generation/build.py`, `opportunities.py`, and `ai_assistant.py`; after removing an obsolete ignore in the changed repair module, it reported no errors in the changed files themselves.
 
-## PostgreSQL 16/RLS test added; exact execution pending
+## PostgreSQL 16/RLS — passed on PR candidate
 
-Extended `RealPostgresRLSIsolationTests` to exercise Feature 012 through the authenticated `WorkspaceAPI` on the test's PostgreSQL application role: v41 schema version, real consent-bound generation acceptance, queued worker row, consent/generation persistence via a fresh connection, forced RLS policies, cross-tenant row invisibility/denied updates, owner-only artifact retrieval, and 404 for a different owner. The deterministic provider fixture raises if invoked. The new PostgreSQL assertions have **not** run locally because no disposable PostgreSQL DSNs/service are configured in this workspace. The existing post-merge PostgreSQL 16 check is historical for main and does not validate these new assertions; exact-candidate CI is required before claiming this verification.
+Extended `RealPostgresRLSIsolationTests` to exercise Feature 012 through the authenticated `WorkspaceAPI` on PostgreSQL 16 using the configured `NOBYPASSRLS`, non-superuser application role: v41 schema version, real consent-bound generation acceptance, queued worker row, consent/generation persistence via a fresh connection, forced RLS policies, cross-tenant row invisibility/denied updates, owner-only artifact retrieval, and 404 for a different owner. The deterministic provider fixture raises if invoked.
+
+This new test passed in PR #154's PostgreSQL 16/RLS job on head `ec1748c3b6fe2b867fcecd3f1a9bf433bb78023f`: workflow run `50742245134`, job `156579930087` (completed successfully in 1m13s). Local PostgreSQL DSNs remain unavailable, so this is remote CI evidence, not a local database run. The remaining PR matrix jobs are tracked on GitHub; this result is specific to the recorded candidate SHA.
 
 The Python workflow now invokes the authenticated browser acceptance directly on Linux/Python 3.13 after installing pinned browser tooling. If a runner refuses the required namespaces, the test emits an explicit skip explaining that no build/preview evidence was made; a skip is not a pass.
 
@@ -83,7 +85,7 @@ The Python workflow now invokes the authenticated browser acceptance directly on
 
 - No external or local provider was contacted. Live provider/model/endpoint/retention terms, cost, provider-generated artifact, and live browser acceptance remain `BLOCKED` until separately authorized. The synthetic fixture is not a substitute.
 - The browser journey covers authenticated generation API consent and actual product preview, but not the dashboard consent checkbox/revocation UX or the full owner review/export flow.
-- The new PostgreSQL 16/RLS tests still need to pass on the exact candidate commit. No PostgreSQL result is claimed for these newly added tests yet.
+- PostgreSQL 16/NOBYPASSRLS assertions passed on candidate `ec1748c3b6fe2b867fcecd3f1a9bf433bb78023f`; any subsequent source change requires rerunning the gate. PR #154's remaining Python/Windows/Docker checks were still in progress at this report update.
 - Windows post-merge run `50727708296` remains unresolved at this report revision: Python 3.11 Windows unit tests failed and Python 3.13 Windows was still in progress; the 3.11 artifact log could not be downloaded from the restricted blob host. This is distinct from exact-candidate CI.
 - Restart/cancellation/concurrency fault acceptance beyond existing deterministic tests and full feature QA remain open. See `specs/012-provider-backed-ai-product-factory-generation/tasks.md`.
 
