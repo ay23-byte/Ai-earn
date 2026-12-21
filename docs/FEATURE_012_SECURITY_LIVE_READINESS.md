@@ -1,6 +1,6 @@
 # Feature 012 — Security Closure & Live Provider Readiness
 
-**Evidence baseline:** `main` merge commit `af96fe507ba290308cb42fa6e2837544c303dc56` (PR #154). A focused follow-up is being prepared on `arena/5ccc5ae3-ai-earn`; until its exact-head PostgreSQL CI passes, the additional fixes below are **pending verification**, not a passed security closure.
+**Evidence baseline:** `main` merge commit `af96fe507ba290308cb42fa6e2837544c303dc56` (PR #154). Focused security fixes are in [PR #155](https://github.com/ay23-byte/Ai-earn/pull/155), head `f832cb3d27edc53d9e65d75e3c1eb998f5ee4bb9`; its exact-head CI is pending. Until PostgreSQL 16/RLS and the rest of that CI pass, the fixes are **not security-closure evidence**.
 
 ## Executive status
 
