@@ -58,6 +58,7 @@ from .provider_consent import (
     provider_disclosure,
     validate_consent_payload,
 )
+from .transactions import owner_transaction
 
 __all__ = [
     "GenerationRoutes",
@@ -292,7 +293,7 @@ class GenerationRoutes:
             raise GenerationRevisionNotAcknowledged(
                 "The product factory is unavailable, so no revision can be confirmed as acknowledged."
             )
-        with self._state.transaction() as conn:
+        with owner_transaction(self._state, owner) as conn:
             root = conn.execute(
                 "SELECT id, product_id, product_type, current_revision_number, status "
                 "FROM product_specifications WHERE id=? AND owner_id=?",
@@ -351,7 +352,7 @@ class GenerationRoutes:
 
     def status(self, token: str, generation_id: str) -> tuple[int, dict]:
         owner = self._owner(token)
-        with self._state.transaction() as conn:
+        with owner_transaction(self._state, owner) as conn:
             try:
                 row = generation_row(conn, owner, generation_id)
             except GenerationNotFound as exc:
@@ -491,7 +492,7 @@ class GenerationRoutes:
             ) from exc
 
     def _require_ready(self, owner: str, generation_id: str) -> dict[str, Any]:
-        with self._state.transaction() as conn:
+        with owner_transaction(self._state, owner) as conn:
             try:
                 row = generation_row(conn, owner, generation_id)
             except GenerationNotFound as exc:
@@ -582,7 +583,7 @@ class GenerationRoutes:
 
     def diff(self, token: str, specification_id: str, left: str, right: str) -> tuple[int, dict]:
         owner = self._owner(token)
-        with self._state.transaction() as conn:
+        with owner_transaction(self._state, owner) as conn:
             try:
                 left_row = generation_row(conn, owner, left)
             except GenerationNotFound as exc:
@@ -620,7 +621,7 @@ class GenerationRoutes:
         """Read sanitized provider-call evidence for this owner's generation."""
         owner = self._owner(token)
         try:
-            with self._state.transaction() as conn:
+            with owner_transaction(self._state, owner) as conn:
                 generation_row(conn, owner, generation_id)
         except GenerationNotFound:
             raise
@@ -635,7 +636,7 @@ class GenerationRoutes:
         self._api._only(dict(payload), set())
         from .provider_consent import revoke_provider_consent
 
-        with self._state.transaction() as conn:
+        with owner_transaction(self._state, owner) as conn:
             generation_row(conn, owner, generation_id)
             changed = revoke_provider_consent(
                 conn, owner_id=owner, generation_id=generation_id
@@ -682,5 +683,5 @@ class GenerationRoutes:
 
 def history_scoped(state: Any, owner: str, specification_id: str) -> list[dict[str, Any]]:
     """Owner-scoped generation history for one specification."""
-    with state.transaction() as conn:
+    with owner_transaction(state, owner) as conn:
         return history(conn, owner, specification_id)

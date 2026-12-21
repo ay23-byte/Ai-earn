@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from .provider_consent import ProviderConsentError, assert_active_provider_consent, insert_provider_consent
+from .transactions import owner_transaction
 
 __all__ = [
     "AcceptedGeneration",
@@ -172,7 +173,7 @@ def _enqueue(jobs: Any, *, owner_id: str, job_id: str, payload: dict[str, Any]) 
     """
     encoded = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
     now = int(time.time())
-    with jobs.transaction() as conn:
+    with owner_transaction(jobs, owner_id) as conn:
         conn.execute(
             "INSERT INTO worker_jobs(id, owner_id, schedule_id, job_type, payload_json, status, "
             "lease_id, lease_until, attempts, max_attempts, available_at, approval_id, "
@@ -200,11 +201,12 @@ def accept_generation(state: Any, jobs: Any, request: GenerationRequest) -> Acce
         request.consent_disclosure_sha256,
     )):
         raise ProviderConsentError("Explicit provider disclosure consent is required before queueing.")
+    owner_id = request.owner_id
     request_digest = request.request_hash()
     now = int(time.time())
 
     try:
-        with state.transaction() as conn:
+        with owner_transaction(state, owner_id) as conn:
             existing = conn.execute(
                 "SELECT id, job_id, status, request_hash FROM product_generations "
                 "WHERE owner_id=? AND operation_key=?",
@@ -316,7 +318,7 @@ def accept_generation(state: Any, jobs: Any, request: GenerationRequest) -> Acce
 
 def generation_status(state: Any, owner_id: str, generation_id: str) -> dict[str, Any] | None:
     """Read a generation, scoped to its owner. ``None`` for unknown or not-owned."""
-    with state.transaction() as conn:
+    with owner_transaction(state, owner_id) as conn:
         row = conn.execute(
             "SELECT id, status, job_id, mode, provider, model, generation_mode, verified, "
             "revision_hash, max_repair_attempts, cancellation_requested_at "
@@ -342,7 +344,7 @@ def generation_status(state: Any, owner_id: str, generation_id: str) -> dict[str
 
 def cancel_generation(state: Any, owner_id: str, generation_id: str) -> dict[str, Any]:
     """Request cancellation. Idempotent; never deletes produced artifacts."""
-    with state.transaction() as conn:
+    with owner_transaction(state, owner_id) as conn:
         row = conn.execute(
             "SELECT status FROM product_generations WHERE id=? AND owner_id=?",
             (generation_id, owner_id),
@@ -391,6 +393,7 @@ def claim_and_run(
     work: Callable[[dict[str, Any]], dict[str, Any]],
     *,
     claimed_lease_id: str | None = None,
+    owner_id: str | None = None,
 ) -> str:
     """Claim a durable job and run ``work`` unless the generation was cancelled.
 
@@ -399,13 +402,16 @@ def claim_and_run(
     the generation, so a cancellation arriving while ``work`` runs wins
     (spec section 12.4). A cancelled generation never invokes ``work`` at all.
     """
-    with jobs.transaction() as conn:
+    with owner_transaction(jobs, owner_id) as conn:
         row = conn.execute(
             "SELECT id, owner_id, payload_json, status, lease_id FROM worker_jobs WHERE id=?", (job_id,)
         ).fetchone()
     if row is None:
         raise LookupError("Worker job not found.")
-    owner_id = str(row[1])
+    stored_owner_id = str(row[1])
+    if owner_id is not None and owner_id != stored_owner_id:
+        raise LookupError("Worker job owner binding is invalid.")
+    owner_id = stored_owner_id
     payload = json.loads(str(row[2]))
     worker_status = str(row[3])
     worker_lease = str(row[4]) if row[4] else None
@@ -416,7 +422,7 @@ def claim_and_run(
         return "lease_lost"
     generation_id = str(payload.get("generation_id") or "")
 
-    with state.transaction() as conn:
+    with owner_transaction(state, owner_id) as conn:
         generation = conn.execute(
             "SELECT status FROM product_generations WHERE id=? AND owner_id=?",
             (generation_id, owner_id),
@@ -425,7 +431,7 @@ def claim_and_run(
 
     def _settle_job(status: str, failure_class: str, detail: str) -> bool:
         now = int(time.time())
-        with jobs.transaction() as conn:
+        with owner_transaction(jobs, owner_id) as conn:
             if claimed_lease_id is not None:
                 cur = conn.execute(
                     "UPDATE worker_jobs SET status=?,lease_id=NULL,lease_until=NULL,failure_class=?,"
@@ -448,7 +454,7 @@ def claim_and_run(
         return "failed"
 
     if current in {"cancelled", "cancelling"}:
-        with state.transaction() as conn:
+        with owner_transaction(state, owner_id) as conn:
             conn.execute(
                 "UPDATE product_generations SET status='cancelled',updated_at=? "
                 "WHERE id=? AND owner_id=? AND status IN ('cancelled','cancelling')",
@@ -464,7 +470,7 @@ def claim_and_run(
     if claimed_lease_id is None:
         # Direct callers (including deterministic tests) may pass a queued job;
         # CloudWorker passes an already-leased row and its fencing token.
-        with jobs.transaction() as conn:
+        with owner_transaction(jobs, owner_id) as conn:
             cur = conn.execute(
                 "UPDATE worker_jobs SET status='leased',attempts=attempts+1,updated_at=? "
                 "WHERE id=? AND owner_id=? AND status='queued'",
@@ -473,7 +479,7 @@ def claim_and_run(
             if int(getattr(cur, "rowcount", 1)) != 1:
                 return "lease_lost"
 
-    with state.transaction() as conn:
+    with owner_transaction(state, owner_id) as conn:
         cur = conn.execute(
             "UPDATE product_generations SET status='generating',updated_at=? "
             "WHERE id=? AND owner_id=? AND status IN ('queued','generating')",
@@ -497,7 +503,7 @@ def claim_and_run(
     # heartbeats the lease while this function runs; if another worker nevertheless
     # reclaimed it, the stale result must not settle the durable generation.
     if claimed_lease_id is not None:
-        with jobs.transaction() as conn:
+        with owner_transaction(jobs, owner_id) as conn:
             lease = conn.execute(
                 "SELECT 1 FROM worker_jobs WHERE id=? AND owner_id=? AND status='leased' AND lease_id=?",
                 (job_id, owner_id, claimed_lease_id),
@@ -505,7 +511,7 @@ def claim_and_run(
         if lease is None:
             return "lease_lost"
 
-    with state.transaction() as conn:
+    with owner_transaction(state, owner_id) as conn:
         latest = conn.execute(
             "SELECT status FROM product_generations WHERE id=? AND owner_id=?",
             (generation_id, owner_id),
@@ -552,6 +558,12 @@ def claim_and_run(
                     "WHERE id=? AND owner_id=? AND status='generating'",
                     (final, now, generation_id, owner_id),
                 )
+        if latest is not None:
+            conn.execute(
+                "INSERT INTO state_audit(occurred_at,actor_id,event,resource_type,resource_id) "
+                "VALUES(?,?,?,?,?)",
+                (now, owner_id, f"product_generation_{final}", "product_generation", generation_id),
+            )
     settled = _settle_job(
         "failed" if refusal_reason else "completed",
         "readiness_refused" if refusal_reason else ("cancelled" if final == "cancelled" else "none"),
