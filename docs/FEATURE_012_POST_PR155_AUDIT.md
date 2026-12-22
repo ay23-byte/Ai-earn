@@ -49,17 +49,19 @@
 - **Evidence:** default `json.loads` silently accepted duplicate object keys, so e.g. a duplicate `path` or `title` member used only the final value. This does not by itself escape downstream path/manifest validation, but violates FR-004 strict parsing and makes the model output ambiguous.
 - **Correction/tests:** shared duplicate-key rejecting `object_pairs_hook`, translated to safe `PlanError` / `SourceUnavailable`; added duplicate plan-key and duplicate manifest-path-key tests.
 
-**F012-AUD-04 — Medium, external-provider identity concern; not applicable to selected Ollama path, remains open for review.**
+**F012-AUD-04 — Medium, external credential-principal consent gap — fixed in candidate; CI pending.**
 
-- **Affected:** `generation/provider_consent.py:provider_config_sha256` and `ai_assistant.py:OpenAICompatibleProvider.generate` / `OllamaProvider.generate`.
-- **Evidence:** consent fingerprint intentionally excludes credentials; an external API key/account rotation with the same provider/model/endpoint does not stale prior consent. Adapters record the configured model and do not independently validate a provider-reported model identity in the response. This is a confirmed implementation limitation, not evidence that any provider misrouted a request. It does not affect Ollama's no-key local mode, but it matters if external paid providers are later authorized.
-- **Recommended closure:** bind external credential principal changes to an opaque, non-secret key-generation identifier without persisting/printing the credential; separately record any provider-reported model as unverified metadata and reject mismatches only where the service contract defines stable identity. Add key-rotation and mismatched-response contract tests before any external-provider acceptance.
+- **Affected:** `generation/provider_consent.py:provider_config_sha256`; external `AIProviderConfig.api_key` is held in process memory.
+- **Evidence:** the previous fingerprint included provider/model/mode/endpoint/policy but excluded API-key identity. Rotating the configured OpenAI-compatible key to another account therefore retained the same consent digest.
+- **Correction:** the composite config fingerprint now includes only SHA-256 of a configured key; raw credentials are neither disclosed nor persisted. The fingerprint changes on key rotation.
+- **Closure test:** `ProviderConsentRouteTests.test_external_key_rotation_changes_opaque_config_fingerprint` checks digest change and confirms no key text appears in the digest.
 
-**F012-AUD-05 — Low, consent-disclosure completeness concern; open.**
+**F012-AUD-05 — Low, endpoint-disclosure ambiguity — fixed in candidate; CI pending.**
 
-- **Affected:** `generation/provider_consent.py:_safe_endpoint` / `provider_disclosure`; Feature 012 API contract.
-- **Evidence:** endpoint query values are deliberately withheld from display while the full URL contributes to the config fingerprint. This protects possible secrets, but an external provider URL's query can have routing/config semantics the owner cannot inspect in the disclosure. Ollama constructors reject query strings, so this does not affect the proposed loopback configuration.
-- **Recommended closure:** reject URL query strings for provider base URLs unless a reviewed provider contract requires one, or disclose a safe query-parameter summary. Test that owner-facing display fully identifies the allowed destination without revealing secrets.
+- **Affected:** `generation/provider_consent.py:_safe_endpoint`, `provider_config_sha256`, `provider_disclosure`.
+- **Evidence:** query values had been hidden from disclosure while still affecting endpoint semantics and the config digest. This is not applicable to loopback Ollama, whose constructor already rejects queries, but made external endpoint destinations incomplete to the owner.
+- **Correction:** provider base URLs with query parameters are now refused before disclosure/consent. This avoids hidden routing semantics and does not expose query secrets.
+- **Closure test:** `ProviderConsentRouteTests.test_provider_endpoint_query_is_refused_before_disclosure` verifies fail-closed behavior without echoing the endpoint value.
 
 **F012-AUD-06 — Medium, live-acceptance/operator workflow incomplete; open.**
 
@@ -137,8 +139,8 @@ Candidate changes on the current Arena branch:
 Local evidence after the replay fix (all provider I/O was an in-process fake or patched):
 
 - `python -m unittest tests.test_generation_provider_consent tests.test_generation_provider_events tests.test_generation_provider_wiring tests.test_generation_worker_dispatch tests.test_generation_routes tests.test_generation_browser_e2e tests.test_generation_artifacts tests.test_generation_attempt_cap tests.test_pr105_postgres_persistence tests.test_generation_plan_and_provider tests.test_generation_ai_source` — **154 run, 148 passed, 6 skipped, 0 failed**. This includes both new duplicate-key parser tests and worker completed-response replay regression. Authenticated Chromium actually ran and passed with the deterministic in-process provider fixture; it reported three persisted artifacts, build `passed`, state `ready` after restart, HTTP 200, scripts blocked, zero external requests and cross-owner 404s. It is not live-provider evidence. Six PostgreSQL-specific cases skipped because no disposable local PostgreSQL DSN is configured.
-- `python -m unittest tests.test_pr107_deployment_staging` — **8 run, 7 passed, 1 skipped, 0 failed**. The skip requires PostgreSQL configuration; this test group asserts the new manual-only deploy condition. `python -m tools.security_check`, Python compilation and `git diff --check` passed. Ruff and Mypy are not installed locally; no result is claimed for them.
+- `python -m unittest tests.test_pr107_deployment_staging` — **8 run, 7 passed, 1 skipped, 0 failed**. The skip requires PostgreSQL configuration; this test group asserts the new manual-only deploy condition. After adding external key-rotation/query endpoint guards, `python -m unittest tests.test_generation_provider_consent tests.test_generation_provider_events tests.test_generation_provider_wiring` passed **35 tests, no skips**. `python -m tools.security_check`, Python compilation and `git diff --check` passed. Ruff and Mypy are not installed locally; no result is claimed for them.
 - Candidate CI is still required: exact-head Windows matrix, PostgreSQL/RLS with all tests, and staging smoke. Prior PR #155 exact-head and main-merge CI evidence does not cover this candidate.
 - No full repository test discovery, live provider test, paid request, deployment, publishing, customer contact, or production certification is claimed.
 
-**Release/readiness decision:** No critical/high finding was observed in the inspected controls, but the candidate fixes and all remaining CI are pending. External provider account identity, model attestation, and full owner/browser review remain open. Local Ollama is unconfigured, its model is unknown, the deployment topology is unresolved, and no live provider acceptance command/report exists. Feature 012 is **not ready for live authorization** and is not commercially complete.
+**Release/readiness decision:** No critical/high finding was observed in the inspected controls. Candidate fixes now also bind external key rotation and reject hidden endpoint-query semantics; current-candidate CI remains pending. Provider-reported model attestation and full owner/browser review remain open. Local Ollama is unconfigured, its model is unknown, the deployment topology is unresolved, and no dedicated live-provider acceptance runner/report exists. Feature 012 is **not ready for live authorization** and is not commercially complete.
