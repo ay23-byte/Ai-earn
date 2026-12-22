@@ -134,7 +134,9 @@ jobs:
     name: Staging deploy hook (main only)
     runs-on: ubuntu-latest
     needs: [staging-compose-smoke]
-    if: (github.ref == 'refs/heads/main' && github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && inputs.deploy_staging)
+    # CI and staging smoke never trigger a remote deployment implicitly. A deploy
+    # hook is a consequential operator action and requires an explicit dispatch.
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_staging
     steps:
       - name: Trigger staging deploy hook when configured
         env:

@@ -20,7 +20,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Mapping
 
-from .plan import GenerationPlan
+from .plan import GenerationPlan, _unique_json_object
 from .providers import GenerationMode, ProviderAdapter, ProviderUnavailable
 from .validation import GenerationValidationError, validate_project
 
@@ -97,9 +97,11 @@ def parse_file_manifest(text: object) -> dict[str, bytes]:
     if not isinstance(text, str) or not text.strip():
         raise SourceUnavailable("The provider returned an empty source response.")
     try:
-        decoded = json.loads(_extract_object(text))
+        decoded = json.loads(_extract_object(text), object_pairs_hook=_unique_json_object)
     except json.JSONDecodeError as exc:
         raise SourceUnavailable(f"The provider source manifest is not valid JSON: {exc.msg}") from exc
+    except ValueError as exc:
+        raise SourceUnavailable("The provider source manifest contains a duplicate JSON object key.") from exc
     if not isinstance(decoded, dict) or set(decoded) != {"files"}:
         raise SourceUnavailable("The provider source manifest must contain exactly a 'files' key.")
     entries = decoded["files"]

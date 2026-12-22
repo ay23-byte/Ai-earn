@@ -96,6 +96,16 @@ class SourceGenerationTests(unittest.TestCase):
         with self.assertRaises(SourceUnavailable):
             generate_source(ProviderAdapter(_FakeProvider(bad)), _plan())
 
+    def test_duplicate_json_keys_in_file_manifest_are_refused(self) -> None:
+        duplicate_path = (
+            '{"files":[{"path":"../../outside.py","path":"app.py",'
+            '"content":"safe"},{"path":"tests/test_generated_application.py",'
+            '"content":"import unittest\\n"}]}'
+        )
+        with self.assertRaises(SourceUnavailable) as ctx:
+            generate_source(ProviderAdapter(_FakeProvider(duplicate_path)), _plan())
+        self.assertIn("duplicate", str(ctx.exception).lower())
+
     def test_prose_only_output_is_refused(self) -> None:
         with self.assertRaises(SourceUnavailable):
             generate_source(ProviderAdapter(_FakeProvider("Here you go!")), _plan())

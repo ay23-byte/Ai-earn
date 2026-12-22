@@ -35,6 +35,17 @@ __all__ = [
 
 MAX_PROMPT_CHARS = 8000  # the plan prompt is bounded; the spec is truncated, not trusted
 
+
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Build a JSON object while rejecting ambiguous duplicate member names."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            # Do not echo an attacker-controlled key into diagnostics.
+            raise ValueError("duplicate JSON object key")
+        result[key] = value
+    return result
+
 _PLAN_FIELDS = frozenset({"title", "summary", "entities", "pages", "api", "tests"})
 _ENTITY_FIELDS = frozenset({"name", "fields"})
 _FIELD_FIELDS = frozenset({"name", "type"})
@@ -280,9 +291,11 @@ def parse_plan(text: object) -> GenerationPlan:
         raise PlanError("Provider returned an empty plan response.")
     candidate = _extract_json_object(text)
     try:
-        decoded = json.loads(candidate)
+        decoded = json.loads(candidate, object_pairs_hook=_unique_json_object)
     except json.JSONDecodeError as exc:
         raise PlanError(f"Provider plan is not valid JSON: {exc.msg}") from exc
+    except ValueError as exc:
+        raise PlanError("Provider plan contains a duplicate JSON object key.") from exc
     return validate_plan(decoded)
 
 

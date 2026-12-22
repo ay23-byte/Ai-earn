@@ -102,8 +102,10 @@ def run_generation_job(
         ).fetchall()
     if generation is None or str(generation["job_id"] or "") != job_id:
         raise GenerationJobError("Generation job is not bound to this owner's persisted generation.")
+    previous_provider_evidence = False
     if str(generation["status"]) in {"queued", "generating"}:
         events = list_provider_events(state, owner_id=owner, generation_id=generation_id)
+        previous_provider_evidence = bool(events)
         terminal_call_ids = {
             str(event["provider_call_id"])
             for event in events
@@ -136,6 +138,19 @@ def run_generation_job(
                 jobs,
                 job_id,
                 lambda _payload: {"outcome": "failed"},
+                claimed_lease_id=claimed_lease_id,
+                owner_id=owner,
+            )
+        if previous_provider_evidence and not attempts:
+            # The response body is deliberately not persisted, so a completed
+            # provider response cannot be resumed if the worker died before it
+            # reserved the first build attempt. Fail closed rather than repeat a
+            # potentially billable/non-idempotent provider request.
+            return claim_and_run(
+                state,
+                jobs,
+                job_id,
+                lambda _payload: {"outcome": "failed", "error_class": "provider_response_not_reusable"},
                 claimed_lease_id=claimed_lease_id,
                 owner_id=owner,
             )
@@ -355,7 +370,7 @@ def run_generation_job(
                 max_repair_attempts=cap,
                 failure_strategy=(
                     lambda candidate, _attempt, failure: propose_provider_repair(adapter, candidate, failure)
-                ) if metadata["provider"] in {"ollama", "openai"} else None,
+                ) if metadata["provider"] in {"ollama", "openai"} and not previous_provider_evidence else None,
                 on_attempt_reserved=lambda number, candidate: attempt_artifacts.store_attempt(
                     owner_id=owner,
                     generation_id=generation_id,
