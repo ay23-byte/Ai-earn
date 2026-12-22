@@ -135,6 +135,8 @@ class TestDockerAndWorkflowConsolidation(unittest.TestCase):
         self.assertIn("container-build-and-scan:", staging_wf)
         self.assertIn("staging-compose-smoke:", staging_wf)
         self.assertIn("staging-deploy:", staging_wf)
+        self.assertIn("if: github.event_name == 'workflow_dispatch' && inputs.deploy_staging", staging_wf)
+        self.assertNotIn("github.ref == 'refs/heads/main' && github.event_name == 'push'", staging_wf)
         self.assertIn("tools.staging_smoke", staging_wf)
         self.assertIn("tools.postgres_backup_drill", staging_wf)
 

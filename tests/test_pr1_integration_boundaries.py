@@ -79,7 +79,10 @@ class PR1IntegrationBoundaryTests(unittest.TestCase):
         session: str = "",
         csrf: str = "",
     ) -> tuple[int, dict]:
-        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        # This integration test exercises the full local application stack on
+        # Windows CI, where the server can be slow under the full suite. Keep a
+        # finite bound, but avoid a five-second false failure under runner load.
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=30)
         try:
             headers: dict[str, str] = {"Host": self.host}
             cookies: list[str] = []

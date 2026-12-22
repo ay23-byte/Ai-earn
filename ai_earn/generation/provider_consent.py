@@ -1,7 +1,8 @@
 """Owner-bound disclosure and consent for configured generation providers.
 
-The fingerprint deliberately excludes credentials. It includes the endpoint string
-only inside a one-way hash, so a changed model/endpoint/policy cannot reuse consent.
+The fingerprint never stores or returns credentials. For an external API key it
+includes only a one-way credential digest inside the composite configuration hash,
+so key rotation, endpoint, model, or policy changes cannot reuse prior consent.
 """
 from __future__ import annotations
 
@@ -41,17 +42,17 @@ def _safe_endpoint(config: Any, provider: str) -> tuple[str, str]:
             raise ValueError("credentials in endpoint URLs are not allowed")
         if parsed.fragment:
             raise ValueError("endpoint fragments are not allowed")
+        if parsed.query:
+            raise ValueError("endpoint query parameters are not supported")
         port = parsed.port
     except ValueError as exc:
         raise ProviderConsentError("Provider endpoint identity is invalid.") from exc
     host_label = hostname if port is None else f"{hostname}:{port}"
     path = parsed.path.rstrip("/")
     display = parsed.scheme.lower() + "://" + host_label + (path if path and path != "/" else "")
-    if parsed.query:
-        display += " (query parameters withheld)"
-    # Hash the exact configured endpoint (including query, if an operator has one)
-    # without ever persisting or returning it. Embedded credentials are rejected by
-    # the provider constructors and remain absent from disclosure/audit records.
+    # Query parameters are refused so the displayed destination fully describes the
+    # accepted endpoint. The exact non-secret endpoint remains only in the opaque
+    # one-way configuration fingerprint, never in consent/event readback.
     return raw, display[:256]
 
 
@@ -65,12 +66,22 @@ def provider_config_sha256(provider: object) -> str:
     if mode == "unsupported" or not 1 <= len(model) <= 128:
         raise ProviderConsentError("Only configured Ollama and OpenAI-compatible providers can be consent-bound.")
     endpoint, _display = _safe_endpoint(config, name)
+    credential = getattr(config, "api_key", None)
+    if isinstance(credential, str):
+        credential = credential.encode("utf-8")
+    if credential is not None and not isinstance(credential, bytes):
+        raise ProviderConsentError("Provider credential identity cannot be safely fingerprinted.")
+    credential_fingerprint = _sha256(credential) if credential else None
     record = {
         "provider": name,
         "model": model,
         "mode": mode,
         "configured_mode": str(getattr(config, "mode", "")),
         "endpoint": endpoint,
+        # Bind external consent to key rotation without persisting or disclosing
+        # the credential. High-entropy provider keys are represented only inside
+        # the opaque composite configuration digest.
+        "credential_fingerprint": credential_fingerprint,
         "timeout_seconds": int(getattr(config, "timeout_seconds", 30)),
         "temperature": float(getattr(config, "temperature", 0.7)),
         "output_token_ceiling": OUTPUT_TOKEN_CEILING,

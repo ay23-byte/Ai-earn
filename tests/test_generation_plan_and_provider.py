@@ -101,6 +101,14 @@ class PlanModelTests(unittest.TestCase):
         plan = parse_plan(text)
         self.assertEqual(plan.title, "Study Planner")
 
+    def test_parse_plan_rejects_duplicate_json_keys(self) -> None:
+        text = json.dumps(_plan_dict()).replace(
+            '"title": "Study Planner"', '"title": "shadow", "title": "Study Planner"', 1
+        )
+        with self.assertRaises(PlanError) as ctx:
+            parse_plan(text)
+        self.assertIn("duplicate", str(ctx.exception).lower())
+
     def test_parse_plan_rejects_prose_only(self) -> None:
         with self.assertRaises(PlanError):
             parse_plan("I cannot produce a plan for this.")

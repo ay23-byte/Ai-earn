@@ -288,6 +288,47 @@ class ProductGenerationWorkerTests(_Base):
         self.assertEqual([event["event_kind"] for event in events], ["started", "outcome_unknown"])
         self.assertEqual(events[-1]["error_code"], "worker_interrupted")
 
+    def test_reclaimed_job_after_successful_provider_response_does_not_resend(self) -> None:
+        """A durable response with no attempt ledger cannot be reconstructed on replay.
+
+        Provider outputs are intentionally not persisted. If the worker exits after
+        recording response_received but before reserving its build attempt, the only
+        safe recovery is to fail closed; replaying the request can incur another
+        external charge and is not idempotent.
+        """
+        from ai_earn.generation.provider_events import ProviderCallRecorder, list_provider_events
+        from ai_earn.generation.providers import ProviderAdapter
+
+        accepted = self.create_generation(key="worker_generation_completed_response_replay")
+        adapter = ProviderAdapter(self.provider)
+        recorder = ProviderCallRecorder(
+            self.state,
+            owner_id=self.owner_id,
+            generation_id=accepted["generation_id"],
+            revision_id=accepted["revision_id"],
+            revision_hash=accepted["revision_hash"],
+        )
+        call_id = recorder.start(
+            stage="plan",
+            prompt="prior provider request whose response was received before worker restart",
+            provider="openai",
+            model="fake-1",
+            mode="external",
+            provider_config_sha256=adapter.configuration_sha256(),
+        )
+        recorder.finish(call_id, event_kind="response_received", response=json.dumps(_PLAN))
+
+        worker = CloudWorker(self.state, artifact_store=self.store, generation_provider=self.provider)
+        claimed = worker.claim_next_job(owner_id=self.owner_id)
+        with patch.object(self.provider, "generate", side_effect=AssertionError("must not resend a completed request")) as invoke:
+            result = worker.execute_claimed_job(claimed)
+        self.assertEqual(result["result"]["status"], "failed")
+        invoke.assert_not_called()
+        events = list_provider_events(
+            self.state, owner_id=self.owner_id, generation_id=accepted["generation_id"]
+        )
+        self.assertEqual([event["event_kind"] for event in events], ["started", "response_received"])
+
     def test_provider_binding_change_fails_closed_without_a_build_attempt(self) -> None:
         accepted = self.create_generation(key="worker_generation_binding_01")
         generation_id = accepted["generation_id"]

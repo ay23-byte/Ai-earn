@@ -154,6 +154,30 @@ class ProviderConsentRouteTests(_Base):
         self.assertEqual(body["error"]["code"], "provider_consent_required")
         self.assertEqual(self.provider.calls, 0)
 
+    def test_external_key_rotation_changes_opaque_config_fingerprint(self) -> None:
+        import copy
+
+        before = ProviderAdapter(self.provider).configuration_sha256()
+        rotated = copy.copy(self.provider)
+        rotated.config = copy.copy(self.provider.config)
+        rotated.config.api_key = b"another-test-only-secret-key-never-persist"
+        after = ProviderAdapter(rotated).configuration_sha256()
+        self.assertNotEqual(before, after)
+        self.assertEqual(len(after), 64)
+        self.assertNotIn("test-only-secret", after)
+        self.assertNotIn("another-test-only-secret", after)
+
+    def test_provider_endpoint_query_is_refused_before_disclosure(self) -> None:
+        from ai_earn.generation.provider_consent import provider_disclosure
+
+        self.provider.config.base_url = "https://api.example.invalid/v1?tenant=hidden-route"
+        with self.assertRaises(ProviderConsentError):
+            provider_disclosure(
+                self.provider,
+                revision_id="a" * 32,
+                revision_hash="b" * 64,
+            )
+
     def test_owner_isolation_and_cancel_revocation(self) -> None:
         status, body = self.api.dispatch("GET", self.path, self.other_token)
         self.assertEqual(status, 404)
