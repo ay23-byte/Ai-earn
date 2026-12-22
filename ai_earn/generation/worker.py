@@ -20,7 +20,7 @@ from .ai_repair import propose_provider_repair
 from .build import BuildOutcome
 from .plan import PlanError
 from .providers import ProviderAdapter, ProviderUnavailable
-from .provider_events import ProviderCallRecorder
+from .provider_events import ProviderCallRecorder, list_provider_events
 from .repair import bounded_repair
 from .transactions import owner_transaction
 
@@ -102,6 +102,43 @@ def run_generation_job(
         ).fetchall()
     if generation is None or str(generation["job_id"] or "") != job_id:
         raise GenerationJobError("Generation job is not bound to this owner's persisted generation.")
+    if str(generation["status"]) in {"queued", "generating"}:
+        events = list_provider_events(state, owner_id=owner, generation_id=generation_id)
+        terminal_call_ids = {
+            str(event["provider_call_id"])
+            for event in events
+            if event["event_kind"] in {"response_received", "failed", "outcome_unknown"}
+        }
+        interrupted = [
+            event for event in events
+            if event["event_kind"] == "started"
+            and str(event["provider_call_id"]) not in terminal_call_ids
+        ]
+        if interrupted:
+            # A reclaimed job must not resend a provider request whose outcome is
+            # unknown. Persist the conservative terminal event, consume its existing
+            # budget slot, and settle failed without another external/local call.
+            recorder = ProviderCallRecorder(
+                state,
+                owner_id=owner,
+                generation_id=generation_id,
+                revision_id=str(generation["revision_id"]),
+                revision_hash=str(generation["revision_hash"]),
+            )
+            for event in interrupted:
+                recorder.finish(
+                    str(event["provider_call_id"]),
+                    event_kind="outcome_unknown",
+                    error_code="worker_interrupted",
+                )
+            return claim_and_run(
+                state,
+                jobs,
+                job_id,
+                lambda _payload: {"outcome": "failed"},
+                claimed_lease_id=claimed_lease_id,
+                owner_id=owner,
+            )
     cap = int(generation["max_repair_attempts"])
     if type(payload.get("max_repair_attempts")) is int and int(payload["max_repair_attempts"]) != cap:
         raise GenerationJobError("Generation job repair cap differs from the persisted generation.")

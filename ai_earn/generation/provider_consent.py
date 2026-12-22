@@ -195,13 +195,19 @@ def assert_active_provider_consent(
     model: str,
     mode: str,
     provider_config_sha256: str,
+    lock_grant: bool = False,
 ) -> Any:
-    row = conn.execute(
+    query = (
         "SELECT owner_id,generation_id,revision_id,revision_hash,provider,model,mode," 
         "provider_config_sha256,disclosure_version,disclosure_text,disclosure_sha256,consented_at,revoked_at "
-        "FROM product_generation_provider_consents WHERE owner_id=? AND generation_id=?",
-        (owner_id, generation_id),
-    ).fetchone()
+        "FROM product_generation_provider_consents WHERE owner_id=? AND generation_id=?"
+    )
+    # Per-call admission locks the grant row against concurrent revocation. The
+    # durable 'started' event is committed before I/O; revocation therefore orders
+    # cleanly before or after that admitted call and cannot race past the check.
+    if lock_grant and callable(getattr(conn, "bind_owner", None)):
+        query += " FOR UPDATE"
+    row = conn.execute(query, (owner_id, generation_id)).fetchone()
     expected = (owner_id, generation_id, revision_id, revision_hash, provider, model, mode, provider_config_sha256)
     actual = tuple(str(row[key]) for key in (
         "owner_id", "generation_id", "revision_id", "revision_hash", "provider", "model", "mode", "provider_config_sha256"

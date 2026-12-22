@@ -14,13 +14,23 @@ bytes the server actually received.
 """
 from __future__ import annotations
 
+from io import BytesIO
 import json
 import os
 import threading
 import unittest
+from urllib.error import HTTPError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
 
-from ai_earn.ai_assistant import LIVE_APPROVAL_ENV
+from ai_earn.ai_assistant import (
+    AIProviderConfig,
+    AssistantError,
+    LIVE_APPROVAL_ENV,
+    OllamaProvider,
+    OpenAICompatibleProvider,
+    ProviderOutcomeUnknownError,
+)
 from ai_earn.generation.ai_generator import SourceUnavailable, generate_source, parse_file_manifest
 from ai_earn.generation.plan import GenerationPlan
 from ai_earn.generation.provider_factory import (
@@ -93,6 +103,36 @@ class _FakeProvider(BaseHTTPRequestHandler):
                 "usage": {"prompt_tokens": 120, "completion_tokens": 240},
             }
         )
+
+
+class ProviderTransportOutcomeTests(unittest.TestCase):
+    """Transport timeouts are ambiguous; these tests patch I/O and open no sockets."""
+
+    def test_ollama_transport_timeout_is_outcome_unknown(self) -> None:
+        provider = OllamaProvider(
+            AIProviderConfig(provider="ollama", mode="sandbox", model="selected-model")
+        )
+        with patch("ai_earn.ai_assistant._open_local", side_effect=TimeoutError("fixture timeout")):
+            with self.assertRaises(ProviderOutcomeUnknownError):
+                provider.generate("synthetic test prompt")
+
+    def test_openai_compatible_transport_timeout_is_outcome_unknown(self) -> None:
+        provider = OpenAICompatibleProvider(
+            AIProviderConfig(provider="openai", mode="sandbox", model="fixture-model")
+        )
+        with patch("ai_earn.ai_assistant._open_direct", side_effect=TimeoutError("fixture timeout")):
+            with self.assertRaises(ProviderOutcomeUnknownError):
+                provider._request("http://127.0.0.1:1/v1/chat/completions", {"model": "fixture-model"})
+
+    def test_http_error_response_is_definitive_not_ambiguous(self) -> None:
+        provider = OllamaProvider(
+            AIProviderConfig(provider="ollama", mode="sandbox", model="selected-model")
+        )
+        response = HTTPError("http://127.0.0.1:11434/api/chat", 429, "limited", {}, BytesIO(b""))
+        with patch("ai_earn.ai_assistant._open_local", side_effect=response):
+            with self.assertRaises(AssistantError) as caught:
+                provider.generate("synthetic test prompt")
+        self.assertNotIsInstance(caught.exception, ProviderOutcomeUnknownError)
 
 
 class _EnvCase(unittest.TestCase):

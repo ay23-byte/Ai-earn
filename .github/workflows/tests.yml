@@ -219,7 +219,18 @@ jobs:
       - name: Install optional Postgres dependencies
         run: python -m pip install -r requirements-postgres.txt
 
-      - name: Provision non-owner NOBYPASSRLS role and run Postgres integration suite
+      - name: Provision non-owner NOBYPASSRLS role
+        env:
+          AI_EARN_POSTGRES_DSN: postgresql://postgres:pg_ci_password@127.0.0.1:5432/ai_earn_test
+        run: |
+          python -c "
+          import os, psycopg
+          with psycopg.connect(os.environ['AI_EARN_POSTGRES_DSN'], autocommit=True) as conn:
+              conn.execute(\"DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ai_earn_app') THEN CREATE ROLE ai_earn_app LOGIN PASSWORD 'app_ci_password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS; END IF; END \$\$;\")
+              conn.execute('GRANT CONNECT ON DATABASE ai_earn_test TO ai_earn_app')
+          "
+
+      - name: Run PostgreSQL integration suite
         env:
           AI_EARN_POSTGRES_DSN: postgresql://postgres:pg_ci_password@127.0.0.1:5432/ai_earn_test
           AI_EARN_POSTGRES_APP_DSN: postgresql://ai_earn_app:app_ci_password@127.0.0.1:5432/ai_earn_test
@@ -228,13 +239,27 @@ jobs:
           # exists to verify into a silent pass.
           AI_EARN_REQUIRE_POSTGRES: "1"
         run: |
-          python -c "
-          import os, psycopg
-          with psycopg.connect(os.environ['AI_EARN_POSTGRES_DSN'], autocommit=True) as conn:
-              conn.execute(\"DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ai_earn_app') THEN CREATE ROLE ai_earn_app LOGIN PASSWORD 'app_ci_password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS; END IF; END \$\$;\")
-              conn.execute('GRANT CONNECT ON DATABASE ai_earn_test TO ai_earn_app')
-          "
-          python -m unittest -v tests.test_postgres_integration tests.test_pr105_postgres_persistence tests.test_pr109_production_rehearsal tests.test_generation_attempt_cap
+          set -o pipefail
+          set +e
+          python -m unittest -v tests.test_postgres_integration tests.test_pr105_postgres_persistence tests.test_pr109_production_rehearsal tests.test_generation_attempt_cap 2>&1 | tee /tmp/postgres-integration.log
+          test_status=${PIPESTATUS[0]}
+          set -e
+          if [ "$test_status" -ne 0 ]; then
+            failure_detail=$(awk '/^(FAIL|ERROR): / {capture=1} capture {print}' /tmp/postgres-integration.log)
+            if [ -z "$failure_detail" ]; then
+              failure_detail=$(tail -n 40 /tmp/postgres-integration.log)
+            fi
+            safe_detail=$(printf '%s\n' "$failure_detail" | sed -E 's#postgres(ql)?://[^[:space:]\")]+#[redacted DSN]#g; s#pg_ci_password|app_ci_password#[redacted]#g')
+            annotation_detail=$(printf '%s' "$safe_detail" | tr '\n' ' ' | cut -c1-3500 | sed 's/%/%25/g; s/\r/%0D/g')
+            {
+              echo "## PostgreSQL integration failure details"
+              echo '```text'
+              printf '%s\n' "$safe_detail" | fold -s -w 160
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            printf '::error title=PostgreSQL integration details::%s\n' "$annotation_detail"
+          fi
+          exit "$test_status"
 
       - name: Prove the generation cap tests ran against PostgreSQL
         env:
