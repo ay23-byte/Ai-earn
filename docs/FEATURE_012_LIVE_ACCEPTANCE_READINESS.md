@@ -165,7 +165,7 @@ The scenario has been created only in a disposable local database. The owner sti
 Local run on Linux, Python 3.11.2, 2026-12-23. No real provider was contacted.
 
 - `python -m unittest discover -v`: 1,849 run, 1,796 passed, 53 skipped, 0 failed. Skips: 27 need FastAPI, httpx or uvicorn; 17 need real Windows; 9 need PostgreSQL.
-- Every connection and name lookup made by the suite's Python processes was logged. All 804 connections went to `127.0.0.1`, none to Ollama's port 11434. Nine test host names were looked up without a connection; none is an AI service. Processes that replace `PYTHONPATH`, and Chromium itself, are not in that log.
+- Every connection and name lookup made by the suite's Python processes was logged. All 804 connections went to `127.0.0.1`, none to Ollama's port 11434. Eight other host names were looked up without a connection; none is an AI service. Processes that replace `PYTHONPATH`, and Chromium itself, are not in that log.
 - The test workflow has no AI key or provider setting.
 - **Owner-path rehearsal** in a namespace with no external network, using a disposable database, a real terminal session and a placeholder model name:
   - `prepare-scenario` created the draft.
