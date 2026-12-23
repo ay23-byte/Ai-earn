@@ -140,9 +140,10 @@ async function launchChromium() {
     "--allow-running-insecure-content",
     "--disable-site-isolation-trials",
   ]);
-  const args = chromium.args.filter(
+  // Without a GPU, painting the dashboard's effects through WebGL freezes the browser for seconds.
+  const args = [...chromium.args.filter(
     (arg) => !forbiddenArgs.has(arg) && !arg.startsWith("--disable-features="),
-  );
+  ), "--disable-gpu"];
   assert.ok(!args.some((arg) => forbiddenArgs.has(arg) || arg.startsWith("--disable-features=")),
     "Chromium must retain normal web-security and site-isolation settings");
   return puppeteer.launch({ args, executablePath, headless: true, timeout: 30_000 });

@@ -50,7 +50,8 @@ async function configureChromium() {
     "--allow-running-insecure-content",
     "--disable-site-isolation-trials",
   ]);
-  const args = chromium.args.filter((arg) => !forbiddenArgs.has(arg) && !arg.startsWith("--disable-features="));
+  // Without a GPU, painting the dashboard's effects through WebGL freezes the browser for seconds.
+  const args = [...chromium.args.filter((arg) => !forbiddenArgs.has(arg) && !arg.startsWith("--disable-features=")), "--disable-gpu"];
   assert.ok(!args.some((arg) => forbiddenArgs.has(arg) || arg.startsWith("--disable-features=")));
   return { args, executablePath };
 }
