@@ -822,6 +822,8 @@ class OllamaProvider(ProviderBase):
                 "options": options,
             },
         )
+        if generation and (response.get("remote_host") or response.get("remote_model")):
+            raise AssistantError("Ollama passed this request to a remote service, not a model on this machine.")
         message = response.get("message")
         output = message.get("content") if isinstance(message, dict) else None
         output_limit = MAX_GENERATION_OUTPUT_CHARS if self.config.purpose == "generation" else 20_000

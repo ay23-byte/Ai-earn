@@ -92,6 +92,7 @@ def _accept(runner: LiveAcceptance, args: argparse.Namespace, relogin: Any, stdi
         f"  Revision SHA-256: {disclosed['revision_hash']}\n"
         f"  Call ceiling: {disclosed['provider_call_ceiling']}\n"
         f"  Output tokens per call: {disclosed['output_token_ceiling']}\n"
+        f"  Time limit per call: {runner.call_timeout_seconds} seconds\n"
         f"  Configuration SHA-256: {grant['provider_config_sha256']}\n"
         f"  Disclosure SHA-256: {grant['sha256']}\n\n{grant['text']}\n\n"
     )

@@ -176,6 +176,7 @@ class _LiveBase(_Base):
             "AI_EARN_GENERATION_MODEL": "fixture-model",
             "AI_EARN_GENERATION_BASE_URL": f"http://127.0.0.1:{endpoint.server_port}",
             "AI_EARN_GENERATION_MAX_OUTPUT_TOKENS": "4096",
+            "AI_EARN_GENERATION_TIMEOUT_SECONDS": "30",
             "AI_EARN_LIVE_AI_APPROVED": "1",
             "AI_EARN_LIVE_AI_API_KEY": KEY,
         })
@@ -249,7 +250,8 @@ class RefusalTests(_LiveBase):
         code, out, err = self.cli("accept-live", "--specification", self.spec["id"])
         self.assertEqual((code, err), (0, ""))
         for expected in ("openai", "fixture-model", "http://127.0.0.1", self.spec["revision_id"],
-                         self.spec["content_hash"], "Call ceiling: 12", "Output tokens per call: 4096"):
+                         self.spec["content_hash"], "Call ceiling: 12", "Output tokens per call: 4096",
+                         "Time limit per call: 30 seconds"):
             self.assertIn(expected, out)
         self.assertNotIn(KEY, out)
         self.assertEqual(self.generations(), 0)
@@ -290,6 +292,9 @@ class RefusalTests(_LiveBase):
             {"AI_EARN_GENERATION_MODEL": ""},
             {"AI_EARN_GENERATION_MAX_OUTPUT_TOKENS": ""},
             {"AI_EARN_GENERATION_MAX_OUTPUT_TOKENS": "999999"},
+            {"AI_EARN_GENERATION_TIMEOUT_SECONDS": ""},
+            {"AI_EARN_GENERATION_PROVIDER": "ollama", "AI_EARN_GENERATION_MODEL": "some-model:cloud"},
+            {"AI_EARN_GENERATION_PROVIDER": "ollama", "AI_EARN_GENERATION_MODEL": "some-model:120b-cloud"},
             {"AI_EARN_LIVE_AI_APPROVED": ""},
             {"AI_EARN_LIVE_AI_API_KEY": ""},
             {"AI_EARN_GENERATION_PROVIDER": ""},
@@ -301,6 +306,23 @@ class RefusalTests(_LiveBase):
                 self.assertEqual(code, 2)
                 self.assertTrue(err)
                 self.assertNotIn(KEY, err)
+
+    def test_preparing_the_scenario_never_asks_the_saved_assistant_provider(self) -> None:
+        # The dashboard's writing assistant has its own saved provider, which drafts
+        # ordinary specifications. The acceptance scenario is a fixed file.
+        from ai_earn.ai_provider_config import AIProviderConfigs
+
+        base_url = os.environ["AI_EARN_GENERATION_BASE_URL"]
+        for provider, key in (("ollama", None), ("openai", KEY)):
+            with self.subTest(provider=provider):
+                AIProviderConfigs(self.auth, self.state).configure(
+                    self.token, provider=provider, model="saved-model", base_url=base_url, api_key=key,
+                    operation_key=f"saved-assistant-{provider}",
+                )
+                code, out, err = self.cli("prepare-scenario")
+                self.assertEqual((code, err), (0, ""), out)
+                self.assertIn("It is not approved", out)
+                self.assertEqual(_Endpoint.requests, [])
 
     def test_configuration_changed_after_disclosure_is_refused(self) -> None:
         disclosed = self.runner.disclose(self.spec["id"])
@@ -629,7 +651,7 @@ class SupportTests(unittest.TestCase):
                 live.require_execution_host()
 
     def test_ollama_keeps_a_large_generation_and_reports_only_given_usage(self) -> None:
-        from ai_earn.ai_assistant import AIProviderConfig, OllamaProvider
+        from ai_earn.ai_assistant import AIProviderConfig, AssistantError, OllamaProvider
 
         reply = {"message": {"content": "x" * 30_000}, "done_reason": "stop"}
         provider = OllamaProvider(AIProviderConfig(
@@ -640,6 +662,11 @@ class SupportTests(unittest.TestCase):
             result = provider.generate("p" * 12_000)
         self.assertEqual((len(result["output"]), result["usage"], result["truncated"]), (30_000, {}, False))
         self.assertGreaterEqual(request.call_args.args[1]["options"]["num_ctx"], 4096 + 3000)
+
+        for field in ("remote_host", "remote_model"):
+            with patch.object(provider, "_request", return_value={**reply, field: "elsewhere"}):
+                with self.assertRaisesRegex(AssistantError, "remote service"):
+                    provider.generate("p")
 
 
 if __name__ == "__main__":
