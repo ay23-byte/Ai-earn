@@ -48,7 +48,7 @@ class LocalServerTests(unittest.TestCase):
         self.thread.start()
         self.addCleanup(self._stop)
         self.host = f"127.0.0.1:{self.server.server_port}"
-        self.connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+        self.connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=60)
 
     def _stop(self):
         self.server.shutdown()

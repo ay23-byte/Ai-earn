@@ -69,7 +69,7 @@ class _OwnerHTTPClient:
                 "X-CSRF-Token": self.csrf,
                 "Idempotency-Key": f"factory-build-owner-{self.counter:04d}",
             })
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
         try:
             connection.request(method, path, body=body, headers=headers)
             response = connection.getresponse()

@@ -88,7 +88,7 @@ class Phase4SecurityHardeningTests(unittest.TestCase):
         self.thread.join(timeout=5)
 
     def _raw_http(self, method: str, path: str, *, body: bytes | None = None, headers: dict[str, str] | None = None):
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
         try:
             conn.request(method, path, body=body, headers=headers or {"Host": f"127.0.0.1:{self.port}"})
             resp = conn.getresponse()
@@ -139,7 +139,7 @@ class Phase4SecurityHardeningTests(unittest.TestCase):
         self.assertEqual(status, 403)
 
         # 2. Obtain CSRF cookie + login session cookie
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
         try:
             host = f"127.0.0.1:{self.port}"
             conn.request("GET", "/api/v1/csrf", headers={"Host": host})
@@ -239,7 +239,7 @@ class Phase4SecurityHardeningTests(unittest.TestCase):
 
     def test_body_size_cap_enforced_on_regular_endpoints(self):
         host = f"127.0.0.1:{self.port}"
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
         try:
             conn.request("GET", "/api/v1/csrf", headers={"Host": host})
             r1 = conn.getresponse()

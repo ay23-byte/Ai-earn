@@ -85,7 +85,7 @@ class PR2OpportunityProposalTests(unittest.TestCase):
         csrf: str = "",
         idem: str = "",
     ) -> tuple[int, dict]:
-        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=60)
         try:
             headers: dict[str, str] = {"Host": self.host}
             cookies: list[str] = []

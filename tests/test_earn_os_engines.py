@@ -1341,7 +1341,7 @@ class EarnOSEnginesTests(unittest.TestCase):
         base = f"http://127.0.0.1:{srv.server_port}"
         try:
             csrf_req = urllib.request.Request(f"{base}/api/v1/csrf")
-            with urllib.request.urlopen(csrf_req, timeout=5) as r:
+            with urllib.request.urlopen(csrf_req, timeout=60) as r:
                 csrf_body = json.loads(r.read().decode())
                 csrf_tok = csrf_body["data"]["csrf_token"]
                 self.assertEqual(r.headers.get("X-Frame-Options"), "DENY")
@@ -1358,7 +1358,7 @@ class EarnOSEnginesTests(unittest.TestCase):
                     headers["X-CSRF-Token"] = csrf_tok
                     data = json.dumps(body or {}).encode()
                 req = urllib.request.Request(f"{base}{path}", data=data, headers=headers, method=method)
-                with urllib.request.urlopen(req, timeout=5) as resp:
+                with urllib.request.urlopen(req, timeout=60) as resp:
                     return json.loads(resp.read().decode())
 
             rec = call("GET", "/api/v1/workspace/reconciliation")

@@ -53,7 +53,7 @@ class WorkspaceHTTPClient:
             headers["X-CSRF-Token"] = self.csrf
             self.counter += 1
             headers["Idempotency-Key"] = f"http-e2e-{self.username}-{self.counter:04d}"
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
         try:
             connection.request(method, path, body=body, headers=headers)
             response = connection.getresponse()

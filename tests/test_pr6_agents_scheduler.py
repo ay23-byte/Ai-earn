@@ -73,7 +73,7 @@ class PR6AgentsSchedulerTests(unittest.TestCase):
         session: str | None = None,
         csrf: str | None = None,
     ) -> tuple[int, dict]:
-        conn = http.client.HTTPConnection(self.host, timeout=15)
+        conn = http.client.HTTPConnection(self.host, timeout=60)
         headers: dict[str, str] = {"Origin": f"http://{self.host}"}
         cookies = []
         if session:

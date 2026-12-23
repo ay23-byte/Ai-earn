@@ -584,18 +584,21 @@ class TestCloudWorker(unittest.TestCase):
                 return original_build(factory_instance, *args, **kwargs)  # type: ignore[arg-type]
 
             def observe_worker_heartbeat(*args: object, **kwargs: object) -> bool:
+                # Read the clock first: a renewal that began before it moved used the old time.
+                began = clock()
                 renewed = original_worker_heartbeat(*args, **kwargs)  # type: ignore[arg-type]
-                if renewed and clock() > initial_time:
+                if renewed and began > initial_time:
                     worker_heartbeat_seen.set()
                 return renewed
 
             def observe_factory_heartbeat(
                 factory_instance: ProductFactory, heartbeat_token: str, job_id: str, lease_id: str
             ) -> bool:
+                began = clock()
                 renewed = original_factory_heartbeat(
                     factory_instance, heartbeat_token, job_id, lease_id
                 )
-                if renewed and clock() > initial_time:
+                if renewed and began > initial_time:
                     factory_heartbeat_seen.set()
                 return renewed
 

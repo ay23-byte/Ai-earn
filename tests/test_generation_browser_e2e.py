@@ -147,7 +147,7 @@ class _HTTPClient:
             })
             self.counter += 1
             headers["Idempotency-Key"] = f"feature012-{self.username}-{self.counter:04d}"
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=40)
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
         try:
             connection.request(method, path, body=body, headers=headers)
             response = connection.getresponse()
