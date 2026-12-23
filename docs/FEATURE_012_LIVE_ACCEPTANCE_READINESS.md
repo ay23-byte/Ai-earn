@@ -50,7 +50,7 @@ No migration, second consent system, queue or evidence store was added.
 
 ## Owner procedure
 
-Run this on a Linux machine with user namespaces and Node.js, in a clean checkout of the merged commit. Never paste a key into chat, a command argument or a file in the repository.
+Run this on a Linux machine that allows unprivileged user namespaces and has Node.js, in a clean checkout of the merged commit. Never paste a key into chat, a command argument or a file in the repository.
 
 1. Install the pinned browser: `npm ci --prefix tools/browser_qa`.
 2. Set `AI_EARN_AUTH_DB` and `AI_EARN_STATE_DB` to your existing private databases. Use the same `AI_EARN_ARTIFACTS_DIR` as the app if you set one.
@@ -91,9 +91,11 @@ After an interruption or timeout, run `live-verify --generation <id>`. It never 
 
 Local run on Linux, Python 3.11.2, Node 22, 2026-12-23:
 
-- `python -m unittest discover -v`: 1,832 run, 1,778 passed, 53 skipped, **1 failed**.
+- `python -m unittest discover -v`, before the preflight change below: 1,832 run, 1,778 passed, 53 skipped, **1 failed**.
 - The failure is `test_product_specification_fit_browser_e2e...test_ui_created_fit_acknowledged_spec_is_approved_queued_built_and_opened_in_qa_studio` ("Navigating frame was detached", an older Product Factory journey). It fails the same way on unmodified `main` in the same environment, so this change did not cause it. The cause was not investigated.
-- `tests.test_generation_live_acceptance`: 29 run, 29 passed, no skips. This includes real Chromium against a fixture provider.
+- `tests.test_generation_live_acceptance`: 31 run, 31 passed, no skips. This includes real Chromium against a fixture provider.
+- After the full run, the preflight was changed to build a trivial project in the real sandbox. The first CI run showed that GitHub's Linux runners refuse the sandbox, so a check for installed tools would have let a billable call go ahead on such a host. The full suite was not repeated locally after that change.
+- On hosts that refuse the sandbox, including GitHub's Linux runners, the other tests use a declared fixture build result and the real-Chromium test skips. That test's evidence is therefore the local run, not CI.
 - Skips: 27 need FastAPI, httpx or uvicorn; 17 need real Windows; 9 need PostgreSQL. CI covers these in separate jobs.
 - Ruff, all three Mypy scopes and the phase-5 release gate (142 required artifacts) pass.
 

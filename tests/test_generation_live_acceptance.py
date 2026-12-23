@@ -22,7 +22,7 @@ from unittest.mock import patch
 from ai_earn import generation_cli
 from ai_earn.generation import live_acceptance as live
 from ai_earn.generation.artifacts import GeneratedArtifacts
-from ai_earn.generation.build import sandbox_prerequisites_met
+from ai_earn.generation.build import BuildOutcome, BuildResult, build_project, sandbox_prerequisites_met
 from ai_earn.generation.plan import plan_prompt
 from ai_earn.generation.preview import isolation_available
 from ai_earn.generation.provider_events import ProviderCallRecorder
@@ -137,6 +137,21 @@ def _fake_browser(config, output_dir):
     }
 
 
+#: Some Linux hosts, GitHub's runners among them, have ``unshare`` but refuse namespaces.
+HOST_EXECUTES = build_project(live._HOST_PROBE).outcome is BuildOutcome.PASSED
+
+
+def _fixture_build(files, **_kwargs) -> BuildResult:
+    """Stands in for the sandbox only where the host refuses it. It runs no generated code."""
+    failed = b"500 Broken" in files["app.py"]
+    return BuildResult(
+        outcome=BuildOutcome.FAILED if failed else BuildOutcome.PASSED,
+        detail="Fixture build result; the sandbox was not used.", executed=True, duration_ms=1,
+        error_class="test_failure" if failed else "",
+        output_tail="AssertionError: ['500 Broken'] != ['200 OK']" if failed else "",
+    )
+
+
 class _LiveBase(_Base):
     username, password = "owner", "StrongPass!1234"
 
@@ -164,6 +179,10 @@ class _LiveBase(_Base):
         })
         environ.start()
         self.addCleanup(environ.stop)
+        if not HOST_EXECUTES:
+            build = patch("ai_earn.generation.build.build_project", side_effect=_fixture_build)
+            build.start()
+            self.addCleanup(build.stop)
         self.sha = "a" * 40
         for target, value in (
             ("clean_code_sha", lambda: self.sha),
@@ -533,6 +552,8 @@ class EvidenceTests(_LiveBase):
         self.assertEqual(len(_Endpoint.requests), 2)
 
     def test_real_chromium_checks_the_exact_artifact(self) -> None:
+        if not HOST_EXECUTES:
+            self.skipTest("this host refused an isolated test build")
         isolated, reason = isolation_available()
         if not isolated:
             self.skipTest(f"preview isolation is unavailable ({reason})")
@@ -592,6 +613,18 @@ class SupportTests(unittest.TestCase):
             (root / "ai_earn" / "new.py").write_text("B = 1\n", encoding="utf-8")
             with self.assertRaisesRegex(live.LiveAcceptanceError, "uncommitted"):
                 live.clean_code_sha(root)
+
+    def test_a_host_that_refuses_the_sandbox_is_caught_before_any_call(self) -> None:
+        refused = BuildResult(outcome=BuildOutcome.NOT_EXECUTED, detail="operation not permitted", executed=False)
+        with patch.object(live, "build_project", return_value=refused):
+            with self.assertRaisesRegex(live.LiveAcceptanceError, "refused an isolated test build"):
+                live.require_execution_host()
+
+    @unittest.skipUnless(HOST_EXECUTES, "this host refused an isolated test build")
+    def test_a_capable_host_passes_the_build_check(self) -> None:
+        with patch.object(live, "_BROWSER_DIR", Path("/nonexistent")):
+            with self.assertRaisesRegex(live.LiveAcceptanceError, "Chromium is missing"):
+                live.require_execution_host()
 
     def test_ollama_keeps_a_large_generation_and_reports_only_given_usage(self) -> None:
         from ai_earn.ai_assistant import AIProviderConfig, OllamaProvider

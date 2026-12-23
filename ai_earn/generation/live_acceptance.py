@@ -33,7 +33,7 @@ from typing import Any, Callable, Mapping
 
 from ..ai_assistant import OllamaProvider, OpenAICompatibleProvider
 from .artifacts import GeneratedArtifacts, GeneratedAttemptArtifacts
-from .build import sandbox_prerequisites_met
+from .build import BuildOutcome, build_project
 from .jobs import FAILURE_MESSAGES, recorded_failure_code
 from .preview import isolation_available
 from .provider_events import (
@@ -61,6 +61,14 @@ _BROWSER_DRIVER = _BROWSER_DIR / "generation_acceptance_chromium.mjs"
 _BROWSER_MARKER = "FEATURE_012_ACCEPTANCE_CHROMIUM_RESULT="
 _HEX32 = re.compile(r"[0-9a-f]{32}")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
+
+_HOST_PROBE = {
+    "app.py": b"def application(environ, start_response):\n    return []\n",
+    "tests/test_generated_application.py": (
+        b"import unittest\nfrom app import application\n\n\nclass ProbeTests(unittest.TestCase):\n"
+        b"    def test_probe(self):\n        self.assertEqual(application({}, None), [])\n"
+    ),
+}
 
 _FAILURE_STAGE = {
     "provider_output_invalid": "generation_validation",
@@ -171,8 +179,11 @@ def require_live_provider(environ: Mapping[str, str]) -> Any:
 
 def require_execution_host() -> None:
     """Check the build and browser hosts before anything billable can happen."""
-    if not sandbox_prerequisites_met():
-        raise LiveAcceptanceError("Isolated builds are unavailable on this host.")
+    # Installed tools prove nothing: some hosts have ``unshare`` but refuse the
+    # namespaces at run time. Build a trivial project so that this shows up here,
+    # not after the owner has paid for a response.
+    if build_project(_HOST_PROBE).outcome is not BuildOutcome.PASSED:
+        raise LiveAcceptanceError("This host refused an isolated test build. No provider was contacted.")
     isolated, reason = isolation_available()
     if not isolated:
         raise LiveAcceptanceError(f"Isolated previews are unavailable on this host ({reason}).")
