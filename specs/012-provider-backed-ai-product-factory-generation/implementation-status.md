@@ -4,7 +4,7 @@
 
 **Overall status:** `PARTIALLY_IMPLEMENTED`. **No live-provider acceptance has occurred.**
 
-PR #156 merged to `main` at `3d559b4e16fbc69ba678809a5bbf10ac11bcbce0`, and its post-merge CI passed. The owner-operated acceptance command, scenario-driven Chromium check and durable report are implemented and tested against a loopback stand-in. The requirement matrix, owner procedure, limits and exact evidence are in [`docs/FEATURE_012_LIVE_ACCEPTANCE_READINESS.md`](../../docs/FEATURE_012_LIVE_ACCEPTANCE_READINESS.md).
+PR #157 merged to `main` at `2bbc3c912da0493d9adf85b794375674d40af005`, and its post-merge CI passed. The owner-operated acceptance command, scenario-driven Chromium check and durable report are implemented and tested against a loopback stand-in. The requirement matrix, owner procedure, limits and exact evidence are in [`docs/FEATURE_012_LIVE_ACCEPTANCE_READINESS.md`](../../docs/FEATURE_012_LIVE_ACCEPTANCE_READINESS.md).
 
 ## Historical status — PR #156 candidate (superseded)
 

@@ -6,14 +6,17 @@ A row may only be marked `IMPLEMENTED_AND_VERIFIED` when its acceptance criterio
 has been **demonstrated against merged code**, with the evidence named. A passing
 unit test whose subject is a stub is not verification.
 
-## Current Feature 012 checkpoint — live-acceptance command ready, not run
+## Current Feature 012 checkpoint — PR #157 merged, first live run prepared (2026-12-23)
 
 - **No live-provider acceptance has occurred.** Feature 012 stays `PARTIALLY_IMPLEMENTED`.
-- **Main baseline:** `3d559b4e16fbc69ba678809a5bbf10ac11bcbce0`. PR #156 is merged (head `56196f2357630725aed3bed3dce880654306ae65`). Post-merge Python run `51123851088` passed 6/6 jobs and Cloud Staging run `51123851345` passed; its deploy-hook job was skipped.
-- **Added since:** an owner-operated acceptance command, a scenario-driven Chromium check, a durable report bound to commit, revision and artifact hash, and fixes for defects that would have failed a real run. All of it is `IMPLEMENTED_NOT_END_TO_END_VERIFIED`: tests use a loopback stand-in.
-- **Task list:** T001–T013 and T015–T018 are done with fixture-provider evidence. T014 and T020 need one owner-authorized real-provider run; T019 is per-commit CI; T021 closes after that run.
-- **Evidence, 12-row matrix, owner steps and limits:** [`FEATURE_012_LIVE_ACCEPTANCE_READINESS.md`](FEATURE_012_LIVE_ACCEPTANCE_READINESS.md).
-- **Still pending:** owner provider choice and authorization, one live run, owner review, and every commercial sign-off gate.
+- **Main:** `2bbc3c912da0493d9adf85b794375674d40af005`, the merge of PR #157 (head `6ab5cad5df718749089d1dc84ac48e640caab3bd`).
+- **CI:** Python runs `51304279643`, `51304263642` and post-merge `51310690273` passed 6/6 jobs each, including Windows, PostgreSQL/RLS and Cloud API/S3/Worker. Cloud Staging runs `51304279506`, `51304263628` and `51310690046` passed with the deploy hook skipped.
+- **Runner audit:** two undisclosed ways to reach a provider were found in the merged code and fixed in the follow-up change. `prepare-scenario` could contact the saved writing assistant, and a local Ollama could forward cloud models to ollama.com. The time limit must now be set explicitly.
+- **Limitations:** local SQLite, unattested provider identity and evidence the operator could alter do not block a first owner-operated run. They limit what it proves.
+- **Scenario:** ready, with five owner-review placeholders. Created only in a disposable database.
+- **Provider:** Local Ollama is the first candidate. It is not configured, contacted or assumed to be installed.
+- **Task list:** T001–T013 and T015–T018 are done with fixture-provider evidence. T014 and T020 need the owner's authorized run; T019 is per-commit CI; T021 closes after that run.
+- **Setup, owner decisions, 12-row matrix and test results:** [`FEATURE_012_LIVE_ACCEPTANCE_READINESS.md`](FEATURE_012_LIVE_ACCEPTANCE_READINESS.md).
 
 ## Historical Feature 012 checkpoint — PR #156 candidate (superseded; #156 is merged)
 
