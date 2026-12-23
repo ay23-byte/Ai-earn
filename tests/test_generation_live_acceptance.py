@@ -75,7 +75,7 @@ _TEST = (
 
 
 class _Endpoint(BaseHTTPRequestHandler):
-    """Fixture endpoint. ``script`` maps a stage to its reply or HTTP status."""
+    """Fixture endpoint. ``script`` maps a stage to its reply, HTTP status, or a callable giving one."""
 
     requests: list[dict] = []
     script: dict = {}
@@ -92,6 +92,8 @@ class _Endpoint(BaseHTTPRequestHandler):
         )
         type(self).requests.append({"stage": stage, "prompt": prompt})
         reply = type(self).script[stage]
+        if callable(reply):
+            reply = reply()
         if isinstance(reply, int):
             self.send_response(reply)
             self.send_header("Content-Length", "0")

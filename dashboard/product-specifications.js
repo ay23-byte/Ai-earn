@@ -482,6 +482,30 @@
       (needsConsent && !(consent && consent.checked));
   }
 
+  // Consent outlives the page. Without this, a reload would leave the owner no
+  // way to revoke a run that is still waiting or running.
+  async function restoreActiveGeneration() {
+    const spec = current;
+    if (!spec || !apiState.account) return;
+    try {
+      const result = await apiJson(specUrl("generations"));
+      if (current !== spec || providerGenerationId) return;
+      const active = (result.generations || []).find((item) =>
+        ["queued", "generating"].includes(item.status) && ["ollama", "openai"].includes(item.provider));
+      if (!active) return;
+      providerGenerationId = active.generation_id;
+      const revoke = $("specProviderRevokeButton");
+      if (revoke) revoke.hidden = false;
+      updateProviderConsentControls();
+      setText("specProviderGenerationMessage",
+        "Generation " + active.generation_id + " is " + active.status + ". You can revoke its provider consent.");
+    } catch (err) {
+      if (current === spec) {
+        setText("specProviderGenerationMessage", "Earlier generations could not be checked: " + err.message);
+      }
+    }
+  }
+
   async function loadProviderDisclosure() {
     if (!current || !apiState.account) throw new Error("Sign in and open a specification first.");
     const readiness = await apiJson(specUrl("generation"));
@@ -618,6 +642,7 @@
     if (!spec || !spec.content) return;
     current = spec;
     resetProviderConsent();
+    void restoreActiveGeneration();
     fitRequestSequence += 1;
     fitState = { revision_id: spec.revision_id, content_hash: spec.content_hash, evaluation: null, acknowledgment: null, blockers: [], loading: false, error: "" };
     renderGenerationProvenance(spec);

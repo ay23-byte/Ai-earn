@@ -39,7 +39,6 @@ Ollama provider/model/base URL settings are unset in the inspected process, root
 
 ## Still open / explicit blockers
 
-- External provider consent is not yet separately captured and durably bound to provider/config disclosure and exact revision; exact-revision acknowledgement and explicit generation initiation exist, but do not substitute for the specified disclosure-consent contract.
-- The Feature 012 owner-confirmed lifecycle-to-generated-artifact Chromium bridge, authenticated browser evidence write/readback bound to lifecycle/revision/package digest, and website + application live-provider acceptance remain unimplemented/unverified.
-- Extend hard budget/timeout/output acceptance against worker restart, ambiguous timeout, concurrent/stale leases and provider wire limits; add explicit refusal/candidate digest reconciliation tests.
+- Tasks T001–T013 and T015–T018 are complete with fixture-provider evidence; see [`tasks.md`](tasks.md) for the tests.
+- T014 and T020 need one owner-authorized run against a real provider. T021 closes after it.
 - Execute authorized live-provider acceptance only after the owner configures provider/model/endpoint/retention/call-output limits and separately approves the external call. Until then mark `BLOCKED / UNVERIFIED LIVE`; do not claim provider-backed browser success.

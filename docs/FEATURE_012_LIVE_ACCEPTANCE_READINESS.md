@@ -25,6 +25,10 @@ This document succeeds [`FEATURE_012_POST_PR155_AUDIT.md`](FEATURE_012_POST_PR15
 | Every failure looked like a failed build | Distinct, recorded failure classes |
 | Artifact authorship rested on a provider label | An append-only record links call, response hash and candidate hash |
 | Missing usage appeared as zero | Missing counters stay absent |
+| A provider that trickles its answer could hold a run open without limit | The configured timeout now also limits the whole response |
+| Timeouts of 121–600 seconds were accepted in settings but refused by the transport, so every such run failed | The transport accepts up to 600 seconds |
+| A failed repair call was reported as a refused repair | It keeps its provider failure class |
+| After a page reload the dashboard no longer offered to revoke a waiting run | It finds the active run and offers revocation |
 | A repair refusal left no reason | The reason is appended to the failed attempt's `detail`. Its outcome and stored snapshot do not change |
 
 No migration, second consent system, queue or evidence store was added.
@@ -91,12 +95,12 @@ After an interruption or timeout, run `live-verify --generation <id>`. It never 
 
 Local run on Linux, Python 3.11.2, Node 22, 2026-12-23:
 
-- `python -m unittest discover -v`, before the preflight change below: 1,832 run, 1,778 passed, 53 skipped, **1 failed**.
-- The failure is `test_product_specification_fit_browser_e2e...test_ui_created_fit_acknowledged_spec_is_approved_queued_built_and_opened_in_qa_studio` ("Navigating frame was detached", an older Product Factory journey). It fails the same way on unmodified `main` in the same environment, so this change did not cause it. The cause was not investigated.
-- `tests.test_generation_live_acceptance`: 31 run, 31 passed, no skips. This includes real Chromium against a fixture provider.
-- After the full run, the preflight was changed to build a trivial project in the real sandbox. The first CI run showed that GitHub's Linux runners refuse the sandbox, so a check for installed tools would have let a billable call go ahead on such a host. The full suite was not repeated locally after that change.
-- On hosts that refuse the sandbox, including GitHub's Linux runners, the other tests use a declared fixture build result and the real-Chromium test skips. That test's evidence is therefore the local run, not CI.
+- `python -m unittest discover -v`: 1,848 run, 1,795 passed, 53 skipped, 0 failed.
+- This includes real Chromium for the consent screen, the acceptance scenario and a generated application, all with a fixture provider.
+- The older Product Factory browser journey that failed in earlier runs now passes. Chromium was aborting because it could not find its unpacked fonts under a private `TMPDIR` on a host without system fonts. `tools/browser_qa/bundled_fonts.mjs` fixes the browser drivers; no assertion changed.
+- The preflight builds a trivial project in the real sandbox. The first CI run showed that GitHub's Linux runners refuse the sandbox, so a check for installed tools would have let a billable call go ahead on such a host.
+- On hosts that refuse the sandbox, including GitHub's Linux runners, the other tests use a declared fixture build result and tests that execute generated code skip. Their evidence is therefore the local run, not CI.
 - Skips: 27 need FastAPI, httpx or uvicorn; 17 need real Windows; 9 need PostgreSQL. CI covers these in separate jobs.
-- Ruff, all three Mypy scopes and the phase-5 release gate (142 required artifacts) pass.
+- Ruff, all three Mypy scopes and the phase-5 release gate (143 required artifacts) pass.
 
 CI run IDs for the exact pull-request commit are recorded in the pull request, because adding them here would change the commit they describe.

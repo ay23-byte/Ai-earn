@@ -11,6 +11,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import puppeteer from "puppeteer-core";
 import chromium, { inflate, setupLambdaEnvironment } from "@sparticuz/chromium";
+import { useBundledFonts } from "./bundled_fonts.mjs";
 
 const RESULT_MARKER = "PRODUCT_FACTORY_REVIEW_EXPORT_RESULT=";
 const PREREQUISITE_MARKER = "PRODUCT_FACTORY_REVIEW_EXPORT_PREREQUISITE_UNAVAILABLE=";
@@ -57,6 +58,7 @@ async function launchChromium() {
   const libraries = await inflate(resolve(packageBuild, "../bin/al2023.tar.br"));
   setupLambdaEnvironment(resolve(libraries, "lib"));
   const executablePath = await chromium.executablePath();
+  useBundledFonts();
   const forbiddenArgs = new Set([
     "--disable-web-security",
     "--allow-running-insecure-content",

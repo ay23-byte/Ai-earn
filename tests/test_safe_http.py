@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 import socket
 import threading
+import time
 import urllib.request
 import unittest
 from unittest.mock import patch
@@ -18,6 +19,19 @@ class _RedirectHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         type(self).hits.append(self.path)
+        if self.path.startswith("/drip"):
+            # Always sends within the socket timeout, and never finishes in time.
+            self.send_response(200)
+            if self.path == "/drip":
+                self.send_header("Content-Length", "100")
+            self.end_headers()
+            try:
+                for _ in range(100):
+                    self.wfile.write(b"x")
+                    time.sleep(0.1)
+            except OSError:
+                pass
+            return
         if self.path == "/redirect":
             self.send_response(302)
             self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/target")
@@ -53,6 +67,26 @@ class SafeHTTPTransportTests(unittest.TestCase):
             self.assertEqual(response.getcode(), 302)
             self.assertEqual(response.read(1024), b"")
         self.assertEqual(_RedirectHandler.hits, ["/redirect"])
+
+    def test_a_trickling_response_ends_at_the_total_time_limit(self) -> None:
+        base = f"http://127.0.0.1:{self.server.server_port}"
+        for path in ("/drip", "/drip-without-length"):
+            with self.subTest(path=path):
+                began = time.monotonic()
+                with open_request(base + path, timeout=2, total_timeout=0.6, allow_loopback=True) as response:
+                    with self.assertRaisesRegex(SafeHTTPError, "total time limit"):
+                        response.read(1024)
+                self.assertLess(time.monotonic() - began, 5)
+        with open_request(base + "/target", timeout=2, total_timeout=2, allow_loopback=True) as response:
+            self.assertEqual(response.read(1024), b"target reached")
+
+    def test_time_limits_are_bounded(self) -> None:
+        url = f"http://127.0.0.1:{self.server.server_port}/target"
+        with open_request(url, timeout=600, total_timeout=600, allow_loopback=True) as response:
+            self.assertEqual(response.getcode(), 200)
+        for bad in ({"timeout": 601}, {"timeout": 0}, {"timeout": True}, {"timeout": 1, "total_timeout": 601}):
+            with self.subTest(bad=bad), self.assertRaises(SafeHTTPError):
+                open_request(url, allow_loopback=True, **bad)
 
     def test_proxy_environment_is_ignored(self) -> None:
         url = f"http://127.0.0.1:{self.server.server_port}/target"

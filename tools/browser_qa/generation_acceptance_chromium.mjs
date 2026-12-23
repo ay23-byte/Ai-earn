@@ -7,14 +7,13 @@
  * about the rendered content is assumed here, and every failed check is reported.
  */
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import puppeteer from "puppeteer-core";
 import chromium, { inflate, setupLambdaEnvironment } from "@sparticuz/chromium";
+import { useBundledFonts } from "./bundled_fonts.mjs";
 
 const config = JSON.parse(await readFile(process.argv[2], "utf8"));
 assert.ok(config.preview_url?.startsWith("http://127.0.0.1:"), "Preview must be local loopback only");
@@ -46,14 +45,7 @@ async function launch() {
   const libraries = await inflate(`${packageBuild}/../bin/al2023.tar.br`);
   setupLambdaEnvironment(`${libraries}/lib`);
   const executablePath = await chromium.executablePath();
-  // The package's font configuration names /tmp/fonts, but its fonts are unpacked
-  // under TMPDIR. Without this, text silently renders as nothing.
-  const fonts = join(tmpdir(), "fonts");
-  assert.ok(existsSync(fonts), "Pinned Chromium fonts were not unpacked");
-  const fontConfig = join(config.output_dir, "fonts.conf");
-  await writeFile(fontConfig, `<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig>` +
-    `<dir>${fonts}</dir><cachedir>${join(tmpdir(), "fonts-cache")}</cachedir></fontconfig>`);
-  process.env.FONTCONFIG_FILE = fontConfig;
+  useBundledFonts();
   const forbidden = new Set(["--disable-web-security", "--allow-running-insecure-content"]);
   const args = chromium.args.filter((arg) => !forbidden.has(arg));
   return puppeteer.launch({ args, executablePath, headless: true, timeout: 30_000 });

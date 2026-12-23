@@ -82,14 +82,14 @@ _LIVE_APPROVAL_VALUE = "1"
 def _open_local(request: Request, *, timeout: int):
     # Local model calls are pinned to explicit loopback addresses. Redirects and
     # environment-configured proxies are never consulted.
-    return open_request(request, timeout=timeout, allow_loopback=True)
+    return open_request(request, timeout=timeout, total_timeout=timeout, allow_loopback=True)
 
 
 def _open_direct(request: Request, *, timeout: int):
     # Public requests are resolved once, checked, and pinned before any API key
     # or prompt can leave the process. Explicit loopback endpoints remain a
     # supported local-model configuration; DNS names resolving privately do not.
-    return open_request(request, timeout=timeout, allow_loopback=True)
+    return open_request(request, timeout=timeout, total_timeout=timeout, allow_loopback=True)
 
 
 _TRANSITIONS: dict[tuple[Any, str], str] = {

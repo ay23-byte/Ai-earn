@@ -10,6 +10,7 @@ import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import puppeteer from "puppeteer-core";
 import chromium, { inflate, setupLambdaEnvironment } from "@sparticuz/chromium";
+import { useBundledFonts } from "./bundled_fonts.mjs";
 
 const configPath = process.argv[2];
 assert.ok(configPath, "Expected a private JSON browser configuration path");
@@ -26,6 +27,7 @@ async function launch() {
   const libraries = await inflate(`${packageBuild}/../bin/al2023.tar.br`);
   setupLambdaEnvironment(`${libraries}/lib`);
   const executablePath = await chromium.executablePath();
+  useBundledFonts();
   const forbidden = new Set(["--disable-web-security", "--allow-running-insecure-content"]);
   const args = chromium.args.filter((arg) => !forbidden.has(arg));
   assert.ok(!args.some((arg) => forbidden.has(arg)), "Unsafe Chromium flags are forbidden");

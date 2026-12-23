@@ -61,6 +61,7 @@ CRITICAL_RELEASE_ARTIFACTS: tuple[str, ...] = (
     "ai_earn/generation/live_acceptance.py",
     "ai_earn/generation/acceptance/digital_services_website.json",
     "ai_earn/generation_cli.py",
+    "tools/browser_qa/bundled_fonts.mjs",
     "tools/browser_qa/generation_acceptance_chromium.mjs",
     "tests/test_generation_live_acceptance.py",
     "ai_earn/generation/ai_repair.py",

@@ -21,7 +21,7 @@ from .build import BuildOutcome
 from .plan import PlanError, PlanPromptTooLarge
 from .providers import ProviderAdapter, ProviderOutputTruncated, ProviderUnavailable
 from .provider_events import ProviderCallRecorder, ProviderEventError, list_provider_events, record_provider_lineage
-from .repair import bounded_repair
+from .repair import RepairRefused, bounded_repair
 from .transactions import owner_transaction
 
 
@@ -402,6 +402,21 @@ def run_generation_job(
                 adapter.last_response = None
             return digest
 
+        repair_call_failure = ""
+
+        def repair_strategy(candidate: Mapping[str, bytes], _attempt: int, failure: Any) -> Any:
+            nonlocal repair_call_failure
+            try:
+                return propose_provider_repair(adapter, candidate, failure)
+            except RepairRefused as exc:
+                # A failed call is not a refused proposal; keep the two apart.
+                if isinstance(exc.__cause__, ProviderUnavailable):
+                    repair_call_failure = _provider_failure_class(exc)
+                raise
+            except ProviderEventError:
+                repair_call_failure = "provider_call_blocked"
+                raise
+
         try:
             bounded = bounded_repair(
                 state,
@@ -410,9 +425,7 @@ def run_generation_job(
                 files=files,
                 build=build_and_store,
                 max_repair_attempts=cap,
-                failure_strategy=(
-                    lambda candidate, _attempt, failure: propose_provider_repair(adapter, candidate, failure)
-                ) if metadata["provider"] in {"ollama", "openai"} and not previous_provider_evidence else None,
+                failure_strategy=repair_strategy if metadata["provider"] in {"ollama", "openai"} and not previous_provider_evidence else None,
                 on_attempt_reserved=snapshot_attempt,
             )
             artifacts.store_generation(
@@ -427,7 +440,8 @@ def run_generation_job(
             return {"outcome": "ready"}
         return {
             "outcome": bounded.final.outcome.value,
-            "error_class": "repair_refused" if bounded.refusal_reasons else bounded.final.error_class or "",
+            "error_class": repair_call_failure
+            or ("repair_refused" if bounded.refusal_reasons else bounded.final.error_class or ""),
         }
 
     return claim_and_run(
