@@ -122,7 +122,7 @@ Ollama is the first candidate because it needs no key or payment. It has not bee
 - **Cloud features:** set `OLLAMA_NO_CLOUD=1` for the Ollama service and restart it. [Ollama's FAQ](https://github.com/ollama/ollama/blob/main/docs/faq.mdx) also gives `"disable_ollama_cloud": true` in `~/.ollama/server.json`.
 - **Speed:** each answer must finish within the time limit, including model loading. Filling 8192 tokens in 600 seconds needs about 14 tokens per second; 4096 needs about 7.
 - **Memory:** the first request asks for a context of about 11,300 tokens at an 8192 output cap, or about 7,200 at 4096. Later requests can reach about 15,400 or 11,300. Check that your model supports that and fits in memory. This was calculated from the code, not measured.
-- **Storage:** Ollama keeps the model. This app keeps its two databases, the generated source and the screenshots, under `AI_EARN_ARTIFACTS_DIR` or `~/.ai_earn/artifacts`.
+- **Storage:** Ollama keeps the model. This app keeps two databases at the paths you set, plus the generated source and screenshots under `AI_EARN_ARTIFACTS_DIR` (default `~/.ai_earn/artifacts`).
 
 ### Stopping or recovering a run
 
@@ -162,7 +162,18 @@ The scenario has been created only in a disposable local database. The owner sti
 
 ### After PR #157 merged
 
-@@RESULTS@@
+Local run on Linux, Python 3.11.2, 2026-12-23. No real provider was contacted.
+
+- `python -m unittest discover -v`: 1,849 run, 1,796 passed, 53 skipped, 0 failed. Skips: 27 need FastAPI, httpx or uvicorn; 17 need real Windows; 9 need PostgreSQL.
+- Every connection and name lookup made by the suite's Python processes was logged. All 804 connections went to `127.0.0.1`, none to Ollama's port 11434. Nine test host names were looked up without a connection; none is an AI service. Processes that replace `PYTHONPATH`, and Chromium itself, are not in that log.
+- The test workflow has no AI key or provider setting.
+- **Owner-path rehearsal** in a namespace with no external network, using a disposable database, a real terminal session and a placeholder model name:
+  - `prepare-scenario` created the draft.
+  - `accept-live` refused the unapproved draft. After approval in the disposable database it printed the full disclosure.
+  - `--approve-live` with a wrong phrase stopped.
+  - A missing model, output cap or time limit, a `:cloud` model, and piped input were each refused.
+  - It made no connection attempts and left no generation, consent or provider event.
+- Ruff, all three Mypy scopes, the phase-5 release gate and the security check pass.
 
 ### PR #157
 
