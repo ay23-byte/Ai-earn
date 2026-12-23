@@ -170,6 +170,8 @@ def bounded_repair(
     refused: list[str] = []
     history: list[dict[str, str]] = []
     final: BuildResult | None = None
+    recorded_id: str | None = None
+    recorded_detail = ""
 
     while attempts_used < max_repair_attempts:
         # Allocate the attempt number BEFORE running the build, and refuse to run
@@ -242,6 +244,7 @@ def bounded_repair(
                     "The attempt ledger could not be updated for the attempt that just ran; "
                     "the run is not recorded and must not be reported as bounded."
                 )
+        recorded_id, recorded_detail = allocation.attempt_id, persisted_detail
         history.append(
             {
                 "attempt": str(allocation.attempt_number or attempts_used),
@@ -309,6 +312,14 @@ def bounded_repair(
 
     with owner_transaction(state, owner_id) as conn:
         used = attempt_count(conn, generation_id)
+        if refused and recorded_id is not None:
+            # Append the reasons to the failed attempt they concern. The build
+            # outcome and candidate digest already recorded there are unchanged.
+            note = "; repair_refused: " + " | ".join(refused)[:900]
+            conn.execute(
+                "UPDATE product_generation_attempts SET detail=? WHERE id=? AND generation_id=? AND owner_id=?",
+                (recorded_detail[: 4096 - len(note)] + note, recorded_id, generation_id, owner_id),
+            )
     if final is None:
         # The ledger was already full when this call started, so no build ran.
         # An earlier revision used ``assert final is not None`` here, which turned

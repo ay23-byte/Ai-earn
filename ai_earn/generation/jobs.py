@@ -386,6 +386,47 @@ def cancel_generation(state: Any, owner_id: str, generation_id: str) -> dict[str
         }
 
 
+FAILURE_EVENT_PREFIX = "product_generation_failure:"
+
+#: Fixed text per failure class; provider text and exceptions never reach the owner.
+FAILURE_MESSAGES: dict[str, str] = {
+    "provider_unavailable": "The configured provider did not return a usable response.",
+    "provider_outcome_unknown": (
+        "A provider request may or may not have been processed. It was not sent again."
+    ),
+    "provider_response_not_reusable": (
+        "The worker stopped after a provider response but before a build. The request was not sent again."
+    ),
+    "provider_binding_changed": "The provider configuration no longer matches this generation.",
+    "provider_consent_unsupported": "The configured provider cannot be consent-bound.",
+    "provider_consent_invalid": "Provider consent is missing, revoked or bound to other settings.",
+    "provider_call_blocked": "A provider call was blocked by consent, binding or the call budget.",
+    "provider_output_truncated": "The provider stopped at the output token ceiling.",
+    "provider_output_invalid": "The provider response failed strict plan or source validation.",
+    "specification_missing": "The approved specification revision is unavailable.",
+    "specification_too_large": "The approved specification exceeds the prompt limit. Nothing was sent.",
+    "revision_stale": "The approved specification revision changed.",
+    "fit_acknowledgment_missing": "The fit acknowledgment for this revision is missing.",
+    "approval_stale": "The specification approval is no longer valid.",
+    "artifact_integrity": "Stored generated files could not be verified.",
+    "test_failure": "The generated project failed its isolated tests.",
+    "compile_error": "The generated project did not compile.",
+    "repair_refused": "The build failed and the proposed repair was refused.",
+    "generation_failed": "Generation failed.",
+}
+
+
+def recorded_failure_code(conn: Any, owner_id: str, generation_id: str) -> str:
+    """The failure class recorded when this generation settled, or ``""``."""
+    row = conn.execute(
+        "SELECT event FROM state_audit WHERE actor_id=? AND resource_type='product_generation' "
+        "AND resource_id=? AND event LIKE ? ORDER BY id DESC LIMIT 1",
+        (owner_id, generation_id, FAILURE_EVENT_PREFIX + "%"),
+    ).fetchone()
+    code = str(row[0])[len(FAILURE_EVENT_PREFIX):] if row is not None else ""
+    return code if code in FAILURE_MESSAGES else ""
+
+
 def claim_and_run(
     state: Any,
     jobs: Any,
@@ -498,6 +539,9 @@ def claim_and_run(
 
     result = work(payload)
     refusal_reason = ""
+    failure_code = str((result or {}).get("error_class") or "")
+    if failure_code and failure_code not in FAILURE_MESSAGES:
+        failure_code = "generation_failed"
 
     # Re-check the fence after potentially long provider/build work. CloudWorker
     # heartbeats the lease while this function runs; if another worker nevertheless
@@ -564,6 +608,14 @@ def claim_and_run(
                 "VALUES(?,?,?,?,?)",
                 (now, owner_id, f"product_generation_{final}", "product_generation", generation_id),
             )
+            if final == "failed" and not refusal_reason and failure_code:
+                # Keep why it failed. Without this a provider outage, a refused
+                # response and a failing build all look identical to the owner.
+                conn.execute(
+                    "INSERT INTO state_audit(occurred_at,actor_id,event,resource_type,resource_id) "
+                    "VALUES(?,?,?,?,?)",
+                    (now, owner_id, FAILURE_EVENT_PREFIX + failure_code, "product_generation", generation_id),
+                )
     settled = _settle_job(
         "failed" if refusal_reason else "completed",
         "readiness_refused" if refusal_reason else ("cancelled" if final == "cancelled" else "none"),

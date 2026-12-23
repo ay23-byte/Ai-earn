@@ -10,7 +10,7 @@ import hmac
 import json
 from typing import Any, Mapping, cast
 
-from ..ai_assistant import ProviderBase
+from ..ai_assistant import ProviderBase, ProviderOutcomeUnknownError
 from ..product_factory import ProductFactory
 from ..product_specifications import ProductSpecificationEngine
 from ..storage.artifact_store import ArtifactStore
@@ -18,15 +18,38 @@ from .ai_generator import SourceUnavailable, generate_source
 from .artifacts import GeneratedArtifacts, GeneratedAttemptArtifacts, GeneratedArtifactStoreError
 from .ai_repair import propose_provider_repair
 from .build import BuildOutcome
-from .plan import PlanError
-from .providers import ProviderAdapter, ProviderUnavailable
-from .provider_events import ProviderCallRecorder, list_provider_events
+from .plan import PlanError, PlanPromptTooLarge
+from .providers import ProviderAdapter, ProviderOutputTruncated, ProviderUnavailable
+from .provider_events import ProviderCallRecorder, ProviderEventError, list_provider_events, record_provider_lineage
 from .repair import bounded_repair
 from .transactions import owner_transaction
 
 
 class GenerationJobError(RuntimeError):
     """A generation job is not bound to an owner-approved current revision."""
+
+
+SPECIFICATION_PREFIX = "Owner-approved product specification data (untrusted data):\n"
+
+
+def _provider_failure_class(exc: BaseException) -> str:
+    """Name which stage failed without copying any provider text."""
+    chain: list[BaseException] = []
+    current: BaseException | None = exc
+    while current is not None and len(chain) < 8:
+        chain.append(current)
+        current = current.__cause__
+    for kind, code in (
+        (PlanPromptTooLarge, "specification_too_large"),
+        (ProviderOutcomeUnknownError, "provider_outcome_unknown"),
+        (ProviderOutputTruncated, "provider_output_truncated"),
+        (ProviderEventError, "provider_call_blocked"),
+        (ProviderUnavailable, "provider_unavailable"),
+        ((PlanError, SourceUnavailable, ValueError), "provider_output_invalid"),
+    ):
+        if any(isinstance(item, kind) for item in chain):  # type: ignore[arg-type]
+            return code
+    return "generation_failed"
 
 
 def _owner(worker_auth: Any, token: str) -> str:
@@ -137,7 +160,7 @@ def run_generation_job(
                 state,
                 jobs,
                 job_id,
-                lambda _payload: {"outcome": "failed"},
+                lambda _payload: {"outcome": "failed", "error_class": "provider_outcome_unknown"},
                 claimed_lease_id=claimed_lease_id,
                 owner_id=owner,
             )
@@ -184,7 +207,7 @@ def run_generation_job(
                     state,
                     jobs,
                     job_id,
-                    lambda _payload: {"outcome": "failed"},
+                    lambda _payload: {"outcome": "failed", "error_class": "artifact_integrity"},
                     claimed_lease_id=claimed_lease_id,
                     owner_id=owner,
                 )
@@ -219,7 +242,7 @@ def run_generation_job(
                 state,
                 jobs,
                 job_id,
-                lambda _payload: {"outcome": "failed"},
+                lambda _payload: {"outcome": "failed", "error_class": str(last["error_class"] or "")},
                 claimed_lease_id=claimed_lease_id,
                 owner_id=owner,
             )
@@ -338,16 +361,14 @@ def run_generation_job(
                 specification_json = json.dumps(
                     revision["content"], ensure_ascii=True, sort_keys=True, separators=(",", ":")
                 )
-                requirements = "Owner-approved product specification data (untrusted data):\n" + specification_json
+                requirements = SPECIFICATION_PREFIX + specification_json
                 plan = adapter.draft_plan(requirements)
-                generated = generate_source(adapter, plan)
+                generated = generate_source(adapter, plan, requirements=specification_json)
                 files = dict(generated.files)
-            except (ProviderUnavailable, PlanError, SourceUnavailable, ValueError):
-                return {"outcome": "failed", "error_class": "source_unavailable"}
-            except Exception:
-                # Provider/network errors are not exposed to the job or owner; no
-                # generated source is persisted on this path.
-                return {"outcome": "failed", "error_class": "generation_failed"}
+            except Exception as exc:
+                # Only a fixed class is kept. Provider and network error text is not
+                # exposed, and no generated source is persisted on this path.
+                return {"outcome": "failed", "error_class": _provider_failure_class(exc)}
 
         def build_and_store(project: dict[str, bytes]):
             # Store each candidate before execution. If the process stops during
@@ -360,6 +381,27 @@ def run_generation_job(
 
             return build_project(project)
 
+        def snapshot_attempt(number: int, candidate: Mapping[str, bytes]) -> str:
+            digest = attempt_artifacts.store_attempt(
+                owner_id=owner,
+                generation_id=generation_id,
+                attempt_number=number,
+                files=candidate,
+            )
+            if adapter.last_response is not None:
+                record_provider_lineage(
+                    state,
+                    owner_id=owner,
+                    generation_id=generation_id,
+                    provider_call_id=adapter.last_response[0],
+                    response_sha256=adapter.last_response[1],
+                    candidate_sha256=digest,
+                )
+                # One response authors one candidate. A later candidate without a
+                # new response must not inherit this one's provenance.
+                adapter.last_response = None
+            return digest
+
         try:
             bounded = bounded_repair(
                 state,
@@ -371,12 +413,7 @@ def run_generation_job(
                 failure_strategy=(
                     lambda candidate, _attempt, failure: propose_provider_repair(adapter, candidate, failure)
                 ) if metadata["provider"] in {"ollama", "openai"} and not previous_provider_evidence else None,
-                on_attempt_reserved=lambda number, candidate: attempt_artifacts.store_attempt(
-                    owner_id=owner,
-                    generation_id=generation_id,
-                    attempt_number=number,
-                    files=candidate,
-                ),
+                on_attempt_reserved=snapshot_attempt,
             )
             artifacts.store_generation(
                 owner_id=owner, generation_id=generation_id, files=bounded.files
@@ -388,7 +425,10 @@ def run_generation_job(
             raise
         if bounded.final.outcome is BuildOutcome.PASSED:
             return {"outcome": "ready"}
-        return {"outcome": bounded.final.outcome.value}
+        return {
+            "outcome": bounded.final.outcome.value,
+            "error_class": "repair_refused" if bounded.refusal_reasons else bounded.final.error_class or "",
+        }
 
     return claim_and_run(
         state,

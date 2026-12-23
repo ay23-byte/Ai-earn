@@ -26,6 +26,7 @@ from .artifacts import (
     MAX_READ_BYTES,
     GeneratedArtifactStoreError,
     GeneratedArtifacts,
+    GeneratedAttemptArtifacts,
     listing,
     summarize,
 )
@@ -51,10 +52,17 @@ from .inspection import (
     history,
     reader_for,
 )
-from .jobs import GenerationRequest, accept_generation, cancel_generation
+from .jobs import (
+    FAILURE_MESSAGES,
+    GenerationRequest,
+    accept_generation,
+    cancel_generation,
+    recorded_failure_code,
+)
 from .provider_events import list_provider_events
 from .provider_consent import (
     ProviderConsentError,
+    output_token_ceiling,
     provider_disclosure,
     validate_consent_payload,
 )
@@ -252,7 +260,7 @@ class GenerationRoutes:
             "configured_mode": str(getattr(getattr(provider, "config", None), "mode", "unspecified") or "unspecified"),
             "verified": False,
             "provider_call_ceiling": 12,
-            "output_token_ceiling": 1024,
+            "output_token_ceiling": output_token_ceiling(getattr(provider, "config", None)),
             "requires_explicit_consent": mode in {"local", "external"},
             "network_probe_performed": False,
         }
@@ -358,6 +366,7 @@ class GenerationRoutes:
             except GenerationNotFound as exc:
                 raise GenerationNotFound("Generation not found.") from exc
             ledger = attempt_rows(conn, generation_id)
+            failure_code = recorded_failure_code(conn, owner, generation_id)
         body = {
             "generation_id": row["generation_id"],
             "status": row["status"],
@@ -377,11 +386,13 @@ class GenerationRoutes:
                 body["files"] = summarize(manifest.records)
         else:
             body["files"] = {"count": 0, "total_bytes": 0}
-        body["failure"] = self._failure_for(row, ledger)
+        body["failure"] = self._failure_for(row, ledger, failure_code)
         return 200, self._api._ok(body)
 
     @staticmethod
-    def _failure_for(row: Mapping[str, Any], ledger: list[dict[str, Any]]) -> dict[str, Any] | None:
+    def _failure_for(
+        row: Mapping[str, Any], ledger: list[dict[str, Any]], failure_code: str = ""
+    ) -> dict[str, Any] | None:
         """Describe why a generation is not ready, or ``None`` when it is.
 
         ``not_executed`` returns ``200`` with this body instead of an error: the
@@ -400,8 +411,12 @@ class GenerationRoutes:
         if status == "failed":
             last = next((entry for entry in reversed(ledger) if entry["outcome"] == "failed"), None)
             return {
-                "code": "build_failed",
-                "message": (last["detail"] if last else "Generation failed.")[:400],
+                # A recorded build failure keeps the documented code. Everything
+                # else names the stage that failed instead of blaming a build.
+                "code": "build_failed" if last or not failure_code else failure_code,
+                "message": (
+                    last["detail"] if last else FAILURE_MESSAGES.get(failure_code, "Generation failed.")
+                )[:400],
             }
         if status == "cancelled":
             return {"code": "cancelled", "message": "The owner cancelled this generation."}
@@ -527,7 +542,7 @@ class GenerationRoutes:
             )
         assert isinstance(supervisor, PreviewSupervisor)
 
-        workdir = self._materialize(owner, generation_id, manifest)
+        workdir, served_sha256 = self._materialize(owner, generation_id, manifest)
         try:
             response = supervisor.start(
                 owner_id=owner, generation_id=generation_id, workdir=workdir
@@ -543,10 +558,13 @@ class GenerationRoutes:
             "Cache-Control": "no-store",
             "X-Preview-Session": response.session_id,
             "X-Preview-Isolation": response.isolation,
+            # Digest of the exact files handed to the sandbox, computed from the
+            # bytes just read back, so a browser run can be bound to one artifact.
+            "X-Preview-Artifact-SHA256": served_sha256,
         }
         return 200, response.body, headers
 
-    def _materialize(self, owner: str, generation_id: str, manifest: Any) -> Any:
+    def _materialize(self, owner: str, generation_id: str, manifest: Any) -> tuple[Any, str]:
         """Write the stored files to a throwaway project directory for the sandbox.
 
         The sandbox mounts a directory read-only; handing it the artifact store's own
@@ -557,10 +575,12 @@ class GenerationRoutes:
 
         artifacts = self._artifacts()
         workdir = Path(tempfile.mkdtemp(prefix="ai-earn-preview-"))
+        served: dict[str, bytes] = {}
         for record in manifest.records:
             content, _digest = artifacts.read_file(
                 owner_id=owner, generation_id=generation_id, path=record.path
             )
+            served[record.path] = content
             target = workdir.joinpath(*PurePosixPath(record.path).parts)
             if workdir.resolve() not in target.resolve().parents:
                 raise GenerationPathInvalid("A stored path escaped the preview directory.")
@@ -570,7 +590,7 @@ class GenerationRoutes:
                 target.chmod(0o600)
             except OSError:
                 pass
-        return workdir
+        return workdir, GeneratedAttemptArtifacts.digest(owner, generation_id, served)
 
     # -- 6. GET /product-specifications/{id}/generations -------------------
 

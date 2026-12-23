@@ -595,11 +595,21 @@ class CloudWorker:
         now: int | None = None,
         lease_seconds: int | None = None,
         owner_id: str | None = None,
+        job_id: str | None = None,
     ) -> dict[str, Any] | None:
+        """Lease the next runnable job, or only ``job_id`` when one is named.
+
+        A caller holding authorization for one job must not lease a different one,
+        so naming a job never falls through to the rest of the queue.
+        """
         ts = int(self._clock()) if now is None else int(now)
         lease_dur = self._lease_seconds if lease_seconds is None else int(lease_seconds)
         if owner_id is not None:
             _validate_owner_id(owner_id)
+        if job_id is not None:
+            _validate_owner_id(job_id)
+            if owner_id is None:
+                raise CloudWorkerError("Claiming a named job requires its owner.")
         is_pg = _is_postgres_store(self._state)
         if is_pg and owner_id is None:
             lease_id = secrets.token_hex(16)
@@ -642,10 +652,11 @@ class CloudWorker:
                 row = conn.execute(
                     "SELECT * FROM worker_jobs "
                     "WHERE owner_id=? AND status='queued' AND available_at <= ? AND attempts < max_attempts "
-                    "ORDER BY available_at ASC, created_at ASC, id ASC"
+                    + ("AND id=? " if job_id is not None else "")
+                    + "ORDER BY available_at ASC, created_at ASC, id ASC"
                     + lock_clause
                     + " LIMIT 1",
-                    (owner_id, ts),
+                    (owner_id, ts) if job_id is None else (owner_id, ts, job_id),
                 ).fetchone()
             else:
                 row = conn.execute(
@@ -659,7 +670,7 @@ class CloudWorker:
             if row is None:
                 return None
 
-            job_id = str(row["id"])
+            claimed_id = str(row["id"])
             job_owner = str(row["owner_id"])
             lease_id = secrets.token_hex(16)
             lease_until = ts + lease_dur
@@ -667,7 +678,7 @@ class CloudWorker:
             cur = conn.execute(
                 "UPDATE worker_jobs SET status='leased', lease_id=?, lease_until=?, attempts=?, updated_at=? "
                 "WHERE id=? AND owner_id=? AND status='queued'",
-                (lease_id, lease_until, new_attempts, ts, job_id, job_owner),
+                (lease_id, lease_until, new_attempts, ts, claimed_id, job_owner),
             )
             if cur.rowcount == 0:
                 return None
