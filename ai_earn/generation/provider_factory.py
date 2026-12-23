@@ -26,6 +26,9 @@ from __future__ import annotations
 import os
 
 from ..ai_assistant import (
+    MAX_GENERATION_OUTPUT_TOKENS,
+    MAX_GENERATION_PROMPT_CHARS,
+    MAX_GENERATION_TIMEOUT_SECONDS,
     AIProviderConfig,
     AssistantError,
     HostedProvider,
@@ -48,6 +51,12 @@ PROVIDER_ENV = "AI_EARN_GENERATION_PROVIDER"
 MODEL_ENV = "AI_EARN_GENERATION_MODEL"
 BASE_URL_ENV = "AI_EARN_GENERATION_BASE_URL"
 API_KEY_ENV = "AI_EARN_LIVE_AI_API_KEY"
+#: Optional owner-selected limits. Both are shown in, and bound by, the consent
+#: disclosure/fingerprint, so changing either one invalidates an earlier grant.
+OUTPUT_TOKENS_ENV = "AI_EARN_GENERATION_MAX_OUTPUT_TOKENS"
+TIMEOUT_ENV = "AI_EARN_GENERATION_TIMEOUT_SECONDS"
+DEFAULT_OUTPUT_TOKENS = 1024
+DEFAULT_TIMEOUT_SECONDS = 30
 
 _MODELS = {
     "ollama": "llama3.1",
@@ -63,6 +72,15 @@ class ProviderConfigError(Exception):
 
 def _env(name: str) -> str:
     return os.environ.get(name, "").strip()
+
+
+def _bounded_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
+    raw = _env(name)
+    if not raw:
+        return default
+    if not raw.isascii() or not raw.isdigit() or not minimum <= int(raw) <= maximum:
+        raise ProviderConfigError(f"{name} must be an integer between {minimum} and {maximum}.")
+    return int(raw)
 
 
 def generation_provider_from_env() -> ProviderBase | None:
@@ -83,11 +101,26 @@ def generation_provider_from_env() -> ProviderBase | None:
 
     model = _env(MODEL_ENV) or _MODELS.get(selected, "")
     base_url = _env(BASE_URL_ENV)
+    max_output_tokens = _bounded_int(
+        OUTPUT_TOKENS_ENV, DEFAULT_OUTPUT_TOKENS, minimum=256, maximum=MAX_GENERATION_OUTPUT_TOKENS
+    )
+    timeout_seconds = _bounded_int(
+        TIMEOUT_ENV, DEFAULT_TIMEOUT_SECONDS, minimum=1, maximum=MAX_GENERATION_TIMEOUT_SECONDS
+    )
 
     if selected == "ollama":
         try:
             return OllamaProvider(
-                AIProviderConfig(provider="ollama", mode="sandbox", model=model, base_url=base_url)
+                AIProviderConfig(
+                    provider="ollama",
+                    mode="sandbox",
+                    model=model,
+                    base_url=base_url,
+                    timeout_seconds=timeout_seconds,
+                    purpose="generation",
+                    max_prompt_chars=MAX_GENERATION_PROMPT_CHARS,
+                    max_output_tokens=max_output_tokens,
+                )
             )
         except AssistantError as exc:
             raise ProviderConfigError(f"Ollama provider is misconfigured: {exc}") from exc
@@ -111,6 +144,10 @@ def generation_provider_from_env() -> ProviderBase | None:
                 model=model,
                 base_url=base_url,
                 api_key=raw_key.encode("utf-8"),
+                timeout_seconds=timeout_seconds,
+                purpose="generation",
+                max_prompt_chars=MAX_GENERATION_PROMPT_CHARS,
+                max_output_tokens=max_output_tokens,
             )
         except AssistantError as exc:
             raise ProviderConfigError(f"{selected} provider is misconfigured: {exc}") from exc

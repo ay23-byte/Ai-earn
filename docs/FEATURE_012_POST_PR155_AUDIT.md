@@ -1,5 +1,7 @@
 # Feature 012 — Post-PR #155 independent audit & first-provider readiness
 
+> **Superseded:** PR #156 has merged. See [`FEATURE_012_LIVE_ACCEPTANCE_READINESS.md`](FEATURE_012_LIVE_ACCEPTANCE_READINESS.md) for the current state and owner procedure.
+
 **Assessment:** `PARTIALLY_IMPLEMENTED — NOT READY FOR LIVE AUTHORIZATION`
 
 **Scope / safety boundary:** Code and configuration review only, with deterministic local regression tests. No Ollama endpoint probe, model-list request, model download, provider generation, paid request, deployment, publishing, payment, customer contact, or merge was performed by this audit. Fixture tests are identified separately and are not live-provider evidence.

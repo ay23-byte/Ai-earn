@@ -12,7 +12,10 @@ from .repair import RepairRefused, RepairStrategy, proposed_change_is_permitted
 from .validation import GenerationValidationError, validate_project
 
 _MAX_FAILURE_CONTEXT = 1_000
-_MAX_SOURCE_CONTEXT = 2_200
+# Sized for a realistic single-file site; the whole prompt stays below the
+# generation provider's own request bound.
+_MAX_SOURCE_CONTEXT = 12_000
+_MAX_REPAIR_PROMPT_BYTES = 16_000
 _MAX_REPAIR_CONTENT = 16_000
 
 _SECRET_PATTERNS = (
@@ -108,7 +111,7 @@ def propose_provider_repair(
         f"Actual isolated build/test failure (bounded, redacted):\n{failure}\n"
         f"Current source (complete):\n{source}"
     )
-    if len(prompt.encode("utf-8")) > 4_000:
+    if len(prompt.encode("utf-8")) > _MAX_REPAIR_PROMPT_BYTES:
         raise RepairRefused("Failure evidence and source exceed the provider request bound.")
     try:
         output = adapter.draft_source(prompt, stage="repair")

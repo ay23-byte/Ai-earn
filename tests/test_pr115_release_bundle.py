@@ -29,7 +29,7 @@ class TestReleaseBundleAndPromotionHardening(unittest.TestCase):
         # v41 adds the owner-scoped provider consent table and its RLS policy.
         self.assertEqual(manifest["postgres_parity"]["state_tables"], 92)
         self.assertEqual(manifest["postgres_parity"]["rls_tables"], 90)
-        self.assertEqual(len(CRITICAL_RELEASE_ARTIFACTS), 160)
+        self.assertEqual(len(CRITICAL_RELEASE_ARTIFACTS), 166)
         self.assertEqual(len(CRITICAL_RELEASE_ARTIFACTS), len(set(CRITICAL_RELEASE_ARTIFACTS)))
         self.assertTrue(manifest["live_blocked"])
         self.assertFalse(manifest["ready_for_public_launch"])

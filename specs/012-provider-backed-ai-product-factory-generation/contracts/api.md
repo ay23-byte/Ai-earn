@@ -37,6 +37,8 @@ For supported OpenAI-compatible and Ollama configurations, the response includes
 
 The disclosure identifies the exact revision, provider/model/mode/destination, data scope (approved specification, generation instructions, and bounded generated source/build-test failure context for repair), potential external processing/charges, call and output-token ceilings, and absence of authorization for publication/deployment/payment/customer contact. Local Ollama is loopback-only. Simulated providers do not require external-provider consent. Cross-owner specification IDs return 404.
 
+`output_token_ceiling` is the configured `AI_EARN_GENERATION_MAX_OUTPUT_TOKENS` (256–8192, default 1024). It, the prompt ceiling and the request timeout (`AI_EARN_GENERATION_TIMEOUT_SECONDS`, 1–600, default 30) are part of the bound configuration digest, so changing any of them invalidates earlier consent. An approved specification that does not fit the prompt ceiling is refused; it is never cut.
+
 ## Explicitly confirmed generation
 
 `POST /api/v1/workspace/product-specifications/{specification_id}/generation`
@@ -79,6 +81,27 @@ An owner can revoke an active grant without deleting artifacts or changing job s
 
 Returns only the authenticated owner's events ordered by occurrence and stable event ID. Fields include call ID, stage, event kind, configured provider/model/mode, request/response hashes, validated usage with provenance label, safe correlation ID, typed error code and timestamp. Never return raw prompt, response, auth header, key, raw exception text, or another owner's row. A started event without terminal evidence is exposed as `outcome_unknown` after recovery reconciliation. The 12-call budget is charged at durable start and includes ambiguous outcomes.
 
+The usage object may also contain `reported_model`: the model name the endpoint said it served. It is a provider claim, not an attestation. Usage counters the provider omitted are absent, never zero.
+
+## Failure classes
+
+A failed generation's status response names one fixed class with fixed text (`FAILURE_MESSAGES` in `ai_earn/generation/jobs.py`). Provider, output validation, build, repair and artifact failures stay distinct, for example `provider_unavailable`, `provider_outcome_unknown`, `provider_output_truncated`, `provider_output_invalid`, `specification_too_large`, `test_failure`, `compile_error`, `repair_refused` and `artifact_integrity`. Provider text and exception text are never returned.
+
+## Append-only audit events
+
+These rows use the existing owner-scoped `state_audit` table:
+
+| Event | Bound to |
+|---|---|
+| `product_generation_failure:<class>` | generation |
+| `product_generation_consent_revoked` | generation |
+| `product_generation_provider_lineage` | generation, and a digest of call ID, response hash and candidate hash |
+| `product_generation_live_authorized` | generation and commit SHA |
+| `product_generation_live_report:<result>` | generation and report hash |
+| `product_generation_live_review_accepted` / `_rejected` | generation and report hash |
+
 ## Browser evidence
+
+The preview response carries `X-Preview-Artifact-SHA256`, computed from the bytes handed to the sandbox. The owner-operated acceptance command compares it with the digest of the candidate that passed its build. See [`docs/FEATURE_012_LIVE_ACCEPTANCE_READINESS.md`](../../../docs/FEATURE_012_LIVE_ACCEPTANCE_READINESS.md).
 
 Reuse the current owner-authenticated browser QA evidence write/readback endpoints. The existing harness records source claims but does not cryptographically attest the browser execution. Feature 012 completion requires a trusted Chromium runner against the exact persisted generated artifact and bindings for owner, generation, lifecycle, revision ID/hash and package SHA-256. Mismatch/staleness must refuse without overwriting prior evidence. Deterministic fixture execution is reported separately and cannot satisfy live-provider acceptance.

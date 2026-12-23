@@ -1,6 +1,12 @@
 # Feature 012 implementation status
 
-## Current status — PR #155 merged; live provider remains blocked
+## Current status — live-acceptance command implemented; live provider remains blocked
+
+**Overall status:** `PARTIALLY_IMPLEMENTED`. **No live-provider acceptance has occurred.**
+
+PR #156 merged to `main` at `3d559b4e16fbc69ba678809a5bbf10ac11bcbce0`, and its post-merge CI passed. The owner-operated acceptance command, scenario-driven Chromium check and durable report are implemented and tested against a loopback stand-in. The requirement matrix, owner procedure, limits and exact evidence are in [`docs/FEATURE_012_LIVE_ACCEPTANCE_READINESS.md`](../../docs/FEATURE_012_LIVE_ACCEPTANCE_READINESS.md).
+
+## Historical status — PR #156 candidate (superseded)
 
 **Overall status:** `PARTIALLY_IMPLEMENTED`; deterministic acceptance is passed, but Feature 012 is not commercially complete or live-provider accepted.
 
@@ -33,7 +39,6 @@ Ollama provider/model/base URL settings are unset in the inspected process, root
 
 ## Still open / explicit blockers
 
-- External provider consent is not yet separately captured and durably bound to provider/config disclosure and exact revision; exact-revision acknowledgement and explicit generation initiation exist, but do not substitute for the specified disclosure-consent contract.
-- The Feature 012 owner-confirmed lifecycle-to-generated-artifact Chromium bridge, authenticated browser evidence write/readback bound to lifecycle/revision/package digest, and website + application live-provider acceptance remain unimplemented/unverified.
-- Extend hard budget/timeout/output acceptance against worker restart, ambiguous timeout, concurrent/stale leases and provider wire limits; add explicit refusal/candidate digest reconciliation tests.
+- Tasks T001–T013 and T015–T018 are complete with fixture-provider evidence; see [`tasks.md`](tasks.md) for the tests.
+- T014 and T020 need one owner-authorized run against a real provider. T021 closes after it.
 - Execute authorized live-provider acceptance only after the owner configures provider/model/endpoint/retention/call-output limits and separately approves the external call. Until then mark `BLOCKED / UNVERIFIED LIVE`; do not claim provider-backed browser success.

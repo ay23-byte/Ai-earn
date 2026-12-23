@@ -79,6 +79,10 @@ def main(args: Sequence[str], environ: Mapping[str, str], out: TextIO, err: Text
         from .agent.agent_cli import main as agent_main
         return agent_main(args[1:], environ, out, err)
 
+    if len(args) >= 1 and args[0] == "generation":
+        from .generation_cli import run as generation_run
+        return generation_run(args[1:], environ, sys.stdin, out, err)
+
     if len(args) == 2 and args[0] == "production":
         from .production_config import production_summary
         import json as _j
@@ -90,7 +94,7 @@ def main(args: Sequence[str], environ: Mapping[str, str], out: TextIO, err: Text
         write_event(Event.INVALID_REQUEST, err)
         result = failure(
             "invalid_command",
-            "Usage: python -m ai_earn status | auth {register|login|recover} | tracker {init|open} | dashboard snapshot | doctor [--plan-init|--json|--check-stale] | health [--json] [--with-backups] [--check-stale] | data {export|delete} | onboarding | production | serve",
+            "Usage: python -m ai_earn status | auth {register|login|recover} | tracker {init|open} | dashboard snapshot | doctor [--plan-init|--json|--check-stale] | health [--json] [--with-backups] [--check-stale] | data {export|delete} | onboarding | production | generation {prepare-scenario|accept-live|live-verify|live-report|live-review} | serve",
         )
         out.write(json.dumps(result) + "\n")
         return 2

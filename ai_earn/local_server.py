@@ -322,7 +322,11 @@ class EarnOSHandler(BaseHTTPRequestHandler):
                             len(body_or_err),
                             [
                                 (name, extra[name])
-                                for name in ("X-Preview-Session", "X-Preview-Isolation")
+                                for name in (
+                                    "X-Preview-Session",
+                                    "X-Preview-Isolation",
+                                    "X-Preview-Artifact-SHA256",
+                                )
                                 if name in extra
                             ],
                             # The sandbox CSP drops scripts regardless of what the

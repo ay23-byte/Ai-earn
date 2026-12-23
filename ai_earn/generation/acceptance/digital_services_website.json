@@ -1,0 +1,198 @@
+{
+  "id": "digital-services-website",
+  "version": 1,
+  "product_type": "website_asset",
+  "product": {
+    "title": "Digital services website (acceptance)",
+    "description": "One-page website for a digital-services business. Owner facts are labelled placeholders until reviewed."
+  },
+  "idea": "Create a one-page digital-services business website with hero, services, pricing, about and contact sections, for owner review only.",
+  "required_sections": [
+    "hero",
+    "services",
+    "pricing",
+    "about",
+    "contact"
+  ],
+  "required_placeholders": [
+    "[OWNER REVIEW REQUIRED: business name]",
+    "[OWNER REVIEW REQUIRED: confirm service scope]",
+    "[OWNER REVIEW REQUIRED: confirm prices]",
+    "[OWNER REVIEW REQUIRED: company background]",
+    "[OWNER REVIEW REQUIRED: contact details]"
+  ],
+  "specification": {
+    "product_name": "Digital services website",
+    "description": "A single-page website for a digital-services business. The business name is [OWNER REVIEW REQUIRED: business name]. It is an owner-review draft, not a published site.",
+    "target_customers": [
+      "Small organisations looking for website and digital-content help"
+    ],
+    "customer_problem": "Visitors need to see quickly what the business offers, how pricing works and how to get in touch.",
+    "market_research": {
+      "summary": "No market research is attached. Make no market, customer or performance claims.",
+      "assumptions": [
+        "Demand and pricing are unverified."
+      ]
+    },
+    "product_category": "Web experience",
+    "features": [
+      {
+        "name": "Hero",
+        "description": "A section with id hero that introduces the business.",
+        "priority": "must",
+        "requirements": [
+          "Show the text [OWNER REVIEW REQUIRED: business name] in the only h1.",
+          "State plainly that the business helps with websites and digital content.",
+          "Link to the contact section."
+        ],
+        "included": true
+      },
+      {
+        "name": "Services",
+        "description": "A section with id services.",
+        "priority": "must",
+        "requirements": [
+          "List website design, content setup and website maintenance as proposed services.",
+          "Show the text [OWNER REVIEW REQUIRED: confirm service scope]."
+        ],
+        "included": true
+      },
+      {
+        "name": "Pricing",
+        "description": "A section with id pricing.",
+        "priority": "must",
+        "requirements": [
+          "Explain that each project is quoted after its scope is agreed.",
+          "Show the text [OWNER REVIEW REQUIRED: confirm prices]. Do not show any amounts."
+        ],
+        "included": true
+      },
+      {
+        "name": "About",
+        "description": "A section with id about.",
+        "priority": "must",
+        "requirements": [
+          "Show the text [OWNER REVIEW REQUIRED: company background].",
+          "Make no claims about history, team, clients or results."
+        ],
+        "included": true
+      },
+      {
+        "name": "Contact",
+        "description": "A section with id contact.",
+        "priority": "must",
+        "requirements": [
+          "Show the text [OWNER REVIEW REQUIRED: contact details].",
+          "Do not include a form, email address or phone number."
+        ],
+        "included": true
+      },
+      {
+        "name": "Navigation",
+        "description": "One nav element with an accessible name.",
+        "priority": "must",
+        "requirements": [
+          "Link to every section with in-page anchors such as #services.",
+          "Keep keyboard focus visible."
+        ],
+        "included": true
+      }
+    ],
+    "user_roles": [
+      {
+        "name": "Visitor",
+        "description": "Reads the page.",
+        "permissions": [
+          "Read public page content"
+        ]
+      }
+    ],
+    "user_journeys": [
+      {
+        "name": "Understand and contact",
+        "persona": "Visitor",
+        "steps": [
+          "Read the hero",
+          "Compare services and pricing",
+          "Open the contact section"
+        ]
+      }
+    ],
+    "page_navigation": [
+      {
+        "label": "Home",
+        "path": "/",
+        "purpose": "The complete single page with all sections.",
+        "roles": [
+          "Visitor"
+        ]
+      },
+      {
+        "label": "Contact",
+        "path": "/#contact",
+        "purpose": "The contact section of the same page.",
+        "roles": [
+          "Visitor"
+        ]
+      }
+    ],
+    "ui_design": {
+      "style": "Clear, professional and uncluttered with strong contrast.",
+      "layout": "One column on phones and a wider multi-column layout on desktop.",
+      "components": [
+        "Header with navigation",
+        "Service cards",
+        "Pricing panel",
+        "Footer"
+      ],
+      "interaction_guidelines": "Plain links only. Use no JavaScript, because the review preview blocks scripts.",
+      "responsive_behavior": "Include a viewport meta tag and a CSS media query. Never scroll horizontally at 390 pixels wide."
+    },
+    "brand_identity": {
+      "brand_name": "Digital services website",
+      "creator_name": "Owner to confirm",
+      "tagline": "Owner to confirm",
+      "primary_color": "#12304A",
+      "accent_color": "#0E7490",
+      "license_note": "No licence is granted."
+    },
+    "technology_recommendations": {
+      "frontend": "One HTML document with inline CSS, served by the WSGI app.",
+      "backend": "Python standard library WSGI callable.",
+      "database": "None.",
+      "hosting": "None. Local owner review only.",
+      "rationale": "One small page needs no other infrastructure."
+    },
+    "database_requirements": [
+      "None. The page stores no data."
+    ],
+    "api_requirements": [
+      "None. The only route is GET /."
+    ],
+    "security_requirements": [
+      "Make no external requests and load no external assets.",
+      "Include no tracking, payment, email, SMS or publishing features."
+    ],
+    "accessibility_requirements": [
+      "Set the html lang attribute and use header, nav, main and footer landmarks.",
+      "Use one h1 and one h2 per following section.",
+      "Meet WCAG 2.2 AA contrast."
+    ],
+    "acceptance_criteria": [
+      "GET / returns 200 and an HTML page containing every required section id.",
+      "Every owner-review placeholder appears exactly as written.",
+      "The page invents no testimonials, clients, credentials, awards, results, prices or contact details."
+    ],
+    "estimated_build_complexity": {
+      "level": "low",
+      "rationale": "One static page.",
+      "estimated_person_days": 1
+    },
+    "infrastructure_requirements": [
+      "None. Local owner review only."
+    ],
+    "monetization_strategy": [
+      "None in this draft. The page takes no payments."
+    ]
+  }
+}

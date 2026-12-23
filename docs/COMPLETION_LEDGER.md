@@ -6,7 +6,16 @@ A row may only be marked `IMPLEMENTED_AND_VERIFIED` when its acceptance criterio
 has been **demonstrated against merged code**, with the evidence named. A passing
 unit test whose subject is a stub is not verification.
 
-## Current Feature 012 security/live-provider checkpoint — PR #156 open
+## Current Feature 012 checkpoint — live-acceptance command ready, not run
+
+- **No live-provider acceptance has occurred.** Feature 012 stays `PARTIALLY_IMPLEMENTED`.
+- **Main baseline:** `3d559b4e16fbc69ba678809a5bbf10ac11bcbce0`. PR #156 is merged (head `56196f2357630725aed3bed3dce880654306ae65`). Post-merge Python run `51123851088` passed 6/6 jobs and Cloud Staging run `51123851345` passed; its deploy-hook job was skipped.
+- **Added since:** an owner-operated acceptance command, a scenario-driven Chromium check, a durable report bound to commit, revision and artifact hash, and fixes for defects that would have failed a real run. All of it is `IMPLEMENTED_NOT_END_TO_END_VERIFIED`: tests use a loopback stand-in.
+- **Task list:** T001–T013 and T015–T018 are done with fixture-provider evidence. T014 and T020 need one owner-authorized real-provider run; T019 is per-commit CI; T021 closes after that run.
+- **Evidence, 12-row matrix, owner steps and limits:** [`FEATURE_012_LIVE_ACCEPTANCE_READINESS.md`](FEATURE_012_LIVE_ACCEPTANCE_READINESS.md).
+- **Still pending:** owner provider choice and authorization, one live run, owner review, and every commercial sign-off gate.
+
+## Historical Feature 012 checkpoint — PR #156 candidate (superseded; #156 is merged)
 
 - **Main baseline:** fetched `origin/main` at `695c7d2ad14b4ed7d68c5d068cc906fa31b0b880`; PR #155 merged with tested head `6d67c02085bb90897f5c935a947b85b07a30a46c`. Exact-head PR Python run `50857236859` passed 6/6 jobs; Cloud/Staging run `50857236853` passed 2/2 build/smoke jobs. Post-merge main runs `50975987384` passed 6/6 Python/PostgreSQL/Cloud jobs and `50975987408` passed Docker build and Compose smoke. CI is not live-provider acceptance.
 - **Current gate state:** deterministic fixture acceptance `PASSED`; consent/revocation serialization, 12-call cap, ambiguous transport handling and PostgreSQL/RLS have merged exact-head evidence; Local Ollama `NOT CONFIGURED / NOT PROBED`; live-provider acceptance `PENDING OWNER AUTHORIZATION`; commercial/production readiness `PENDING`.

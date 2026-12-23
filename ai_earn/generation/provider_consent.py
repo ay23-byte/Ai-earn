@@ -21,6 +21,14 @@ DISCLOSURE_VERSION = "provider-disclosure-v1"
 OUTPUT_TOKEN_CEILING = 1024
 
 
+def output_token_ceiling(config: Any) -> int:
+    """The per-call output ceiling actually sent to this configured provider."""
+    value = getattr(config, "max_output_tokens", OUTPUT_TOKEN_CEILING)
+    if type(value) is not int or value < 1:
+        raise ProviderConsentError("Provider output token ceiling is invalid.")
+    return value
+
+
 class ProviderConsentError(ValueError):
     """Consent was absent, stale, revoked, or mismatched."""
 
@@ -84,7 +92,8 @@ def provider_config_sha256(provider: object) -> str:
         "credential_fingerprint": credential_fingerprint,
         "timeout_seconds": int(getattr(config, "timeout_seconds", 30)),
         "temperature": float(getattr(config, "temperature", 0.7)),
-        "output_token_ceiling": OUTPUT_TOKEN_CEILING,
+        "output_token_ceiling": output_token_ceiling(config),
+        "prompt_char_ceiling": int(getattr(config, "max_prompt_chars", 4096)),
         "provider_call_ceiling": MAX_PROVIDER_CALLS_PER_GENERATION,
         "disclosure_version": DISCLOSURE_VERSION,
     }
@@ -106,6 +115,7 @@ def provider_disclosure(
         raise ProviderConsentError("Consent disclosure is unavailable for this provider.")
     _endpoint, display = _safe_endpoint(config, name)
     configured_mode = str(getattr(config, "mode", "unspecified")) or "unspecified"
+    token_ceiling = output_token_ceiling(config)
     data_scope = (
         "the approved specification, generation instructions, and bounded generated-source plus "
         "build/test failure context if an AI repair is requested"
@@ -116,7 +126,7 @@ def provider_disclosure(
             f"to the configured OpenAI-compatible service at {display}, using model {model} in configured "
             f"runtime mode {configured_mode}. The provider may process or retain submitted data under its own "
             f"terms, and charges may apply. This run is limited to {MAX_PROVIDER_CALLS_PER_GENERATION} "
-            f"provider calls and {OUTPUT_TOKEN_CEILING} output tokens per call. Generated output is unverified; "
+            f"provider calls and {token_ceiling} output tokens per call. Generated output is unverified; "
             "this does not authorize publication, deployment, payment, or customer contact."
         )
     else:
@@ -125,7 +135,7 @@ def provider_disclosure(
             f"only to the configured loopback Ollama service at {display}, using model {model} in configured "
             f"runtime mode {configured_mode}; the generation adapter refuses non-loopback Ollama endpoints. "
             f"This run is limited to {MAX_PROVIDER_CALLS_PER_GENERATION} provider calls and "
-            f"{OUTPUT_TOKEN_CEILING} output tokens per call. Generated output is unverified and does not "
+            f"{token_ceiling} output tokens per call. Generated output is unverified and does not "
             "authorize publication, deployment, payment, or customer contact."
         )
     return {
@@ -239,4 +249,13 @@ def revoke_provider_consent(conn: Any, *, owner_id: str, generation_id: str, now
         "WHERE owner_id=? AND generation_id=? AND revoked_at IS NULL",
         (int(time.time()) if now is None else int(now), owner_id, generation_id),
     )
-    return getattr(result, "rowcount", 1) == 1
+    revoked = getattr(result, "rowcount", 1) == 1
+    if revoked:
+        conn.execute(
+            "INSERT INTO state_audit(occurred_at,actor_id,event,resource_type,resource_id) VALUES(?,?,?,?,?)",
+            (
+                int(time.time()) if now is None else int(now), owner_id,
+                "product_generation_consent_revoked", "product_generation", generation_id,
+            ),
+        )
+    return revoked

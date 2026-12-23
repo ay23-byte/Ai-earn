@@ -144,7 +144,11 @@ write({"bound": True, "port": app_port, "relay_port": relay_port, "pid": os.getp
 
 try:
     sys.path.insert(0, os.getcwd())
-    from app.server import application
+    # The generation prompt asks for app.py; package-style projects use app/server.py.
+    if os.path.isfile(os.path.join("app", "server.py")):
+        from app.server import application
+    else:
+        from app import application
 
     env = {
         "REQUEST_METHOD": "GET",

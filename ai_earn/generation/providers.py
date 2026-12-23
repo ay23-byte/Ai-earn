@@ -14,8 +14,9 @@ No new transport is introduced: the adapter calls ``generate`` and nothing else.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
+import hashlib
 from typing import Any
 
 from .provider_events import ProviderCallRecorder
@@ -27,6 +28,7 @@ from .plan import GenerationPlan, PlanError, parse_plan, plan_prompt
 __all__ = [
     "GenerationMode",
     "ProviderAdapter",
+    "ProviderOutputTruncated",
     "ProviderUnavailable",
     "generation_mode_for",
 ]
@@ -50,6 +52,10 @@ _EXTERNAL_PROVIDERS = frozenset({"openai", "hosted", "openai-compatible"})
 
 class ProviderUnavailable(RuntimeError):
     """The configured provider cannot produce output right now."""
+
+
+class ProviderOutputTruncated(ProviderUnavailable):
+    """The response hit the output ceiling; a partial project is never accepted."""
 
 
 def _provider_name(provider: object) -> str:
@@ -91,6 +97,8 @@ class ProviderAdapter:
     provider: ProviderBase
     timeout_seconds: int = 60
     evidence: ProviderCallRecorder | None = None
+    #: (provider_call_id, response_sha256) of the newest durably recorded response.
+    last_response: tuple[str, str] | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
         if not hasattr(self.provider, "generate"):
@@ -191,6 +199,10 @@ class ProviderAdapter:
             output = result.get("output")
             if not isinstance(output, str) or not output.strip():
                 raise ProviderUnavailable("The AI provider returned no output.")
+            if result.get("truncated") is True:
+                raise ProviderOutputTruncated(
+                    "The AI provider stopped at the configured output token ceiling, so its response is incomplete."
+                )
         except Exception as exc:
             if call_id is not None and self.evidence is not None:
                 self.evidence.finish(
@@ -207,7 +219,9 @@ class ProviderAdapter:
                 event_kind="response_received",
                 response=output,
                 usage=result.get("usage"),
+                reported_model=result.get("reported_model"),
             )
+            self.last_response = (call_id, hashlib.sha256(output.encode("utf-8")).hexdigest())
         return output
 
     def draft_plan(self, requirements: str) -> GenerationPlan:

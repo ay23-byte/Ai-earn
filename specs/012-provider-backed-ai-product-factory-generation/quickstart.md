@@ -19,7 +19,7 @@ This is a development/acceptance procedure only. It does not provision services 
 1. The operator installs/runs Ollama and selects an already available local model. No agent action downloads a model or starts a paid service.
 2. Set `AI_EARN_GENERATION_PROVIDER=ollama`, `AI_EARN_GENERATION_MODEL=<operator-selected model>`, and the explicit bounded generation settings documented by the implementation. Ollama endpoints must remain plain HTTP loopback.
 3. Start the service and worker with a disposable test database, create/approve a test specification, inspect the readiness disclosure, then explicitly confirm the exact revision.
-4. Run the provider-backed acceptance command against a synthetic website or application idea. Inspect the exact provider-event hashes/usage, artifact manifest, build/repair history, actual Chromium browser report, and owner-review evidence.
+4. Follow the owner procedure in [`docs/FEATURE_012_LIVE_ACCEPTANCE_READINESS.md`](../../docs/FEATURE_012_LIVE_ACCEPTANCE_READINESS.md). Inspect the exact provider-event hashes/usage, artifact manifest, build/repair history, actual Chromium browser report, and owner-review evidence.
 5. Preserve evidence with exact commit SHA and mark model-run facts as provider-reported. Do not publish, deploy, spend, pay, or contact customers.
 
 ## OpenAI-compatible live acceptance (separate authorization required)

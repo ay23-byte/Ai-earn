@@ -16,6 +16,7 @@ import http.client
 import ipaddress
 import socket
 import ssl
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -23,6 +24,8 @@ from typing import Any
 
 _MAX_URL_LENGTH = 2048
 _MAX_DNS_ANSWERS = 16
+#: Long enough for a slow local model; callers choose much shorter limits.
+MAX_TIMEOUT_SECONDS = 600
 _ALLOWED_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"})
 _LOCALHOST_NAMES = frozenset({"localhost", "localhost.localdomain"})
 
@@ -34,11 +37,48 @@ class SafeHTTPError(OSError):
 _DNSAddress = tuple[int, int, int, tuple[Any, ...]]
 
 
+class _Deadline:
+    """Closes one connection when its total time is up.
+
+    A socket timeout restarts with every received byte, so an endpoint that
+    trickles data can otherwise hold a request open without limit.
+    """
+
+    def __init__(self, sock: socket.socket, seconds: float) -> None:
+        self._sock = sock
+        self.expired = False
+        self._timer = threading.Timer(max(seconds, 0.001), self._expire)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _expire(self) -> None:
+        self.expired = True
+        try:
+            # The base method: SSLSocket.shutdown would drop TLS state that the
+            # reading thread is still using.
+            socket.socket.shutdown(self._sock, socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def cancel(self) -> None:
+        self._timer.cancel()
+
+    def check(self, cause: BaseException | None = None) -> None:
+        if self.expired:
+            raise SafeHTTPError("The response did not finish within the total time limit.") from cause
+
+
 class _SafeResponse:
     """Small urllib-compatible response wrapper that owns its connection."""
 
-    def __init__(self, connection: http.client.HTTPConnection, response: http.client.HTTPResponse) -> None:
+    def __init__(
+        self,
+        connection: http.client.HTTPConnection,
+        response: http.client.HTTPResponse,
+        deadline: _Deadline | None = None,
+    ) -> None:
         self._connection = connection
+        self._deadline = deadline
         self._response = response
         self.status = response.status
         self.headers = response.headers
@@ -48,12 +88,23 @@ class _SafeResponse:
         return self._response.status
 
     def read(self, amount: int = -1) -> bytes:
-        return self._response.read(amount)
+        if self._deadline is None:
+            return self._response.read(amount)
+        try:
+            body = self._response.read(amount)
+        except Exception as exc:
+            self._deadline.check(exc)
+            raise
+        # A forced close can look like a normal end of a body without a length.
+        self._deadline.check()
+        return body
 
     def close(self) -> None:
         if self._closed:
             return
         self._closed = True
+        if self._deadline is not None:
+            self._deadline.cancel()
         try:
             self._response.close()
         finally:
@@ -220,6 +271,7 @@ def open_request(
     request: urllib.request.Request | str,
     *,
     timeout: float = 10.0,
+    total_timeout: float | None = None,
     allow_loopback: bool = False,
 ) -> _SafeResponse:
     """Open an HTTP request using one validated DNS resolution and a pinned socket.
@@ -228,9 +280,12 @@ def open_request(
     than followed, and every address in the DNS answer must satisfy the policy.
     ``allow_loopback`` is intended only for explicitly configured local model
     endpoints; it cannot authorize a public hostname that happens to resolve locally.
+    ``timeout`` limits each socket operation. ``total_timeout`` also limits the whole
+    exchange once connected, however slowly the endpoint sends.
     """
-    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 120:
-        raise SafeHTTPError("Timeout must be greater than 0 and no more than 120 seconds.")
+    for value in (timeout, timeout if total_timeout is None else total_timeout):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= MAX_TIMEOUT_SECONDS:
+            raise SafeHTTPError(f"Timeout must be greater than 0 and no more than {MAX_TIMEOUT_SECONDS} seconds.")
     if isinstance(request, urllib.request.Request):
         url = request.full_url
         method = request.get_method().upper()
@@ -262,10 +317,18 @@ def open_request(
         connection: http.client.HTTPConnection = _PinnedHTTPSConnection(host, port, addresses, float(timeout))
     else:
         connection = _PinnedHTTPConnection(host, port, addresses, float(timeout))
+    deadline: _Deadline | None = None
     try:
+        if total_timeout is not None:
+            began = time.monotonic()
+            connection.connect()
+            deadline = _Deadline(connection.sock, total_timeout - (time.monotonic() - began))
         connection.request(method, target, body=body, headers=request_headers)
         response = connection.getresponse()
-    except Exception:
+    except Exception as exc:
         connection.close()
+        if deadline is not None:
+            deadline.cancel()
+            deadline.check(exc)
         raise
-    return _SafeResponse(connection, response)
+    return _SafeResponse(connection, response, deadline)

@@ -30,17 +30,23 @@ def _digest(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
 
-def _safe_usage(usage: object) -> str:
-    if not isinstance(usage, Mapping):
-        return json.dumps({"provenance": "unavailable"}, separators=(",", ":"))
-    counters: dict[str, int] = {}
+def _safe_usage(usage: object, reported_model: object = None) -> str:
+    """Bounded provider-reported metadata; never evidence that the report is true."""
+    usage = usage if isinstance(usage, Mapping) else {}
+    counters: dict[str, int | str] = {}
     for key in ("prompt_tokens", "completion_tokens"):
         value = usage.get(key)
         if type(value) is int and 0 <= value <= 100_000_000:
             counters[key] = value
+    if isinstance(reported_model, str):
+        # The configured model is what was requested. This is what the endpoint said
+        # it served, kept separately so an alias or mismatch stays visible.
+        model = "".join(c for c in reported_model if c.isascii() and (c.isalnum() or c in "_.:/-"))[:128]
+        if model:
+            counters["reported_model"] = model
     if not counters:
         return json.dumps({"provenance": "unavailable"}, separators=(",", ":"))
-    counters["provenance"] = "provider_reported"  # type: ignore[assignment]
+    counters["provenance"] = "provider_reported"
     return json.dumps(counters, sort_keys=True, separators=(",", ":"))
 
 
@@ -171,6 +177,7 @@ class ProviderCallRecorder:
         event_kind: str,
         response: str | None = None,
         usage: object = None,
+        reported_model: object = None,
         error_code: str = "",
         correlation_id: str | None = None,
     ) -> None:
@@ -180,7 +187,7 @@ class ProviderCallRecorder:
             if not isinstance(response, str) or len(response.encode("utf-8")) > 2 * 1024 * 1024:
                 raise ProviderEventError("Provider response exceeds the evidence bound.")
             response_hash = _digest(response.encode("utf-8"))
-            safe_usage = _safe_usage(usage)
+            safe_usage = _safe_usage(usage, reported_model)
             safe_error = ""
         else:
             response_hash = None
@@ -289,3 +296,56 @@ def list_provider_events(state: Any, *, owner_id: str, generation_id: str) -> li
             "occurred_at": int(row["occurred_at"]),
         })
     return result
+
+
+LINEAGE_EVENT = "product_generation_provider_lineage"
+
+
+def provider_lineage_sha256(provider_call_id: str, response_sha256: str, candidate_sha256: str) -> str:
+    """One value tying a recorded provider response to the files parsed from it."""
+    return _digest(f"{provider_call_id}:{response_sha256}:{candidate_sha256}".encode("ascii"))
+
+
+def record_provider_lineage(
+    state: Any,
+    *,
+    owner_id: str,
+    generation_id: str,
+    provider_call_id: str,
+    response_sha256: str,
+    candidate_sha256: str,
+) -> None:
+    """Append which provider response authored an immutable candidate snapshot.
+
+    Response text is never stored, so without this link a stored artifact could
+    only be attributed to a provider by the generation's own ``provider`` label.
+    """
+    value = provider_lineage_sha256(provider_call_id, response_sha256, candidate_sha256)
+    with owner_transaction(state, owner_id) as conn:
+        conn.execute(
+            "INSERT INTO state_audit(occurred_at,actor_id,event,resource_type,resource_id) VALUES(?,?,?,?,?)",
+            (int(time.time()), owner_id, LINEAGE_EVENT, "product_generation_lineage", f"{generation_id}:{value}"),
+        )
+
+
+def candidate_authoring_call(
+    state: Any, *, owner_id: str, generation_id: str, candidate_sha256: str
+) -> str | None:
+    """The provider call whose recorded response authored this candidate, if any."""
+    with owner_transaction(state, owner_id) as conn:
+        recorded = {
+            str(row[0])
+            for row in conn.execute(
+                "SELECT resource_id FROM state_audit WHERE actor_id=? AND event=? AND resource_id LIKE ?",
+                (owner_id, LINEAGE_EVENT, generation_id + ":%"),
+            ).fetchall()
+        }
+    for event in list_provider_events(state, owner_id=owner_id, generation_id=generation_id):
+        if event["event_kind"] != "response_received" or event["stage"] not in {"source", "repair"}:
+            continue
+        value = provider_lineage_sha256(
+            str(event["provider_call_id"]), str(event["response_sha256"]), candidate_sha256
+        )
+        if f"{generation_id}:{value}" in recorded:
+            return str(event["provider_call_id"])
+    return None
