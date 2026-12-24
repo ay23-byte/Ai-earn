@@ -84,7 +84,7 @@ class HoldingsTests(unittest.TestCase):
 '''
 
 
-class ConsentBrowserTests(_LiveBase):
+class _DashboardBrowser(_LiveBase):
     def setUp(self) -> None:
         if not (shutil.which("node") and BROWSER_NODE_MODULES.joinpath("@sparticuz", "chromium", "package.json").is_file()):
             self.skipTest("run npm ci --prefix tools/browser_qa to install pinned Chromium QA dependencies")
@@ -121,6 +121,8 @@ class ConsentBrowserTests(_LiveBase):
         self.assertEqual(done.returncode, 0, f"{phase}:\n{done.stdout}\n{done.stderr}")
         return json.loads(done.stdout.split(MARKER, 1)[1])
 
+
+class ConsentBrowserTests(_DashboardBrowser):
     def generations(self) -> list[str]:
         with self.state.transaction() as conn:
             return [str(row[0]) for row in conn.execute("SELECT id FROM product_generations")]

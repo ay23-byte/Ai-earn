@@ -134,8 +134,9 @@
     const verification = typeof generation.verification === "string" && generation.verification
       ? generation.verification : "not_recorded_unverified";
     const localTemplate = provider === "local_template" || mode === "structured_template";
+    const fallbackReason = typeof generation.fallback_reason === "string" ? generation.fallback_reason : "";
     const sourceNote = localTemplate
-      ? "A local structured template produced this draft; no live AI provider was used for this draft."
+      ? "A local structured template produced this draft; no live AI provider was used for this draft." + (fallbackReason ? " Reason: " + fallbackReason : "")
       : "Provider metadata is displayed as recorded and is not independently verified by this interface.";
     const integrityNote = spec && spec.generation_integrity_verified === false
       ? "Legacy generation metadata is not authenticated by the original revision hash."

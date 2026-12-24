@@ -14,6 +14,7 @@ import re
 import secrets
 from typing import Any, Callable, List, Mapping
 
+from .ai_assistant import ModelNotLocalError
 from .auth import AccessDenied, AuthService
 from .product_specification_model import (
     CONTENT_FIELDS,
@@ -674,10 +675,13 @@ class ProductSpecificationEngine:
         }
         if self._draft_generator is not None:
             prompt = self._build_prompt(idea, product_type, research)
+            refusal = ""
             try:
                 provider_result = self._draft_generator(token, prompt)
-            except Exception:
+            except Exception as exc:
                 provider_result = None
+                if isinstance(exc, ModelNotLocalError):
+                    refusal = str(exc)
             candidate = _parse_model_output(provider_result)
             if candidate is not None:
                 candidate_market = candidate.get("market_research") if isinstance(candidate.get("market_research"), Mapping) else {}
@@ -716,7 +720,11 @@ class ProductSpecificationEngine:
                 except ProductSpecificationValidationError:
                     generation["fallback_reason"] = "The AI response did not match the typed specification schema."
             else:
-                generation["fallback_reason"] = "The configured provider returned no structured specification; a local planning template was used."
+                generation["fallback_reason"] = (
+                    refusal + " A local planning template was used instead."
+                    if refusal
+                    else "The configured provider returned no structured specification; a local planning template was used."
+                )
         provenance = {
             field: {
                 "source": "ai_assumption",
@@ -1331,6 +1339,8 @@ class ProductSpecificationEngine:
         )
         try:
             result = self._draft_generator(token, prompt)
+        except ModelNotLocalError as exc:
+            return unavailable_proposal(evaluation, str(exc))
         except Exception as exc:  # provider failure is an outcome, not a crash
             return unavailable_proposal(evaluation, f"The AI provider failed: {type(exc).__name__}.")
         provider_info = result.get("provider_info", {}) if isinstance(result, Mapping) else {}

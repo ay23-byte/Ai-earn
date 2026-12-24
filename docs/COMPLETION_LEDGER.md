@@ -6,7 +6,31 @@ A row may only be marked `IMPLEMENTED_AND_VERIFIED` when its acceptance criterio
 has been **demonstrated against merged code**, with the evidence named. A passing
 unit test whose subject is a stub is not verification.
 
-## Current Feature 012 checkpoint — PR #158 merged, live run not performed (2026-12-24)
+## Current security checkpoint — local Ollama models must really be local (2026-12-24)
+
+- **Base:** `main` at `37f574e2d00a49cce5c4d9af0a149165cc950158`, the merge of PR #159 (merged 2026-12-24T10:09:28Z). The fix below is a candidate until its pull request is merged. Its CI run IDs are in that pull request.
+- **Issue:** a signed-in Ollama forwards cloud models to ollama.com, even when it is called on `127.0.0.1`. The dashboard writing assistant called its Ollama model "on this computer", but checked only the address. It accepted cloud models and ignored a reported remote host.
+- **`OLLAMA_NO_CLOUD=1` was never enforced by this app.** Ollama reads it, and this app cannot see how the service was started. It stays a recommended second layer.
+- **Affected paths:** assistant chat, specification drafts, AI fit proposals and the local agent's `ollama_inference` job. Product Factory already refused two name endings, but an alias could still send one prompt out.
+- **Fix:** one server-side rule in `ai_earn/ollama_locality.py`, applied by every Ollama caller:
+  1. A cloud or malformed name is refused with no request.
+  2. Ollama is asked about the model by name only (`/api/show`). A remote model, or anything short of local weights, is refused before the prompt is sent.
+  3. An answer that reports a remote host is discarded.
+- **Also fixed:** a refused draft was described as "no structured specification". The API, chat and draft provenance now give the real reason. A cloud model saved earlier is refused, and the owner can still open the settings and replace it.
+
+| Protection | Classification | Boundary |
+|---|---|---|
+| Cloud and malformed names refused before any request | `IMPLEMENTED_AND_VERIFIED` once merged | Decided in this app, so no Ollama is needed to prove it |
+| Alias of a cloud model refused before the prompt is sent | `IMPLEMENTED_NOT_END_TO_END_VERIFIED` | Proven with a loopback stand-in built from Ollama's published source. No real Ollama was contacted |
+| No redirect, proxy, retry or other destination after an error | `IMPLEMENTED_AND_VERIFIED` once merged | Redirects, proxy settings and HTTP errors are tested over real loopback sockets |
+| Dashboard and API explain the refusal | `IMPLEMENTED_AND_VERIFIED` once merged | Real Chromium against the real local server, with the stand-in |
+
+- **Tests:** `tests/test_ollama_locality.py`, 16 tests. Twelve of them fail on the code before this fix; the other four test the new name rules directly.
+- **Limits:** the app trusts what the Ollama service reports. A modified service, or another program on that port, could lie. A model replaced between the check and the prompt is caught only after sending.
+
+## Historical Feature 012 checkpoint — PR #158 merged, live run not performed (2026-12-24)
+
+PR #159 later recorded this checkpoint. Its two rows about Ollama aliases and the dashboard assistant are superseded by the checkpoint above.
 
 - **No live-provider acceptance has occurred.** Feature 012 stays `PARTIALLY_IMPLEMENTED`. Merged code and passing CI do not change that.
 - **Main:** `184ec0747780cfc9a6d1caef4f54b863d0a07d74`, the merge of PR #158 (head `8f5be04fe133c0343ba7ba054724eebaa095d7f7`, merged 2026-12-24T03:03:28Z).
@@ -303,7 +327,7 @@ Schema v38, 38 migrations, 70,372 lines under `ai_earn/`, 132 test modules.
 | Capability | Status | Evidence | Acceptance criterion |
 |---|---|---|---|
 | Provider adapter (mode from instance) | IMPLEMENTED_AND_VERIFIED | `generation/providers.py`; `_LOCAL/_SIMULATED/_EXTERNAL` sets | `generation_mode_for()` never reads provider output |
-| **OllamaProvider (real LLM)** | IMPLEMENTED_AND_VERIFIED | `ai_assistant.py:468-596` — real HTTP `POST /api/chat`, real `prompt_eval_count`/`eval_count`, loopback-only, proxy+redirect disabled, 2 MB cap | Reaches a live Ollama; returns non-empty draft with usage |
+| **OllamaProvider (real LLM)** | IMPLEMENTED_NOT_END_TO_END_VERIFIED (corrected 2026-12-24: no recorded run against a real Ollama) | `ai_assistant.py:468-596` — real HTTP `POST /api/chat`, real `prompt_eval_count`/`eval_count`, loopback-only, proxy+redirect disabled, 2 MB cap | Reaches a live Ollama; returns non-empty draft with usage |
 | **OpenAICompatibleProvider.generate()** | **IMPLEMENTED_AND_VERIFIED** | PR #144 `57e462a`: real `POST /v1/chat/completions`, SSRF-guarded base_url, usage parsed; 18 wire-level tests | No stub path remains |
 | **HostedProvider.generate()** | **BLOCKED** (by design, honest) | PR #144 `57e462a`: refuses explicitly instead of fabricating; no protocol is defined for it | Use `provider='openai'` or `'ollama'` |
 | Live mode enablement | **IMPLEMENTED_AND_VERIFIED** | PR #144 `57e462a`: `AI_EARN_LIVE_AI_APPROVED=1`, checked at construction and call time; unset by default and opens no socket | Approval is explicit and auditable |

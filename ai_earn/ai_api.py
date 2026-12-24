@@ -2,7 +2,7 @@
 from __future__ import annotations
 import secrets
 from urllib.parse import parse_qs
-from .ai_assistant import AIAssistant, AIProviderConfig, AssistantError, IdempotencyConflictError
+from .ai_assistant import AIAssistant, AIProviderConfig, AssistantError, IdempotencyConflictError, ModelNotLocalError
 from .ai_provider_config import AIProviderConfigError, AIProviderConfigs
 from .development_engine import DevelopmentEngine
 from .development_engine.models import DevelopmentEngineError, InvalidTransitionError, ProjectNotFoundError
@@ -345,6 +345,8 @@ class AIWorkspaceAPI:
             return self._error(404, "not_found", "AI route not found.")
         except IdempotencyConflictError as exc:
             return self._error(409, "idempotency_conflict", str(exc))
+        except ModelNotLocalError as exc:
+            return self._error(400, "model_not_local", str(exc))
         except (ValueError, TypeError) as exc:
             return self._error(400, "invalid_request", str(exc))
         except Exception as exc:

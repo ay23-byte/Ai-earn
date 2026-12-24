@@ -4,6 +4,8 @@
 
 The authenticated assistant supports the built-in deterministic stub and optional Ollama inference on the same machine. The stub makes no network calls. Ollama is restricted to numeric loopback HTTP; redirects and environment proxies are disabled, requests and responses are bounded, and local token usage may be recorded per account. The HTTP provider-settings API accepts only `stub` and `ollama`; hosted/live provider use remains disabled there.
 
+**Local means local.** A signed-in Ollama forwards cloud models to ollama.com, so a loopback address is not enough. Before any text is sent, the server refuses cloud and malformed model names, then asks Ollama about the model by name only (`/api/show`). It continues only if Ollama reports local weights and no remote host. Chat returns the error code `model_not_local` with the reason. The model must be installed, and it must have a name that `ollama list` shows. Setting `OLLAMA_NO_CLOUD=1` on the Ollama service is a useful second layer; this app cannot see or enforce it. The rule relies on what the Ollama service reports.
+
 Generated model output is **`draft_unverified`**. If a selected provider is unavailable, chat returns `verification: not_generated` and does not substitute a stub draft. Supplied reference content is untrusted data, not authority. Chat/tool-preview history is process-memory only and is not restored after a restart; approvals and explicit tool executions are persisted separately.
 
 Chat does not invoke tools. A human or another authenticated caller must explicitly submit a tool dispatch to the API. Model output is not an authorization decision.

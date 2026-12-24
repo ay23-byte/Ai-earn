@@ -654,17 +654,18 @@ class SupportTests(unittest.TestCase):
         from ai_earn.ai_assistant import AIProviderConfig, AssistantError, OllamaProvider
 
         reply = {"message": {"content": "x" * 30_000}, "done_reason": "stop"}
+        local = {"details": {"format": "gguf"}}
         provider = OllamaProvider(AIProviderConfig(
             provider="ollama", mode="sandbox", model="m", purpose="generation",
             max_prompt_chars=20_000, max_output_tokens=4096, timeout_seconds=30,
         ))
-        with patch.object(provider, "_request", return_value=reply) as request:
+        with patch.object(provider, "_request", side_effect=[local, reply]) as request:
             result = provider.generate("p" * 12_000)
         self.assertEqual((len(result["output"]), result["usage"], result["truncated"]), (30_000, {}, False))
         self.assertGreaterEqual(request.call_args.args[1]["options"]["num_ctx"], 4096 + 3000)
 
         for field in ("remote_host", "remote_model"):
-            with patch.object(provider, "_request", return_value={**reply, field: "elsewhere"}):
+            with patch.object(provider, "_request", side_effect=[local, {**reply, field: "elsewhere"}]):
                 with self.assertRaisesRegex(AssistantError, "remote service"):
                     provider.generate("p")
 

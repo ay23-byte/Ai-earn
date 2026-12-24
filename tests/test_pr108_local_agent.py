@@ -163,7 +163,7 @@ class TestLocalAgentSandboxing(unittest.TestCase):
                 request_body = json.loads(self.rfile.read(length).decode("utf-8"))
                 self.server.requests.append((self.path, request_body))  # type: ignore[attr-defined]
                 if self.server.response_status == 200:  # type: ignore[attr-defined]
-                    payload = {"model": "llama3.2", "response": "real local response"}
+                    payload = {"model": "llama3.2", "response": "real local response", "details": {"format": "gguf"}}
                 else:
                     payload = {"error": "local model unavailable"}
                 raw = json.dumps(payload).encode("utf-8")
@@ -190,8 +190,9 @@ class TestLocalAgentSandboxing(unittest.TestCase):
                 "ollama_inference", {"model": "llama3.2", "prompt": "Summarize this brief"}
             )
             self.assertEqual(result["response"], "real local response")
-            self.assertEqual(server.requests[0][0], "/api/generate")  # type: ignore[attr-defined]
-            self.assertEqual(server.requests[0][1]["prompt"], "Summarize this brief")  # type: ignore[attr-defined]
+            self.assertEqual(server.requests[1][0], "/api/generate")  # type: ignore[attr-defined]
+            self.assertEqual(server.requests[0], ("/api/show", {"model": "llama3.2"}))  # type: ignore[attr-defined]
+            self.assertEqual(server.requests[1][1]["prompt"], "Summarize this brief")  # type: ignore[attr-defined]
 
             server.response_status = 503  # type: ignore[attr-defined]
             with self.assertRaisesRegex(LocalAgentClientError, "HTTP 503"):
