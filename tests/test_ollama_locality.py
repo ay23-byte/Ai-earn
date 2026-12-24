@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
@@ -357,6 +358,14 @@ class DashboardTests(_OllamaCase, _LiveBase):
                 self.assertEqual(self.ollama.leaked, [])
                 self.assertIn("refused to run this model", shown)
                 self.assertNotIn("from ollama.com", shown)
+
+    def test_a_busy_local_service_is_not_called_unavailable(self) -> None:
+        self.assertEqual(self.save(LOCAL)[0], 200)
+        for path in ("/api/status", "/api/tags"):
+            self.ollama.after = {path: lambda: time.sleep(1.3)}
+            with self.subTest(path=path):
+                _status, body = self.call("POST", "chat", {"prompt": SECRET})
+                self.assertEqual(body["data"]["response"]["output"], "written on this machine")
 
     def test_a_setting_changed_mid_request_does_not_move_the_request(self) -> None:
         """The checks and the prompt use one frozen setting, so they reach one service."""

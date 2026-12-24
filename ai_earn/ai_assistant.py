@@ -704,6 +704,8 @@ class OllamaProvider(ProviderBase):
     """Local Ollama inference over loopback HTTP; outputs remain unverified drafts."""
 
     _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+    #: A stopped service refuses the connection at once; this only bounds a busy one.
+    _AVAILABILITY_TIMEOUT = 5
 
     def __init__(self, config: AIProviderConfig):
         if config.provider != "ollama":
@@ -782,7 +784,7 @@ class OllamaProvider(ProviderBase):
         if refusal is not None:
             return False, refusal
         try:
-            status = self._request("/api/status", timeout=1)
+            status = self._request("/api/status", timeout=self._AVAILABILITY_TIMEOUT)
         except ProviderOutcomeUnknownError:
             return False, None  # not running
         except AssistantError:
@@ -791,7 +793,7 @@ class OllamaProvider(ProviderBase):
         if refusal is not None:
             return False, refusal
         try:
-            models = self._request("/api/tags", timeout=1).get("models")
+            models = self._request("/api/tags", timeout=self._AVAILABILITY_TIMEOUT).get("models")
         except AssistantError:
             return False, None
         for item in models if isinstance(models, list) else []:
@@ -2401,9 +2403,9 @@ class AIAssistant:
         if external_content is not None:
             _external_content(external_content)
         # Check provider availability explicitly; never assume
-        if not self.provider.is_available():
+        info = self.provider.info()
+        if not info.get("available"):
             # A missing local provider must not be described as a successful stub generation.
-            info = self.provider.info()
             if info.get("refusal"):
                 raise ModelNotLocalError(str(info["refusal"]))
             result: dict[str, Any] = {

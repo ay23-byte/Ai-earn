@@ -186,7 +186,7 @@ The scenario has been created only in a disposable local database. The owner sti
 Local run on Linux, Python 3.11, 2026-12-24. No real provider was contacted. Ollama was a loopback stand-in that copies the rules in its published source.
 
 - Full suite: 1,877 run, 1,824 passed, 53 skipped, 0 failed. Skips: 27 need FastAPI, httpx or uvicorn; 17 need real Windows; 9 need PostgreSQL. CI covers these in separate jobs.
-- `tests/test_ollama_locality.py`: 28 run, 28 passed, including real Chromium. On the merged code, the model-replacement test shows chat, draft and fit proposal each forwarding the full text.
+- `tests/test_ollama_locality.py`: 29 run, 29 passed, including real Chromium. The 29th test, and the longer availability limit it covers, were added after the full suite ran. On the merged code, the model-replacement test shows chat, draft and fit proposal each forwarding the full text.
 - Ruff, all three Mypy scopes, compilation, the phase-5 release gate and the security checks pass.
 
 ### Separate provider per request, PR #161
