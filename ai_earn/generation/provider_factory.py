@@ -38,6 +38,7 @@ from ..ai_assistant import (
     StubProvider,
     live_ai_approved,
 )
+from ..ollama_locality import model_name_refusal
 
 __all__ = [
     "PROVIDER_ENV",
@@ -109,14 +110,12 @@ def generation_provider_from_env() -> ProviderBase | None:
     )
 
     if selected == "ollama":
-        # The local service forwards these tags to ollama.com, so consent to a
-        # loopback-only destination would be false. Aliases cannot be seen here;
-        # OllamaProvider also refuses an answer that reports a remote host.
-        if model.lower().endswith((":cloud", "-cloud")):
-            raise ProviderConfigError(
-                f"{MODEL_ENV} names an Ollama cloud model, which would send the specification to ollama.com. "
-                "Choose a model that runs on this machine."
-            )
+        # The local service forwards cloud models to ollama.com, so consent to a
+        # loopback-only destination would be false. An alias cannot be seen here;
+        # OllamaProvider asks the service about it before sending any prompt.
+        refusal = model_name_refusal(model)
+        if refusal is not None:
+            raise ProviderConfigError(f"{MODEL_ENV} was refused. {refusal}")
         try:
             return OllamaProvider(
                 AIProviderConfig(

@@ -112,9 +112,17 @@ class ProviderTransportOutcomeTests(unittest.TestCase):
         provider = OllamaProvider(
             AIProviderConfig(provider="ollama", mode="sandbox", model="selected-model")
         )
-        with patch("ai_earn.ai_assistant._open_local", side_effect=TimeoutError("fixture timeout")):
+        with patch.object(provider, "_require_local_model"), patch(
+            "ai_earn.ai_assistant._open_local", side_effect=TimeoutError("fixture timeout")
+        ):
             with self.assertRaises(ProviderOutcomeUnknownError):
                 provider.generate("synthetic test prompt")
+        # The locality check sends no prompt, so its failure is not ambiguous.
+        with patch("ai_earn.ai_assistant._open_local", side_effect=TimeoutError("fixture timeout")) as opened:
+            with self.assertRaises(AssistantError) as caught:
+                provider.generate("synthetic test prompt")
+        self.assertNotIsInstance(caught.exception, ProviderOutcomeUnknownError)
+        self.assertEqual([call.args[0].selector for call in opened.call_args_list], ["/api/show"])
 
     def test_openai_compatible_transport_timeout_is_outcome_unknown(self) -> None:
         provider = OpenAICompatibleProvider(
@@ -129,7 +137,9 @@ class ProviderTransportOutcomeTests(unittest.TestCase):
             AIProviderConfig(provider="ollama", mode="sandbox", model="selected-model")
         )
         response = HTTPError("http://127.0.0.1:11434/api/chat", 429, "limited", {}, BytesIO(b""))
-        with patch("ai_earn.ai_assistant._open_local", side_effect=response):
+        with patch.object(provider, "_require_local_model"), patch(
+            "ai_earn.ai_assistant._open_local", side_effect=response
+        ):
             with self.assertRaises(AssistantError) as caught:
                 provider.generate("synthetic test prompt")
         self.assertNotIsInstance(caught.exception, ProviderOutcomeUnknownError)

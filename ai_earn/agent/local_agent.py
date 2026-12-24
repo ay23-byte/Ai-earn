@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request
 
 from ..connectors.safe_http import open_request
+from ..ollama_locality import NOT_SENT, answer_refusal, model_name_refusal, show_refusal
 from .agent_hub import LocalAgentAuthError, LocalAgentConflictError, LocalAgentError
 
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
@@ -33,6 +34,8 @@ _MAX_READ_BYTES = 32 * 1024
 _MAX_LIST_ENTRIES = 200
 _MAX_PROMPT_CHARS = 8192
 _MAX_OLLAMA_RESPONSE_BYTES = 65_536
+# Model details include the licence and template texts.
+_MAX_OLLAMA_SHOW_BYTES = 2 * 1024 * 1024
 _MAX_CLOUD_RESPONSE_BYTES = 262_144
 
 
@@ -331,41 +334,61 @@ class LocalAgentExecutor:
     def _run_ollama(self, payload: dict[str, Any]) -> dict[str, Any]:
         model = str(payload.get("model") or "llama3.2").strip()
         prompt = str(payload.get("prompt") or "")
-        if not model or len(model) > 128 or any(ord(c) < 32 for c in model):
-            raise LocalAgentClientError("Invalid Ollama model.")
+        refusal = model_name_refusal(model)
+        if refusal is not None:
+            raise LocalAgentClientError(refusal)
         if not prompt or len(prompt) > _MAX_PROMPT_CHARS:
             raise LocalAgentClientError("Prompt must be 1..8192 characters.")
         req_body = {"model": model, "prompt": prompt, "stream": False}
         if self._ollama_caller is not None:
             resp = self._ollama_caller(self._ollama_url, req_body)
         else:
-            req = Request(
-                f"{self._ollama_url}/api/generate",
-                data=json.dumps(req_body).encode("utf-8"),
-                method="POST",
-                headers={"Content-Type": "application/json"},
-            )
+            # Ask where the model runs, by name only, before the prompt leaves.
             try:
-                with open_request(req, timeout=30, allow_loopback=True) as http_resp:
-                    status = http_resp.getcode()
-                    raw = http_resp.read(_MAX_OLLAMA_RESPONSE_BYTES + 1)
-            except Exception as exc:
-                raise LocalAgentClientError("Ollama request failed.") from exc
-            if type(status) is not int or not 200 <= status < 300:
-                raise LocalAgentClientError(f"Ollama returned HTTP {status}.")
-            if len(raw) > _MAX_OLLAMA_RESPONSE_BYTES:
-                raise LocalAgentClientError("Ollama response exceeded the size limit.")
-            try:
-                resp = json.loads(raw.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                raise LocalAgentClientError("Ollama returned invalid JSON.") from exc
+                shown = self._post_ollama("/api/show", {"model": model}, limit=_MAX_OLLAMA_SHOW_BYTES)
+            except LocalAgentClientError as exc:
+                raise LocalAgentClientError(
+                    f"Could not confirm that the Ollama model runs on this computer. {NOT_SENT} {exc}"
+                ) from exc
+            refusal = show_refusal(shown)
+            if refusal is not None:
+                raise LocalAgentClientError(refusal)
+            resp = self._post_ollama("/api/generate", req_body, limit=_MAX_OLLAMA_RESPONSE_BYTES)
         if not isinstance(resp, dict):
             raise LocalAgentClientError("Ollama returned an invalid response object.")
+        refusal = answer_refusal(resp)
+        if refusal is not None:
+            raise LocalAgentClientError(refusal)
         response_text = resp.get("response")
         if not isinstance(response_text, str) or not response_text.strip():
             raise LocalAgentClientError("Ollama returned no response text.")
         text = response_text[:_MAX_READ_BYTES]
         return {"model": str(resp.get("model") or model), "response": text}
+
+    def _post_ollama(self, path: str, body: dict[str, Any], *, limit: int) -> dict[str, Any]:
+        req = Request(
+            f"{self._ollama_url}{path}",
+            data=json.dumps(body).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with open_request(req, timeout=30, allow_loopback=True) as http_resp:
+                status = http_resp.getcode()
+                raw = http_resp.read(limit + 1)
+        except Exception as exc:
+            raise LocalAgentClientError("Ollama request failed.") from exc
+        if type(status) is not int or not 200 <= status < 300:
+            raise LocalAgentClientError(f"Ollama returned HTTP {status}.")
+        if len(raw) > limit:
+            raise LocalAgentClientError("Ollama response exceeded the size limit.")
+        try:
+            resp = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise LocalAgentClientError("Ollama returned invalid JSON.") from exc
+        if not isinstance(resp, dict):
+            raise LocalAgentClientError("Ollama returned an invalid response object.")
+        return resp
 
     def _run_approved_tool(self, payload: dict[str, Any]) -> dict[str, Any]:
         tool = str(payload.get("tool") or "").strip()

@@ -356,6 +356,7 @@ class AIAssistantTests(unittest.TestCase):
             "ai_earn.ai_assistant._open_local",
             side_effect=[
                 FakeResponse({"models": [{"name": "qwen3.5:4b"}]}),
+                FakeResponse({"details": {"format": "gguf"}}),
                 FakeResponse({
                     "message": {"content": "A useful proposal draft."},
                     "prompt_eval_count": 12,
@@ -371,7 +372,7 @@ class AIAssistantTests(unittest.TestCase):
         self.assertEqual(result["output"], "A useful proposal draft.")
         self.assertEqual(result["verification"], "draft_unverified")
         self.assertEqual(result["usage"], {"prompt_tokens": 12, "completion_tokens": 7})
-        payload = json.loads(request.call_args_list[1].args[0].data.decode("utf-8"))
+        payload = json.loads(request.call_args_list[2].args[0].data.decode("utf-8"))
         self.assertFalse(payload["stream"])
         self.assertEqual(payload["options"]["num_predict"], 1024)
         self.assertIn("untrusted data", payload["messages"][0]["content"])

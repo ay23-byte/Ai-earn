@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 from .auth import AuthService
 from .json_utils import exact_int
+from .ollama_locality import model_name_refusal
 from .opportunity_drafts import DraftError, _digest, _key
 from .state_authorization import _authorized_transaction
 from .state_storage import LATEST_SCHEMA_VERSION, StateStorage, StateStorageError
@@ -85,6 +86,9 @@ class AIProviderConfigs:
                 raise AIProviderConfigError("Ollama must use a plain HTTP loopback endpoint.")
             if api_key is not None:
                 raise AIProviderConfigError("Ollama does not accept an API key.")
+            refusal = model_name_refusal(model)
+            if refusal is not None:
+                raise AIProviderConfigError(refusal)
         key_hash = None
         if api_key is not None:
             raw = api_key.encode("utf-8") if isinstance(api_key, str) else api_key

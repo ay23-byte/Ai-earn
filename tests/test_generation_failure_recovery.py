@@ -216,6 +216,12 @@ class _Trickle(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         self.rfile.read(int(self.headers["Content-Length"]))
         self.send_response(200)
+        if self.path == "/api/show":  # the locality check answers promptly; generation trickles
+            shown = b'{"details": {"format": "gguf"}}'
+            self.send_header("Content-Length", str(len(shown)))
+            self.end_headers()
+            self.wfile.write(shown)
+            return
         self.send_header("Content-Length", "1000")
         self.end_headers()
         try:

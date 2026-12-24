@@ -1745,7 +1745,8 @@ async function refreshAiWorkspace(showErrors) {
     ]);
     const p = status.provider || {};
     setText("aiProviderInfo", (p.provider || "unknown") + " · " + (p.mode || "") + " · " + (p.model || ""));
-    setText("aiProviderStatus", status.provider_available ? "Available" : "Unavailable");
+    setText("aiProviderStatus", p.refusal ? "Refused: not a local model" : (status.provider_available ? "Available" : "Unavailable"));
+    setText("aiProviderConfigNote", p.refusal || "Ollama requests are restricted to a loopback HTTP endpoint. Model output is always an unverified draft.");
     const providerForm = $("aiProviderForm"), providerConfig = status.provider_config || {};
     if (providerForm && !providerForm.dataset.loaded) {
       const provider = $("aiProviderSelect"), model = $("aiProviderModel"), endpoint = $("aiProviderBaseUrl");
@@ -1845,11 +1846,12 @@ function initAiWorkspace() {
       const provider = $("aiProviderSelect").value, model = $("aiProviderModel").value.trim(), base_url = provider === "ollama" ? $("aiProviderBaseUrl").value.trim() : "";
       if (!model) { showToast("Enter a model name.", "error"); return; }
       try {
-        await aiPost("/api/v1/ai/provider", { provider, model, base_url });
+        const saved = await aiPost("/api/v1/ai/provider", { provider, model, base_url });
         providerForm.dataset.loaded = "";
-        showToast("Local AI provider settings saved.", "success");
+        const refusal = saved.provider && saved.provider.refusal;
+        showToast(refusal || "Local AI provider settings saved.", refusal ? "error" : "success");
         await refreshAiWorkspace(false);
-      } catch (err) { showToast(err.message, "error"); }
+      } catch (err) { setText("aiProviderConfigNote", "Not saved. " + err.message); showToast(err.message, "error"); }
     });
   }
   const providerSelect = $("aiProviderSelect"), providerModel = $("aiProviderModel");

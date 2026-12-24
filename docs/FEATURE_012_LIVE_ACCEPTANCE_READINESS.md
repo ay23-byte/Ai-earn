@@ -6,7 +6,8 @@ This document succeeds [`FEATURE_012_POST_PR155_AUDIT.md`](FEATURE_012_POST_PR15
 
 ## Baseline
 
-- `main` at `184ec0747780cfc9a6d1caef4f54b863d0a07d74`, the merge commit of PR #158 (head `8f5be04fe133c0343ba7ba054724eebaa095d7f7`, merged 2026-12-24T03:03:28Z).
+- `main` is at `37f574e2d00a49cce5c4d9af0a149165cc950158`, the merge of PR #159, which changed only documentation.
+- The code evidence below was taken at `184ec0747780cfc9a6d1caef4f54b863d0a07d74`, the merge commit of PR #158 (head `8f5be04fe133c0343ba7ba054724eebaa095d7f7`, merged 2026-12-24T03:03:28Z).
 - PR #158 head CI: Python `51395396241` and `51395390923`, Cloud Staging `51395396142` and `51395390901`, all successful.
 - Post-merge `main` CI: Python run `51496924492` succeeded on 2026-12-24 at 05:44 UTC, first attempt, 6/6 jobs: Linux 3.11 (`159145944293`), Linux 3.13 (`159145944807`), Windows 3.11 (`159145944499`), Windows 3.13 (`159145944470`), Cloud API/S3/Worker (`159145944609`) and PostgreSQL 16/RLS (`159145944776`). Cloud Staging run `51496924503` succeeded: non-root image and dependency audit `159145943653` and Compose smoke test `159146270208` passed. Its deploy hook `159146918764` was skipped because it needs a manual dispatch, so nothing was deployed. No job failed or was cancelled.
 - A successful merge and CI run is not live acceptance.
@@ -47,6 +48,14 @@ Three more gaps were found after PR #157 merged. PR #158 fixed them and is merge
 | A signed-in local Ollama forwards `:cloud` and `-cloud` models to ollama.com, although the disclosure promised a loopback-only destination | Those names are refused before sign-in. An answer that reports `remote_host` or `remote_model` stops the run |
 | The time limit silently defaulted to 30 seconds, which a slow local model can exceed. A timeout ends the run as `outcome_unknown` | `AI_EARN_GENERATION_TIMEOUT_SECONDS` must be set for the acceptance command. The disclosure screen shows it, and the consented configuration hash covers it. The consent text does not state it |
 
+One more gap was recorded by PR #159 and is fixed in the change after it:
+
+| Gap found | Change |
+|---|---|
+| An alias of a cloud model was recognised only from its answer, after one prompt had left. The dashboard writing assistant and the local agent had no check at all | Every Ollama caller first asks Ollama about the model, by name only, and sends the prompt only if it has local weights. The rule is in `ai_earn/ollama_locality.py`; `tests/test_ollama_locality.py` proves it with a stand-in |
+
+The check adds one small request to Ollama before each provider call. It carries no specification text and does not count towards the 12-call limit.
+
 No migration, second consent system, queue or evidence store was added.
 
 ## Runner security assessment
@@ -61,7 +70,7 @@ No migration, second consent system, queue or evidence store was added.
 | Replay | A call that started is never resent. Job delivery stays at-least-once |
 | Evidence | Each attempt is tied to a provider response, its hash and the stored artifact. Chromium must be served that same artifact |
 | Isolation | The runner claims only its own job, and every read is scoped to the owner |
-| Outside the runner | The dashboard writing assistant has no cloud-model check (`NOT_IMPLEMENTED`). It accepts a `:cloud` model and ignores a reported remote host, although the screen says the model is on this computer. The runner never uses it. Set `OLLAMA_NO_CLOUD=1` on the service |
+| Outside the runner | The dashboard writing assistant and the local agent now use the same Ollama check as the runner. The runner never uses either of them |
 
 ### Do the known limitations block a first owner-operated run?
 
@@ -70,7 +79,7 @@ No migration, second consent system, queue or evidence store was added.
 | Local SQLite only | No | The proof covers one owner on one machine. It says nothing about the PostgreSQL or hosted deployment |
 | Provider and model identity not attested | No | The report shows what was configured, not proof of which model answered. The owner has to confirm that |
 | Evidence can be altered by the person running the machine | No | It is good enough for the owner's own decision. It would not convince an outside auditor |
-| An Ollama alias can hide a cloud model until it answers | No, if `OLLAMA_NO_CLOUD=1` is set on the Ollama service | Without that setting, one prompt could leave the machine before the run stops |
+| The app relies on Ollama to report where a model runs | No. Set `OLLAMA_NO_CLOUD=1` as a second layer | An alias is refused before the prompt is sent. A modified Ollama, or a model replaced between the check and the prompt, could still send one prompt out |
 | The sandbox needs Linux with unprivileged user namespaces | Yes, on any other host | The runner refuses before contacting a provider |
 
 ## Requirement matrix
@@ -166,6 +175,15 @@ No business facts have been supplied, so five items stay marked `[OWNER REVIEW R
 The scenario has been created only in a disposable local database. The owner still has to create it in their own.
 
 ## Verification record
+
+### Local-model check, after PR #159
+
+Local run on Linux, Python 3.11, 2026-12-24. No real provider was contacted.
+
+- Full suite: 1,865 run, 53 skipped, 1 error. The error was a timeout test whose fake server also delayed the new check. The fixture now answers the check; its assertions are unchanged. That module and every other changed test module then passed. The full suite was not repeated locally.
+- Skips: 27 need FastAPI, httpx or uvicorn; 17 need real Windows; 9 need PostgreSQL. CI covers these in separate jobs.
+- `tests/test_ollama_locality.py`: 16 run, 16 passed, including real Chromium.
+- Ruff, all three Mypy scopes, the phase-5 release gate and the security checks pass.
 
 ### After PR #158 merged
 

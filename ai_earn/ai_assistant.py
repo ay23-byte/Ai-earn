@@ -37,6 +37,7 @@ from .auth import AccessDenied, AuthService
 from .connectors.safe_http import open_request
 from .development_engine import DevelopmentEngine, DevelopmentToolAdapter
 from .development_engine.models import DevelopmentEngineError
+from .ollama_locality import NOT_SENT, answer_refusal, listed_refusal, model_name_refusal, show_refusal
 from .opportunity_drafts import _digest as _base_digest, _key, _record_id
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
@@ -108,6 +109,10 @@ class AssistantError(Exception):
 
 class ProviderOutcomeUnknownError(AssistantError):
     """Transport failed after dispatch may have reached the configured provider."""
+
+
+class ModelNotLocalError(AssistantError):
+    """A model promised as local is, or cannot be shown not to be, a remote one."""
 
 
 class ApprovalError(Exception):
@@ -697,6 +702,7 @@ class OllamaProvider(ProviderBase):
         if config.provider != "ollama":
             raise AssistantError("OllamaProvider requires provider='ollama'")
         self.config = config
+        self._refusal = model_name_refusal(config.model)
 
     def _base_url(self) -> str:
         endpoint = self.config.base_url or "http://127.0.0.1:11434"
@@ -754,19 +760,45 @@ class OllamaProvider(ProviderBase):
             raise AssistantError("Local Ollama returned an invalid response.")
         return decoded
 
-    def is_available(self) -> bool:
+    def _listed(self) -> tuple[bool, str | None]:
+        """Whether the model is installed and local, and why it is refused if not."""
+        refusal = model_name_refusal(self.config.model)
+        if refusal is not None:
+            return False, refusal
         try:
-            response = self._request("/api/tags", timeout=1)
-            models = response.get("models")
-            if not isinstance(models, list):
-                return False
-            return any(
-                isinstance(item, dict)
-                and self.config.model in {item.get("name"), item.get("model")}
-                for item in models
-            )
+            models = self._request("/api/tags", timeout=1).get("models")
         except AssistantError:
-            return False
+            return False, None
+        for item in models if isinstance(models, list) else []:
+            if isinstance(item, dict) and self.config.model in {item.get("name"), item.get("model")}:
+                refusal = listed_refusal(item)
+                return refusal is None, refusal
+        return False, None
+
+    def is_available(self) -> bool:
+        available, self._refusal = self._listed()
+        return available
+
+    def _require_local_model(self) -> None:
+        """Establish where the model runs before any prompt content is sent.
+
+        Only the model name goes out here. Every failure stops the request; none
+        falls through to generation or to another destination.
+        """
+        refusal = model_name_refusal(self.config.model)
+        if refusal is None:
+            try:
+                shown = self._request(
+                    "/api/show", {"model": self.config.model}, timeout=min(10, self.config.timeout_seconds)
+                )
+            except AssistantError as exc:
+                # Not an unknown outcome: no prompt has been sent yet.
+                raise AssistantError(
+                    f"Could not confirm that the Ollama model runs on this computer. {NOT_SENT} {exc}"
+                ) from exc
+            refusal = show_refusal(shown)
+        if refusal is not None:
+            raise ModelNotLocalError(refusal)
 
     def info(self) -> dict:
         available = self.is_available()
@@ -777,6 +809,7 @@ class OllamaProvider(ProviderBase):
             "available": available,
             "verification": "draft_unverified" if available else "not_available",
             "network_scope": "loopback_only",
+            "refusal": self._refusal,
         }
 
     def generate(self, prompt: str, *, external_content: str | None = None, **kwargs) -> dict:
@@ -813,6 +846,7 @@ class OllamaProvider(ProviderBase):
             input_chars = sum(len(str(item["content"])) for item in messages)
             needed = input_chars // 3 + self.config.max_output_tokens + 256
             options["num_ctx"] = max(4096, -(-needed // 1024) * 1024)
+        self._require_local_model()
         response = self._request(
             "/api/chat",
             {
@@ -822,8 +856,9 @@ class OllamaProvider(ProviderBase):
                 "options": options,
             },
         )
-        if generation and (response.get("remote_host") or response.get("remote_model")):
-            raise AssistantError("Ollama passed this request to a remote service, not a model on this machine.")
+        refusal = answer_refusal(response)
+        if refusal is not None:
+            raise ModelNotLocalError(refusal)
         message = response.get("message")
         output = message.get("content") if isinstance(message, dict) else None
         output_limit = MAX_GENERATION_OUTPUT_CHARS if self.config.purpose == "generation" else 20_000
@@ -2352,6 +2387,8 @@ class AIAssistant:
         if not self.provider.is_available():
             # A missing local provider must not be described as a successful stub generation.
             info = self.provider.info()
+            if info.get("refusal"):
+                raise ModelNotLocalError(str(info["refusal"]))
             result: dict[str, Any] = {
                 "output": f"Provider {self.config.provider} is unavailable in {self.config.mode} (model={self.config.model}). Start the local provider or select the built-in stub.",
                 "model": self.config.model,
