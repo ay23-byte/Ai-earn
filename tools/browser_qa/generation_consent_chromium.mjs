@@ -39,7 +39,8 @@ async function launch() {
   const executablePath = await chromium.executablePath();
   useBundledFonts();
   const forbidden = new Set(["--disable-web-security", "--allow-running-insecure-content"]);
-  const args = chromium.args.filter((arg) => !forbidden.has(arg));
+  // Without a GPU, painting the dashboard's effects through WebGL freezes the browser for seconds.
+  const args = [...chromium.args.filter((arg) => !forbidden.has(arg)), "--disable-gpu"];
   return puppeteer.launch({ args, executablePath, headless: true, timeout: 30_000 });
 }
 

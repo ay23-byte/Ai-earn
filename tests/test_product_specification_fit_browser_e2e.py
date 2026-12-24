@@ -104,7 +104,7 @@ class _HTTPClient:
             })
             self._counter += 1
             headers["Idempotency-Key"] = f"spec-fit-{self.username}-{self._counter:04d}"
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
         try:
             conn.request(method, path, body=body, headers=headers)
             response = conn.getresponse()
@@ -357,7 +357,7 @@ class ProductSpecificationFitBrowserE2ETests(unittest.TestCase):
         return json.loads(result_lines[0][len(marker):]), download_dir
 
     def _package_download_response(self, job_id: str) -> tuple[int, bytes, dict[str, str]]:
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
         try:
             connection.request(
                 "GET",

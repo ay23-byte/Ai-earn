@@ -161,6 +161,23 @@ jobs:
           if-no-files-found: ignore
           retention-days: 2
 
+      # Push runs have no pull request to comment on, so name the failures on the run itself.
+      - name: Name failing tests on the run
+        if: failure() && hashFiles('unittest.log') != ''
+        shell: bash
+        run: |
+          python - <<'PY'
+          import re
+          from pathlib import Path
+
+          log = Path("unittest.log").read_text(encoding="utf-8", errors="replace")
+          blocks = re.findall(r"^((?:FAIL|ERROR): .*?)(?=^={70}|^Ran \d+ tests|\Z)", log, re.M | re.S)
+          for block in blocks[:10]:
+              text = block if len(block) <= 3000 else block[:600] + "\n...\n" + block[-2300:]
+              text = text.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+              print(f"::error title=Unit test failure::{text}")
+          PY
+
       - name: Report failures to PR (bypass blob)
         if: failure() && github.event_name == 'pull_request'
         shell: bash

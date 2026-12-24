@@ -6,9 +6,11 @@ This document succeeds [`FEATURE_012_POST_PR155_AUDIT.md`](FEATURE_012_POST_PR15
 
 ## Baseline
 
-- `main` at `3d559b4e16fbc69ba678809a5bbf10ac11bcbce0`, the merge commit of PR #156 (head `56196f2357630725aed3bed3dce880654306ae65`, merged 2026-12-22).
-- PR #156 head CI: Python `51056555205` and `51056544257`, Cloud Staging `51056555180` and `51056544266`, all successful.
-- Post-merge `main` CI: Python `51123851088` (6/6 jobs) and Cloud Staging `51123851345`, both successful. The staging deploy-hook job was skipped.
+- `main` at `2bbc3c912da0493d9adf85b794375674d40af005`, the merge commit of PR #157 (head `6ab5cad5df718749089d1dc84ac48e640caab3bd`, merged 2026-12-23T10:34:12Z).
+- PR #157 head CI: Python `51304279643` and `51304263642` (6/6 jobs each: Windows and Linux on 3.11 and 3.13, PostgreSQL 16/RLS, Cloud API/S3/Worker), Cloud Staging `51304279506` and `51304263628`. All successful.
+- Post-merge `main` CI: Python `51310690273` (6/6 jobs) and Cloud Staging `51310690046`, both successful.
+- The staging deploy-hook job was skipped in all three Cloud Staging runs. It runs only on a manual dispatch with `deploy_staging` set.
+- A successful merge and CI run is not live acceptance.
 - Whether the earlier deploy hook on run `50975987408` (PR #155) reached a remote service is unverified. The owner should check the staging host's history.
 
 ## What was missing and is now in place
@@ -31,11 +33,42 @@ This document succeeds [`FEATURE_012_POST_PR155_AUDIT.md`](FEATURE_012_POST_PR15
 | After a page reload the dashboard no longer offered to revoke a waiting run | It finds the active run and offers revocation |
 | A repair refusal left no reason | The reason is appended to the failed attempt's `detail`. Its outcome and stored snapshot do not change |
 
+Three more gaps were found after PR #157 merged and are fixed in the follow-up change:
+
+| Gap found | Change |
+|---|---|
+| `prepare-scenario` sent a drafting prompt to the writing assistant saved in the dashboard, if one was set. That can be a paid provider, and it happened with no disclosure | The command detaches the assistant while it creates the draft. `test_preparing_the_scenario_never_asks_the_saved_assistant_provider` failed before the change and passes after it |
+| A signed-in local Ollama forwards `:cloud` and `-cloud` models to ollama.com, although the disclosure promised a loopback-only destination | Those names are refused before sign-in. An answer that reports `remote_host` or `remote_model` stops the run |
+| The time limit silently defaulted to 30 seconds, which a slow local model can exceed. A timeout ends the run as `outcome_unknown` | `AI_EARN_GENERATION_TIMEOUT_SECONDS` must be set, and the disclosure screen shows it |
+
 No migration, second consent system, queue or evidence store was added.
+
+## Runner security assessment
+
+| Property | Finding |
+|---|---|
+| Owner authentication | Every command needs a terminal and a password. Other owners get nothing |
+| Disclosure and binding | The typed phrase contains the disclosure hash. The grant binds the revision, provider, model, configuration and disclosure text. Any change makes it stale |
+| `--approve-live` alone | Cannot authorize. The phrase is still required |
+| Revocation | Checked in the same transaction that records each call. A request already sent cannot be recalled |
+| Budget | 12 calls, counted before sending, including calls with an unknown outcome |
+| Replay | A call that started is never resent. Job delivery stays at-least-once |
+| Evidence | Each attempt is tied to a provider response, its hash and the stored artifact. Chromium must be served that same artifact |
+| Isolation | The runner claims only its own job, and every read is scoped to the owner |
+
+### Do the known limitations block a first owner-operated run?
+
+| Limitation | Blocks it? | Effect |
+|---|---|---|
+| Local SQLite only | No | The proof covers one owner on one machine. It says nothing about the PostgreSQL or hosted deployment |
+| Provider and model identity not attested | No | The report shows what was configured, not proof of which model answered. The owner has to confirm that |
+| Evidence can be altered by the person running the machine | No | It is good enough for the owner's own decision. It would not convince an outside auditor |
+| An Ollama alias can hide a cloud model until it answers | No, if `OLLAMA_NO_CLOUD=1` is set on the Ollama service | Without that setting, one prompt could leave the machine before the run stops |
+| The sandbox needs Linux with unprivileged user namespaces | Yes, on any other host | The runner refuses before contacting a provider |
 
 ## Requirement matrix
 
-`IMPLEMENTED_AND_VERIFIED` needs merged code with evidence. The new code is not merged, so it is classed `IMPLEMENTED_NOT_END_TO_END_VERIFIED` at most. "Live" is `tests/test_generation_live_acceptance.py`.
+`IMPLEMENTED_AND_VERIFIED` needs merged code whose acceptance criterion has been demonstrated. The runner is merged, but no real provider has gone through it, so its rows stay `IMPLEMENTED_NOT_END_TO_END_VERIFIED`. "Live" is `tests/test_generation_live_acceptance.py`.
 
 | # | Requirement | Classification | Source | Tests | Needed for end-to-end proof |
 |---|---|---|---|---|---|
@@ -66,18 +99,44 @@ Run this on a Linux machine that allows unprivileged user namespaces and has Nod
    | `AI_EARN_GENERATION_MODEL` | exact tag you already installed | exact model you approved |
    | `AI_EARN_GENERATION_BASE_URL` | `http://127.0.0.1:11434` | the approved endpoint |
    | `AI_EARN_GENERATION_MAX_OUTPUT_TOKENS` | required, 256–8192 | required, 256–8192 |
-   | `AI_EARN_GENERATION_TIMEOUT_SECONDS` | optional, 1–600 | optional, 1–600 |
+   | `AI_EARN_GENERATION_TIMEOUT_SECONDS` | required, 1–600 | required, 1–600 |
    | `AI_EARN_LIVE_AI_APPROVED` | leave unset | `1` |
    | `AI_EARN_LIVE_AI_API_KEY` | leave unset | load from your secret manager |
 
    A one-page site has to fit in one response, so 1024 output tokens is probably too few. A response cut at the limit fails the run and is not resent.
-4. `python -m ai_earn generation prepare-scenario` creates a draft. In the app, review it, approve it and acknowledge its fit.
+4. `python -m ai_earn generation prepare-scenario` creates a draft and contacts nobody. In the app, review it, approve it and acknowledge its fit. Do not use "regenerate": that does ask the saved writing assistant, and the changed text would no longer match the scenario.
 5. `python -m ai_earn generation accept-live --specification <id>` prints the disclosure and contacts nobody.
 6. Add `--approve-live` to be asked for the exact confirmation phrase. This is the step that contacts the provider. Expect two calls, or up to four with repairs. The hard limit is 12.
 7. `python -m ai_earn generation live-report --generation <id> --export <new directory>` exports the report, screenshots and source.
 8. `python -m ai_earn generation live-review --generation <id>` records your decision. It does not approve a release, publish or deploy.
 
 After an interruption or timeout, run `live-verify --generation <id>`. It never calls the provider. Do not authorize a second run until you have checked whether the first one was charged.
+
+### Before choosing Local Ollama
+
+Ollama is the first candidate because it needs no key or payment. It has not been contacted, and no model is assumed to be installed.
+
+- **Address:** plain HTTP to a loopback IP address only, with no path or credentials. The app, runner and Ollama must share one loopback. If you use WSL, that means running Ollama inside the same WSL system. WSL has not been tested.
+- **Authentication:** none. Any program on the machine can use the Ollama port, so do not expose it to a network.
+- **Data sent:** the approved specification and generation instructions. A repair also sends one source file and redacted build or test errors.
+- **Cloud features:** set `OLLAMA_NO_CLOUD=1` for the Ollama service and restart it. [Ollama's FAQ](https://github.com/ollama/ollama/blob/main/docs/faq.mdx) also gives `"disable_ollama_cloud": true` in `~/.ollama/server.json`.
+- **Speed:** each answer must finish within the time limit, including model loading. Filling 8192 tokens in 600 seconds needs about 14 tokens per second; 4096 needs about 7.
+- **Memory:** the first request asks for a context of about 11,300 tokens at an 8192 output cap, or about 7,200 at 4096. Later requests can reach about 15,400 or 11,300. Check that your model supports that and fits in memory. This was calculated from the code, not measured.
+- **Storage:** Ollama keeps the model. This app keeps two databases at the paths you set, plus the generated source and screenshots under `AI_EARN_ARTIFACTS_DIR` (default `~/.ai_earn/artifacts`).
+
+### Stopping or recovering a run
+
+- **Before authorizing:** type anything other than the phrase.
+- **While it runs:** start `python -m ai_earn serve` in a second terminal with the same database and artifact settings, open the specification and revoke. No further call starts. A request already sent cannot be recalled.
+- **After Ctrl-C, a crash or a timeout:** wait two minutes, then run `live-verify --generation <id>`. It records an unanswered request as `outcome_unknown` and never sends it again. A new attempt needs a new authorization.
+
+## Owner decisions
+
+1. Review and merge the follow-up change, or stop here. The run should use the merged commit.
+2. Choose the Linux machine and accept the placeholders, or supply the five facts for a new scenario version.
+3. Choose the exact local model and accept its licence.
+4. Set the output cap and time limit.
+5. After reading the disclosure on your own screen, authorize one run or refuse it.
 
 ## Results a run can report
 
@@ -91,7 +150,32 @@ After an interruption or timeout, run `live-verify --generation <id>`. It never 
 - The checks for invented prices, contacts and claims match concrete patterns only. The owner must still read the page.
 - The scenario uses labelled placeholders where owner facts are missing. The result is a review draft, not a finished site.
 
+## Scenario status
+
+`ai_earn/generation/acceptance/digital_services_website.json`, version 1, is ready. It asks for hero, services, pricing, about and contact sections, accessible navigation and layouts for phone and desktop. It has no payments, tracking, email, SMS, external requests or publishing.
+
+No business facts have been supplied, so five items stay marked `[OWNER REVIEW REQUIRED: ...]`: business name, service scope, prices, company background and contact details. The runner compares the approved revision with this file. Real facts therefore go into the file as a new version, not into the app.
+
+The scenario has been created only in a disposable local database. The owner still has to create it in their own.
+
 ## Verification record
+
+### After PR #157 merged
+
+Local run on Linux, Python 3.11.2, 2026-12-23. No real provider was contacted.
+
+- `python -m unittest discover -v`: 1,849 run, 1,796 passed, 53 skipped, 0 failed. Skips: 27 need FastAPI, httpx or uvicorn; 17 need real Windows; 9 need PostgreSQL.
+- Every connection and name lookup made by the suite's Python processes was logged. All 804 connections went to `127.0.0.1`, none to Ollama's port 11434. Eight other host names were looked up without a connection; none is an AI service. Processes that replace `PYTHONPATH`, and Chromium itself, are not in that log.
+- The test workflow has no AI key or provider setting.
+- **Owner-path rehearsal** in a namespace with no external network, using a disposable database, a real terminal session and a placeholder model name:
+  - `prepare-scenario` created the draft.
+  - `accept-live` refused the unapproved draft. After approval in the disposable database it printed the full disclosure.
+  - `--approve-live` with a wrong phrase stopped.
+  - A missing model, output cap or time limit, a `:cloud` model, and piped input were each refused.
+  - It made no connection attempts and left no generation, consent or provider event.
+- Ruff, all three Mypy scopes, the phase-5 release gate and the security check pass.
+
+### PR #157
 
 Local run on Linux, Python 3.11.2, Node 22, 2026-12-23:
 

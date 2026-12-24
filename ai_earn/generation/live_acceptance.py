@@ -41,7 +41,7 @@ from .provider_events import (
     candidate_authoring_call,
     list_provider_events,
 )
-from .provider_factory import MODEL_ENV, OUTPUT_TOKENS_ENV, generation_provider_from_env
+from .provider_factory import MODEL_ENV, OUTPUT_TOKENS_ENV, TIMEOUT_ENV, generation_provider_from_env
 from .transactions import owner_transaction
 
 REPORT_SCHEMA = "feature-012-live-acceptance/1"
@@ -124,13 +124,20 @@ def prepare_scenario(api: Any, token: str, scenario: Mapping[str, Any]) -> dict[
         operation_key=f"acceptance-product-{run}",
     )
     engine = api.product_specifications
-    draft = engine.create(
-        token,
-        idea=scenario["idea"],
-        product_type=scenario["product_type"],
-        product_id=product_id,
-        operation_key=f"acceptance-spec-{run}",
-    )
+    # New drafts normally ask the writing assistant saved in the dashboard, which can
+    # be a real and billable provider. The scenario is a fixed file, so nothing is asked.
+    assistant = engine._draft_generator
+    engine.set_draft_generator(None)
+    try:
+        draft = engine.create(
+            token,
+            idea=scenario["idea"],
+            product_type=scenario["product_type"],
+            product_id=product_id,
+            operation_key=f"acceptance-spec-{run}",
+        )
+    finally:
+        engine.set_draft_generator(assistant)
     return engine.patch(
         token,
         draft["id"],
@@ -168,9 +175,9 @@ def clean_code_sha(root: Path = _ROOT) -> str:
 
 def require_live_provider(environ: Mapping[str, str]) -> Any:
     """Build the configured provider without contacting it; refuse implicit choices."""
-    for name in (MODEL_ENV, OUTPUT_TOKENS_ENV):
+    for name in (MODEL_ENV, OUTPUT_TOKENS_ENV, TIMEOUT_ENV):
         if not environ.get(name, "").strip():
-            raise LiveAcceptanceError(f"{name} must be set explicitly. No model or output cap is chosen for you.")
+            raise LiveAcceptanceError(f"{name} must be set explicitly. No model or limit is chosen for you.")
     provider = generation_provider_from_env()
     if type(provider) not in {OllamaProvider, OpenAICompatibleProvider}:
         raise LiveAcceptanceError("Live acceptance needs a configured ollama or openai provider, not a stub.")
@@ -263,6 +270,10 @@ class LiveAcceptance:
         self._browser = browser
         self._clock = clock
         self._store = self._api.artifact_store
+
+    @property
+    def call_timeout_seconds(self) -> int:
+        return int(self._server.generation_provider.config.timeout_seconds)
 
     def use_token(self, token: str) -> None:
         """Continue after a new login. A different owner can never take over a run."""

@@ -211,7 +211,7 @@ class ApplicationGeneratorTests(unittest.TestCase):
                         health = json.loads(response.read())
                         self.assertEqual(health["health"]["status"], "ok")
                         self.assertEqual(health["template"], template_id)
-                        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2) as home:
+                        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=60) as home:
                             self.assertEqual(home.status, 200)
                             self.assertIn(b"<!doctype html>", home.read().lower())
                             home_headers = {key.lower(): value for key, value in home.headers.items()}
@@ -220,11 +220,11 @@ class ApplicationGeneratorTests(unittest.TestCase):
                             self.assertIn("default-src 'self'", generated_csp)
                             self.assertIn("frame-ancestors 'none'", generated_csp)
                             self.assertNotIn("'unsafe-inline'", generated_csp.split("script-src")[1].split(";")[0])
-                        with urllib.request.urlopen(f"http://127.0.0.1:{port}/static/app.js", timeout=2) as script:
+                        with urllib.request.urlopen(f"http://127.0.0.1:{port}/static/app.js", timeout=60) as script:
                             self.assertEqual(script.status, 200)
                             self.assertIn(b"data-record-panel", script.read())
                         if project.config["auth_enabled"]:
-                            with urllib.request.urlopen(f"http://127.0.0.1:{port}/register", timeout=2) as register:
+                            with urllib.request.urlopen(f"http://127.0.0.1:{port}/register", timeout=60) as register:
                                 self.assertEqual(register.status, 200)
                                 self.assertIn(b"Account creation is disabled", register.read())
                     finally:

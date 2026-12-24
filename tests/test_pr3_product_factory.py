@@ -110,7 +110,7 @@ class PR3ProductFactoryTests(unittest.TestCase):
         session: str = "",
         csrf: str = "",
     ) -> tuple[int, bytes, list[tuple[str, str]]]:
-        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=60)
         try:
             headers: dict[str, str] = {"Host": self.host}
             cookies: list[str] = []

@@ -89,7 +89,7 @@ class _LocalHTTPClient:
             headers["Idempotency-Key"] = f"phase-a-{self.username}-{self.counter:04d}"
         if extra_headers:
             headers.update(extra_headers)
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
         try:
             conn.request(method, path, body=body, headers=headers)
             resp = conn.getresponse()

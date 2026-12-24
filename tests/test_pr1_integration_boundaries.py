@@ -81,8 +81,9 @@ class PR1IntegrationBoundaryTests(unittest.TestCase):
     ) -> tuple[int, dict]:
         # This integration test exercises the full local application stack on
         # Windows CI, where the server can be slow under the full suite. Keep a
-        # finite bound, but avoid a five-second false failure under runner load.
-        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=30)
+        # finite bound, but avoid a false failure under runner load. Every local
+        # HTTP client in the suite uses the same bound; it only catches hangs.
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=60)
         try:
             headers: dict[str, str] = {"Host": self.host}
             cookies: list[str] = []

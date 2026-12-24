@@ -82,7 +82,7 @@ class _HTTPClient:
             headers["X-CSRF-Token"] = self.csrf
             self.counter += 1
             headers["Idempotency-Key"] = f"pr7-e2e-{self.username}-{self.counter:04d}"
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
         try:
             conn.request(method, path, body=body, headers=headers)
             resp = conn.getresponse()

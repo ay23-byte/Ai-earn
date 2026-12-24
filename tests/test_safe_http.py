@@ -63,7 +63,7 @@ class SafeHTTPTransportTests(unittest.TestCase):
 
     def test_http_transport_does_not_follow_redirects(self) -> None:
         url = f"http://127.0.0.1:{self.server.server_port}/redirect"
-        with open_request(url, timeout=2, allow_loopback=True) as response:
+        with open_request(url, timeout=60, allow_loopback=True) as response:
             self.assertEqual(response.getcode(), 302)
             self.assertEqual(response.read(1024), b"")
         self.assertEqual(_RedirectHandler.hits, ["/redirect"])
@@ -101,7 +101,7 @@ class SafeHTTPTransportTests(unittest.TestCase):
             "NO_PROXY": "",
         }
         with patch.dict(os.environ, proxy_env):
-            with open_request(url, timeout=2, allow_loopback=True) as response:
+            with open_request(url, timeout=60, allow_loopback=True) as response:
                 self.assertEqual(response.getcode(), 200)
                 self.assertEqual(response.read(1024), b"target reached")
         self.assertEqual(_RedirectHandler.hits, ["/target"])
@@ -117,7 +117,7 @@ class SafeHTTPTransportTests(unittest.TestCase):
         with patch(
             "ai_earn.connectors.safe_http.socket.getaddrinfo", return_value=ipv4_answers
         ) as getaddrinfo:
-            with open_request(url, timeout=2, allow_loopback=True) as response:
+            with open_request(url, timeout=60, allow_loopback=True) as response:
                 self.assertEqual(response.getcode(), 200)
                 self.assertEqual(response.read(1024), b"target reached")
         # A second hostname lookup between preflight and connect would re-open the
