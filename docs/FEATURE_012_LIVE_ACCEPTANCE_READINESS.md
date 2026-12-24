@@ -6,11 +6,17 @@ This document succeeds [`FEATURE_012_POST_PR155_AUDIT.md`](FEATURE_012_POST_PR15
 
 ## Baseline
 
-- `main` at `2bbc3c912da0493d9adf85b794375674d40af005`, the merge commit of PR #157 (head `6ab5cad5df718749089d1dc84ac48e640caab3bd`, merged 2026-12-23T10:34:12Z).
+- `main` at `184ec0747780cfc9a6d1caef4f54b863d0a07d74`, the merge commit of PR #158 (head `8f5be04fe133c0343ba7ba054724eebaa095d7f7`, merged 2026-12-24T03:03:28Z).
+- PR #158 head CI: Python `51395396241` and `51395390923`, Cloud Staging `51395396142` and `51395390901`, all successful.
+- Post-merge `main` CI: Python run `51496924492` succeeded on 2026-12-24 at 05:44 UTC, first attempt, 6/6 jobs: Linux 3.11 (`159145944293`), Linux 3.13 (`159145944807`), Windows 3.11 (`159145944499`), Windows 3.13 (`159145944470`), Cloud API/S3/Worker (`159145944609`) and PostgreSQL 16/RLS (`159145944776`). Cloud Staging run `51496924503` succeeded: non-root image and dependency audit `159145943653` and Compose smoke test `159146270208` passed. Its deploy hook `159146918764` was skipped because it needs a manual dispatch, so nothing was deployed. No job failed or was cancelled.
+- A successful merge and CI run is not live acceptance.
+
+### Earlier baseline, PR #157
+
+- `main` was at `2bbc3c912da0493d9adf85b794375674d40af005`, the merge commit of PR #157 (head `6ab5cad5df718749089d1dc84ac48e640caab3bd`, merged 2026-12-23T10:34:12Z).
 - PR #157 head CI: Python `51304279643` and `51304263642` (6/6 jobs each: Windows and Linux on 3.11 and 3.13, PostgreSQL 16/RLS, Cloud API/S3/Worker), Cloud Staging `51304279506` and `51304263628`. All successful.
 - Post-merge `main` CI: Python `51310690273` (6/6 jobs) and Cloud Staging `51310690046`, both successful.
 - The staging deploy-hook job was skipped in all three Cloud Staging runs. It runs only on a manual dispatch with `deploy_staging` set.
-- A successful merge and CI run is not live acceptance.
 - Whether the earlier deploy hook on run `50975987408` (PR #155) reached a remote service is unverified. The owner should check the staging host's history.
 
 ## What was missing and is now in place
@@ -33,13 +39,13 @@ This document succeeds [`FEATURE_012_POST_PR155_AUDIT.md`](FEATURE_012_POST_PR15
 | After a page reload the dashboard no longer offered to revoke a waiting run | It finds the active run and offers revocation |
 | A repair refusal left no reason | The reason is appended to the failed attempt's `detail`. Its outcome and stored snapshot do not change |
 
-Three more gaps were found after PR #157 merged and are fixed in the follow-up change:
+Three more gaps were found after PR #157 merged. PR #158 fixed them and is merged:
 
 | Gap found | Change |
 |---|---|
 | `prepare-scenario` sent a drafting prompt to the writing assistant saved in the dashboard, if one was set. That can be a paid provider, and it happened with no disclosure | The command detaches the assistant while it creates the draft. `test_preparing_the_scenario_never_asks_the_saved_assistant_provider` failed before the change and passes after it |
 | A signed-in local Ollama forwards `:cloud` and `-cloud` models to ollama.com, although the disclosure promised a loopback-only destination | Those names are refused before sign-in. An answer that reports `remote_host` or `remote_model` stops the run |
-| The time limit silently defaulted to 30 seconds, which a slow local model can exceed. A timeout ends the run as `outcome_unknown` | `AI_EARN_GENERATION_TIMEOUT_SECONDS` must be set, and the disclosure screen shows it |
+| The time limit silently defaulted to 30 seconds, which a slow local model can exceed. A timeout ends the run as `outcome_unknown` | `AI_EARN_GENERATION_TIMEOUT_SECONDS` must be set for the acceptance command. The disclosure screen shows it, and the consented configuration hash covers it. The consent text does not state it |
 
 No migration, second consent system, queue or evidence store was added.
 
@@ -55,6 +61,7 @@ No migration, second consent system, queue or evidence store was added.
 | Replay | A call that started is never resent. Job delivery stays at-least-once |
 | Evidence | Each attempt is tied to a provider response, its hash and the stored artifact. Chromium must be served that same artifact |
 | Isolation | The runner claims only its own job, and every read is scoped to the owner |
+| Outside the runner | The dashboard writing assistant has no cloud-model check (`NOT_IMPLEMENTED`). It accepts a `:cloud` model and ignores a reported remote host, although the screen says the model is on this computer. The runner never uses it. Set `OLLAMA_NO_CLOUD=1` on the service |
 
 ### Do the known limitations block a first owner-operated run?
 
@@ -132,7 +139,7 @@ Ollama is the first candidate because it needs no key or payment. It has not bee
 
 ## Owner decisions
 
-1. Review and merge the follow-up change, or stop here. The run should use the merged commit.
+1. Done: PR #158 is merged. Run from a clean checkout of `main`.
 2. Choose the Linux machine and accept the placeholders, or supply the five facts for a new scenario version.
 3. Choose the exact local model and accept its licence.
 4. Set the output cap and time limit.
@@ -160,7 +167,15 @@ The scenario has been created only in a disposable local database. The owner sti
 
 ## Verification record
 
-### After PR #157 merged
+### After PR #158 merged
+
+Local run on Linux, Python 3.11, 2026-12-24, on the merged code. Only documentation differed from `main`. No real provider was contacted.
+
+- Acceptance command, consent, failure recovery, repair, preview, durability, routes, Chromium consent journey and release-gate modules: 200 run, 200 passed, 0 skipped.
+- SQLite recovery modules: 31 run, 31 passed, 0 skipped.
+- The full suite was not repeated locally for this documentation change.
+
+### PR #158, before merge
 
 Local run on Linux, Python 3.11.2, 2026-12-23. No real provider was contacted.
 
