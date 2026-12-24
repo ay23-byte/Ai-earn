@@ -8,7 +8,30 @@
 
 ### Current Feature 012 readiness (supersedes older Feature 012 references below)
 
-**No live-provider acceptance has occurred, and nothing here authorizes a launch.** PR #156 is merged at `3d559b4e16fbc69ba678809a5bbf10ac11bcbce0`. The owner-operated acceptance command is implemented but has only run against a loopback stand-in. See [`FEATURE_012_LIVE_ACCEPTANCE_READINESS.md`](FEATURE_012_LIVE_ACCEPTANCE_READINESS.md). The cloud infrastructure, external pentest, physical Windows, pilot and M11 payment gates below are all still open.
+**Not ready for production or public launch. No live-provider acceptance has occurred, and nothing here authorizes a launch.** `main` is `184ec0747780cfc9a6d1caef4f54b863d0a07d74`, the merge of PR #158. Its CI evidence and code audit are in [`COMPLETION_LEDGER.md`](COMPLETION_LEDGER.md). Merged code and CI cannot close any gate in the register below.
+
+### Production blocker register (2026-12-24)
+
+All ten are open. "CI" means the post-merge runs on that commit. "Owner" is the person who must approve.
+
+| # | Blocker | Status | Evidence available | Evidence missing | Exact next action | Needs |
+|---|---|---|---|---|---|---|
+| 1 | First real-provider Product Factory acceptance | `BLOCKED` on owner authorization. The command is `IMPLEMENTED_NOT_END_TO_END_VERIFIED` | Offline tests, real Chromium with a fixture provider, and a rehearsal up to the authorization prompt | A `passed` report from a real model, and the owner's review of it | Follow the [owner procedure](FEATURE_012_LIVE_ACCEPTANCE_READINESS.md#owner-procedure), starting with blocker 2 | Owner approval; a local model, or a paid API key |
+| 2 | Linux host with unprivileged user namespaces | `MANUAL` | The command builds a test project first and refuses an unsuitable host. GitHub's Linux runners are refused | A named owner machine that passes the check | Choose the machine and run `unshare -Urn true` on it. The command's own check still decides | Owner's machine |
+| 3 | Provider identity and evidence integrity | `PARTIALLY_IMPLEMENTED` | Request, response and artifact hashes, and call lineage | Proof of which model answered, and evidence the machine's operator cannot alter | Accept both limits in writing for the first run. Decide before a pilot whether outside parties need stronger proof | Owner decision |
+| 4 | Durable production evidence storage | `PARTIALLY_IMPLEMENTED` | Reports survive a restart in local SQLite and private files. CI tests artifact storage against MinIO | The command has no PostgreSQL or S3 mode and refuses production. No retention period or off-machine copy is defined | Export the first report with `live-report --export` and keep a copy off the machine. Then specify production storage | Owner decision; cloud account later |
+| 5 | Production infrastructure and deployment | `BLOCKED` | Images, manifests and gates exist. The CI Compose smoke test passed. `tools.production_deploy_gate` reports `infra_provisioned: false` and `env_ready: false` | Any provisioned environment. The production workflow has never run, and GitHub records no deployment | Choose region, budget and plans, then provision and run `preflight --check-infra` | Owner approval, spending, cloud credentials |
+| 6 | Backup and restore acceptance | `IMPLEMENTED_NOT_END_TO_END_VERIFIED` | CI passed a full dump and restore with archive mode on a disposable PostgreSQL. SQLite recovery tests pass | A restore of the real target, point-in-time recovery, S3 version recovery, and measured recovery time and data loss | Rehearse a restore of the owner's local databases into a new path. Repeat on the target after blocker 5 | Owner; cloud credentials for the target |
+| 7 | External penetration test | `BLOCKED` | Automated checks 12/12, which are not a penetration test. Scope is drafted in [`PENTEST_HANDOFF.md`](PENTEST_HANDOFF.md) | An independent report, fixes and a retest | Freeze a release commit, update the handoff, and engage an auditor | Owner approval, budget, external auditor |
+| 8 | Accessibility and cross-device acceptance | `MANUAL` | Automated axe audit in CI, and Chromium checks at desktop, tablet and phone widths | Screen reader, contrast, keyboard, physical Windows and real phone results | Complete [`LOCAL_OPERATOR_ACCEPTANCE_DRILL.md`](LOCAL_OPERATOR_ACCEPTANCE_DRILL.md) with NVDA and sign it | Owner's devices and a human tester |
+| 9 | Real-user pilot | `BLOCKED` by 5, 6, 7 and 8 | Invite-only, capacity and closed modes are tested in CI | Any real user, feedback or measured service level | Do not invite anyone yet. Prepare consent and support contacts from [`PHASE_7_PILOT_PLAYBOOK.md`](PHASE_7_PILOT_PLAYBOOK.md) | Owner approval, hosted target, consenting users |
+| 10 | Live payment and settlement | `SIMULATED`; live mode is `BLOCKED` in code | Sandbox payments, webhooks and reconciliation with synthetic data. `live_blocked: true` | Merchant verification, a real transaction and settlement, and the four M11 signatures | Keep live mode blocked. Start merchant verification only after 5 and 7 | Owner approval, payment provider account, M11 sign-off |
+
+There is no evidence of customers, revenue or usage.
+
+### Earlier Feature 012 readiness checkpoints (superseded)
+
+Checkpoint after PR #156 merged: **No live-provider acceptance has occurred, and nothing here authorizes a launch.** PR #156 is merged at `3d559b4e16fbc69ba678809a5bbf10ac11bcbce0`. The owner-operated acceptance command is implemented but has only run against a loopback stand-in. See [`FEATURE_012_LIVE_ACCEPTANCE_READINESS.md`](FEATURE_012_LIVE_ACCEPTANCE_READINESS.md). The cloud infrastructure, external pentest, physical Windows, pilot and M11 payment gates below are all still open.
 
 Earlier checkpoint, before PR #156 merged: PR #155 is merged on main at `695c7d2ad14b4ed7d68c5d068cc906fa31b0b880`; its tested head passed Python matrix, PostgreSQL 16/RLS, 12-call cap proof and Cloud/Staging checks. The authenticated Chromium result uses a deterministic fixture and is **not** live-provider verification. The post-merge independent audit and current candidate fixes are documented in [`FEATURE_012_POST_PR155_AUDIT.md`](FEATURE_012_POST_PR155_AUDIT.md); CI for those changes is pending. Ollama is not configured or probed, and model identity/compatibility is unverified. Live generation remains pending explicit owner authorization; commercial/production readiness remains pending. No live provider request, model download, paid request, or manual deployment was performed by the audit. The main-merge staging workflow's remote hook outcome is unverified; owner should inspect staging deployment history. The pre-existing dated sign-off tables below are historical and confer no authorization.
 
@@ -56,7 +79,7 @@ Once managed PostgreSQL 16+, KMS-encrypted S3, and TLS 1.2/1.3 ingress (`deploy/
 # 1. Fail-closed config & live infrastructure connectivity probe (Postgres + S3)
 python -m ai_earn.cloud_api preflight --check-infra
 
-# 2. Idempotent current-schema (v38) + FORCE ROW LEVEL SECURITY migration (admin DSN)
+# 2. Idempotent current-schema (v41 at 184ec07) + FORCE ROW LEVEL SECURITY migration (admin DSN)
 python -m ai_earn.cloud_api migrate
 
 # 3. Verify PITR archive_mode + full pg_dump/restore table/RLS parity (disposable DB)

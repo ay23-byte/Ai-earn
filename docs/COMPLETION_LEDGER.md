@@ -6,7 +6,28 @@ A row may only be marked `IMPLEMENTED_AND_VERIFIED` when its acceptance criterio
 has been **demonstrated against merged code**, with the evidence named. A passing
 unit test whose subject is a stub is not verification.
 
-## Current Feature 012 checkpoint — PR #157 merged, first live run prepared (2026-12-23)
+## Current Feature 012 checkpoint — PR #158 merged, live run not performed (2026-12-24)
+
+- **No live-provider acceptance has occurred.** Feature 012 stays `PARTIALLY_IMPLEMENTED`. Merged code and passing CI do not change that.
+- **Main:** `184ec0747780cfc9a6d1caef4f54b863d0a07d74`, the merge of PR #158 (head `8f5be04fe133c0343ba7ba054724eebaa095d7f7`, merged 2026-12-24T03:03:28Z).
+- **PR head CI:** Python runs `51395396241` and `51395390923`, Cloud Staging runs `51395396142` and `51395390901`, all successful.
+- **Post-merge CI on that exact commit:** Python run `51496924492` succeeded on 2026-12-24 at 05:44 UTC, first attempt, 6/6 jobs: Linux 3.11 (`159145944293`), Linux 3.13 (`159145944807`), Windows 3.11 (`159145944499`), Windows 3.13 (`159145944470`), Cloud API/S3/Worker (`159145944609`) and PostgreSQL 16/RLS (`159145944776`). Cloud Staging run `51496924503` succeeded: non-root image and dependency audit `159145943653` and Compose smoke test `159146270208` passed. Its deploy hook `159146918764` was skipped because it needs a manual dispatch, so nothing was deployed. No job failed or was cancelled.
+- **Audited in the merged code and tests:**
+
+| Protection | Classification | Boundary |
+|---|---|---|
+| `prepare-scenario` cannot contact the saved writing assistant | `IMPLEMENTED_AND_VERIFIED` | The assistant is detached while the draft is created. The test counts requests for an Ollama and an OpenAI-compatible setting |
+| Product Factory refuses Ollama `:cloud` and `-cloud` models | `IMPLEMENTED_AND_VERIFIED` | Decided from the model name before sign-in |
+| An answer reporting a remote host stops the run | `IMPLEMENTED_NOT_END_TO_END_VERIFIED` | Proven with a loopback stand-in: one call, then `failed`. An alias can still send that one prompt out, so `OLLAMA_NO_CLOUD=1` is required |
+| Time limit is explicit and shown | `IMPLEMENTED_AND_VERIFIED` | The acceptance command only. It is on the disclosure screen and in the consented configuration hash, but not in the consent text itself. A run started from the dashboard still defaults to 30 seconds |
+| Owner approval and disclosure binding | `IMPLEMENTED_NOT_END_TO_END_VERIFIED` | No owner has read and authorized a real disclosure |
+| Artifact lineage, repair, preview and browser checks | `IMPLEMENTED_NOT_END_TO_END_VERIFIED` | Fixture provider only |
+| The same cloud-model protection for the dashboard writing assistant | `NOT_IMPLEMENTED` | It accepts a cloud model and ignores a reported remote host, although the screen says the model is "on this computer". Set `OLLAMA_NO_CLOUD=1` until this is fixed |
+
+- **Still open:** the ten blockers in the [production blocker register](COMMERCIAL_READINESS_AND_SIGNOFF.md#production-blocker-register-2026-12-24).
+- **Setup, owner decisions and test results:** [`FEATURE_012_LIVE_ACCEPTANCE_READINESS.md`](FEATURE_012_LIVE_ACCEPTANCE_READINESS.md).
+
+## Historical Feature 012 checkpoint — PR #157 merged, first live run prepared (2026-12-23; superseded)
 
 - **No live-provider acceptance has occurred.** Feature 012 stays `PARTIALLY_IMPLEMENTED`.
 - **Main:** `2bbc3c912da0493d9adf85b794375674d40af005`, the merge of PR #157 (head `6ab5cad5df718749089d1dc84ac48e640caab3bd`).
@@ -29,7 +50,7 @@ unit test whose subject is a stub is not verification.
 
 ## 2026-12-19 P1.2 reconciliation against merged main
 
-**Current implementation status:** P1.2's product-build artifact-recovery implementation is already present in merged `main` at `fd7397acad320b0fbe870590706de9e3fb5954f0`. PR #149 merged the Product Factory lifecycle/reliability work; PR #150 is the current main merge containing the dashboard race fix. The active checkout is `arena/5ccc5ae3-ai-earn` at `898400ce1a3a1abae027ce372feca4c0b0c7ebd9`; its tree (`539569c5e58efc725b4ac7e3710f4faa9610bdcb`) exactly matches current main's tree. No worker code needs copying from PR #147, and no P1.2-specific source delta remains to isolate.
+**Implementation status at that date:** P1.2's product-build artifact-recovery implementation is already present in merged `main` at `fd7397acad320b0fbe870590706de9e3fb5954f0`. PR #149 merged the Product Factory lifecycle/reliability work; PR #150 is the current main merge containing the dashboard race fix. The active checkout is `arena/5ccc5ae3-ai-earn` at `898400ce1a3a1abae027ce372feca4c0b0c7ebd9`; its tree (`539569c5e58efc725b4ac7e3710f4faa9610bdcb`) exactly matches current main's tree. No worker code needs copying from PR #147, and no P1.2-specific source delta remains to isolate.
 
 **PR #147 reconciliation:** PR #147 remains open at `8fc21b0121bcd33fddd12968206f07de5db73c51`, with stale base `01d679e27ea3b7ca13f952780785f7d46ee32045` and GitHub state `DIRTY`. Its full tree differs from current main on six paths only: `dashboard/app.js`, this ledger, `tests/test_pr7_dashboard_e2e.py`, `tests/test_product_factory_generated_job_browser_e2e.py`, `tools/browser_qa/product_factory_job_runner.py`, and `tools/browser_qa/smoke.mjs`. The worker/factory/storage implementation, P1.2 tests, and relevant specs/docs compared in the audit have no tree diff. On the residual paths, PR #147 removes the dashboard stale-refresh guard and race assertions already retained on main via #150, and removes or reverts the generated-job browser fixture/runtime corrections. Those are not unique worker-reliability changes; do not merge #147 as-is. After confirming the merged #149/#150 code path and opening a focused documentation replacement, PR #147 was closed on 2026-12-20 without merge. The documentation-only reconciliation PR is [#151](https://github.com/ay23-byte/Ai-earn/pull/151) and remains open; see GitHub for its current head and exact-SHA check status.
 
@@ -48,7 +69,7 @@ The merged P1.2 path includes a durable `prepared`/`accepted` artifact-effect re
 
 ## 2026-12-20 exact-SHA CI completion for P1.2 reconciliation
 
-**Current main exact-SHA Python run:** [50586064578](https://github.com/ay23-byte/Ai-earn/actions/runs/50586064578) completed `success` on `fd7397acad320b0fbe870590706de9e3fb5954f0`. All six jobs passed: PostgreSQL 16 integration/RLS, Cloud API/S3/Worker, and Python 3.11/3.13 on Ubuntu and Windows. Both Windows jobs passed, including the Python 3.13 strict Phase 3 gate. Exact-main staging [50586064589](https://github.com/ay23-byte/Ai-earn/actions/runs/50586064589) also completed `success`: Docker non-root/dependency audit and disposable PostgreSQL + MinIO + API + Worker smoke passed. Its main-only deploy hook did not perform a remote deployment.
+**Exact-SHA Python run for `main` at that date:** [50586064578](https://github.com/ay23-byte/Ai-earn/actions/runs/50586064578) completed `success` on `fd7397acad320b0fbe870590706de9e3fb5954f0`. All six jobs passed: PostgreSQL 16 integration/RLS, Cloud API/S3/Worker, and Python 3.11/3.13 on Ubuntu and Windows. Both Windows jobs passed, including the Python 3.13 strict Phase 3 gate. Exact-main staging [50586064589](https://github.com/ay23-byte/Ai-earn/actions/runs/50586064589) also completed `success`: Docker non-root/dependency audit and disposable PostgreSQL + MinIO + API + Worker smoke passed. Its main-only deploy hook did not perform a remote deployment.
 
 **PR #151 exact head:** `88690e4d7f6c8b375c0817d34ff9b70a2f9f2227`. PR-event Python run [50588841780](https://github.com/ay23-byte/Ai-earn/actions/runs/50588841780) completed `success` on that exact SHA with all six jobs green, including Windows 3.11 and the Windows 3.13 strict gate. PR-event staging run [50588841875](https://github.com/ay23-byte/Ai-earn/actions/runs/50588841875) completed `success`; Docker build/security and disposable staging smoke passed. `Staging deploy hook (main only)` was skipped as intended for a PR. A duplicate push-event run [50588836180](https://github.com/ay23-byte/Ai-earn/actions/runs/50588836180) initially failed only its Python 3.13 Ubuntu `Run unit tests` step (exit 1); the same-SHA failed-job rerun completed `success`, and the run's current conclusion is `success` with all six jobs passing. The original failed attempt's annotation exposed only generic exit code 1. Its test log/artifact could not be retrieved because GitHub redirected to log/artifact hosts outside this sandbox's outbound allowlist. The root cause of that first attempt is therefore **unconfirmed**; no code/test change or skip was made. The independent PR-event Python 3.13 Ubuntu job on the same SHA also passed.
 
@@ -495,7 +516,7 @@ and it is why the sandbox evidence above is local.
 - **Consent-enforcement follow-up (uncommitted; partial):** Added v41 durable generation-bound consent, no-network readiness/disclosure, explicit queue confirmation, worker and event-time consent/fingerprint checks, explicit revocation/cancellation revocation, and generated PostgreSQL/RLS schema parity. The combined focused consent/event/route/worker/cancellation/durability/migration/schema-parity/provider-wiring/dashboard-contract run passed 143 tests with no skips on Python 3.11.2. The dashboard consent UX is implemented but lacks real-browser verification. The local phase-5 release gate also passes at schema v41 / 92 state tables / 90 RLS tables / 137 required artifacts, with zero secret-scan offenders; this is not exact-commit CI. Exact test command and remaining limitations are in `docs/FEATURE_012_CONSENT_ACCEPTANCE_REPORT.md`.
 - **Still blocked at that checkpoint:** real-browser verification of the dashboard consent journey, live-provider generation and browser acceptance, Windows CI, and real PostgreSQL/RLS execution remained open. The authenticated API-to-artifact-to-preview journey has since been added below; dashboard UX and live-provider gates remain blocked.
 
-### Feature 012 — authenticated browser acceptance and PostgreSQL owner binding (current local addendum)
+### Feature 012 — authenticated browser acceptance and PostgreSQL owner binding (historical local addendum)
 
 - **Identity/status:** branch `arena/5ccc5ae3-ai-earn`, based on merged main `b344b287fc32ee925ea83982248c181232f2e9ac`; focused PR [#154](https://github.com/ay23-byte/Ai-earn/pull/154) is open and not merged. Local results are not exact-head CI evidence until its checks complete.
 - **Implemented:** added authenticated HTTP-to-worker-to-artifact-to-preview Chromium acceptance (`tests/test_generation_browser_e2e.py`, `tools/browser_qa/generation_preview_chromium.mjs`), wired explicitly into Linux/Python 3.13 CI. It exercises owner login, exact revision/hash consent, durable generation acceptance, actual isolated build, close/reopen persistence, artifact retrieval, real generated-product preview, rendering and anchor navigation, CSP script blocking, no external requests, other-owner 404s, unauthenticated 401, redacted provider-event evidence, and a persisted `product_generation_ready` audit record. Provider output is a deterministic in-process fixture only; no provider endpoint/network was contacted.
