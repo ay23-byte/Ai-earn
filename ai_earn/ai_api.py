@@ -1,6 +1,7 @@
 """Authenticated facade for the existing owner-scoped AI assistant and approval queue."""
 from __future__ import annotations
 import secrets
+import threading
 from urllib.parse import parse_qs
 from .ai_assistant import AIAssistant, AIProviderConfig, AssistantError, IdempotencyConflictError, ModelNotLocalError
 from .ai_provider_config import AIProviderConfigError, AIProviderConfigs
@@ -21,12 +22,27 @@ class AIWorkspaceAPI:
         self._injected_assistant = assistant is not None
         self.provider_configs = None if self._injected_assistant else AIProviderConfigs(auth, state)
         self.development_engine = development_engine
-        self.assistant = assistant or AIAssistant(auth, state, development_engine=development_engine)
+        self._default_assistant = assistant or AIAssistant(auth, state, development_engine=development_engine)
+        self._request = threading.local()
         if assistant is not None and development_engine is not None:
             assistant.attach_development_engine(development_engine)
         self.product_specifications = product_specifications
         if self.product_specifications is not None:
             self.product_specifications.set_draft_generator(self._generate_product_specification)
+
+    @property
+    def assistant(self) -> AIAssistant:
+        """The assistant loaded for the request running on this thread.
+
+        One API object serves every signed-in owner at once. A shared attribute
+        would let one owner's request replace the provider another owner's prompt
+        is about to be sent to.
+        """
+        return getattr(self._request, "assistant", self._default_assistant)
+
+    @assistant.setter
+    def assistant(self, value: AIAssistant) -> None:
+        self._request.assistant = value
 
     def _generate_product_specification(self, token, prompt):
         """Generate draft JSON through the configured sandbox/local provider only."""

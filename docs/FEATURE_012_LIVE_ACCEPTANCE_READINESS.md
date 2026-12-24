@@ -6,7 +6,7 @@ This document succeeds [`FEATURE_012_POST_PR155_AUDIT.md`](FEATURE_012_POST_PR15
 
 ## Baseline
 
-- `main` is at `37f574e2d00a49cce5c4d9af0a149165cc950158`, the merge of PR #159, which changed only documentation.
+- `main` is at `fb92e727b253b45247efc8800dedabe243e92a3a`, the merge of PR #160 (the local-model check).
 - The code evidence below was taken at `184ec0747780cfc9a6d1caef4f54b863d0a07d74`, the merge commit of PR #158 (head `8f5be04fe133c0343ba7ba054724eebaa095d7f7`, merged 2026-12-24T03:03:28Z).
 - PR #158 head CI: Python `51395396241` and `51395390923`, Cloud Staging `51395396142` and `51395390901`, all successful.
 - Post-merge `main` CI: Python run `51496924492` succeeded on 2026-12-24 at 05:44 UTC, first attempt, 6/6 jobs: Linux 3.11 (`159145944293`), Linux 3.13 (`159145944807`), Windows 3.11 (`159145944499`), Windows 3.13 (`159145944470`), Cloud API/S3/Worker (`159145944609`) and PostgreSQL 16/RLS (`159145944776`). Cloud Staging run `51496924503` succeeded: non-root image and dependency audit `159145943653` and Compose smoke test `159146270208` passed. Its deploy hook `159146918764` was skipped because it needs a manual dispatch, so nothing was deployed. No job failed or was cancelled.
@@ -53,6 +53,8 @@ One more gap was recorded by PR #159 and is fixed in the change after it:
 | Gap found | Change |
 |---|---|
 | An alias of a cloud model was recognised only from its answer, after one prompt had left. The dashboard writing assistant and the local agent had no check at all | Every Ollama caller first asks Ollama about the model, by name only, and sends the prompt only if it has local weights. The rule is in `ai_earn/ollama_locality.py`; `tests/test_ollama_locality.py` proves it with a stand-in |
+
+A later review found that two owners using the dashboard at the same moment could share one assistant setting. That is fixed in the change after PR #160. The acceptance runner never uses that assistant, so its disclosure and consent are unaffected. See the [ledger](COMPLETION_LEDGER.md).
 
 The check adds one small request to Ollama before each provider call. It carries no specification text and does not count towards the 12-call limit.
 
@@ -176,7 +178,15 @@ The scenario has been created only in a disposable local database. The owner sti
 
 ## Verification record
 
-### Local-model check, after PR #159
+### Separate provider per request, after PR #160
+
+Local run on Linux, Python 3.11, 2026-12-24. No real provider was contacted.
+
+- Full suite with the fix: 1,870 run, 1,817 passed, 53 skipped, 0 failed. Skips: 27 need FastAPI, httpx or uvicorn; 17 need real Windows; 9 need PostgreSQL. CI covers these in separate jobs.
+- `tests/test_ollama_locality.py`: 21 run, 21 passed, including real Chromium. On the merged code before this fix, two of the new tests fail.
+- Ruff, all three Mypy scopes, compilation, the phase-5 release gate and the security checks pass.
+
+### Local-model check, PR #160
 
 Local run on Linux, Python 3.11, 2026-12-24. No real provider was contacted.
 

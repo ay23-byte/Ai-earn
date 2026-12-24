@@ -793,8 +793,9 @@ class OllamaProvider(ProviderBase):
                 )
             except AssistantError as exc:
                 # Not an unknown outcome: no prompt has been sent yet.
-                raise AssistantError(
-                    f"Could not confirm that the Ollama model runs on this computer. {NOT_SENT} {exc}"
+                raise ModelNotLocalError(
+                    f"Could not confirm that the Ollama model runs on this computer. {NOT_SENT} "
+                    "Check that Ollama is running and that the model is installed."
                 ) from exc
             refusal = show_refusal(shown)
         if refusal is not None:
