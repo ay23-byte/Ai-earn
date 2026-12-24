@@ -8,11 +8,13 @@
 
 ### Current Feature 012 readiness (supersedes older Feature 012 references below)
 
-**Not ready for production or public launch. No live-provider acceptance has occurred, and nothing here authorizes a launch.** `main` is `37f574e2d00a49cce5c4d9af0a149165cc950158`, the merge of PR #159. The code evidence below was taken at `184ec0747780cfc9a6d1caef4f54b863d0a07d74` (PR #158); PR #159 changed only documentation. CI evidence and the code audit are in [`COMPLETION_LEDGER.md`](COMPLETION_LEDGER.md). Merged code and CI cannot close any gate in the register below.
+**Not ready for production or public launch. No live-provider acceptance has occurred, and nothing here authorizes a launch.** `main` is `fb92e727b253b45247efc8800dedabe243e92a3a`, the merge of PR #160. The code evidence below was taken at `184ec0747780cfc9a6d1caef4f54b863d0a07d74` (PR #158), except for the security corrections. CI evidence and the code audit are in [`COMPLETION_LEDGER.md`](COMPLETION_LEDGER.md). Merged code and CI cannot close any gate in the register below.
 
 ### Security correction: Ollama models that were not local (2026-12-24)
 
-The dashboard writing assistant could send text to ollama.com through a cloud model, although it promised a model on this computer. The server now refuses such a model before sending any text, on every path that uses Ollama. The change is a candidate until its pull request is merged. No real Ollama has been contacted, so the alias check is `IMPLEMENTED_NOT_END_TO_END_VERIFIED`. Details and limits are in the [ledger](COMPLETION_LEDGER.md).
+The dashboard writing assistant could send text to ollama.com through a cloud model, although it promised a model on this computer. The server now refuses such a model before sending any text, on every path that uses Ollama. PR #160 merged this change. No real Ollama has been contacted, so the alias check is `IMPLEMENTED_NOT_END_TO_END_VERIFIED`. Details and limits are in the [ledger](COMPLETION_LEDGER.md).
+
+A second gap was found after that merge. With two signed-in owners active at the same moment, one owner's text could go to the other owner's configured provider. The fix keeps each request's provider separate; it is a candidate until its pull request is merged.
 
 This closes no blocker below. It must be inside the scope of the external penetration test (blocker 7).
 

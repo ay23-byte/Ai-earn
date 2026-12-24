@@ -15,11 +15,12 @@ from unittest.mock import patch
 from ai_earn.agent.local_agent import LocalAgentClientError, LocalAgentExecutor
 from ai_earn.ai_api import AIWorkspaceAPI
 from ai_earn.ai_assistant import AIProviderConfig, AssistantError, ModelNotLocalError, OllamaProvider
+from ai_earn.ai_provider_config import AIProviderConfigs
 from ai_earn.generation.provider_factory import ProviderConfigError, generation_provider_from_env
 from ai_earn.ollama_locality import model_name_refusal, show_refusal
 from ai_earn.product_specifications import ProductSpecificationEngine
 from tests.test_generation_consent_browser_e2e import _DashboardBrowser
-from tests.test_generation_live_acceptance import _LiveBase
+from tests.test_generation_live_acceptance import KEY, _Endpoint, _LiveBase
 
 SECRET = "Confidential planner for the Zephyr acquisition team"
 LOCAL = "local-notes:4b"
@@ -265,6 +266,93 @@ class DashboardTests(_OllamaCase, _LiveBase):
         self.assertEqual(self.save(LOCAL)[0], 200)
         status, body = self.call("POST", "chat", {"prompt": SECRET})
         self.assertEqual((status, body["data"]["response"]["output"]), (200, "written on this machine"))
+
+    def test_a_concurrent_owner_cannot_redirect_a_local_request(self) -> None:
+        """Two owners at once: each request must use its own owner's provider."""
+        self.assertEqual(self.save(LOCAL)[0], 200)
+        self.auth.register("second", "disposable test password")
+        other = self.auth.login("second", "disposable test password")
+        # The other owner's provider is an external one, already approved in this process.
+        AIProviderConfigs(self.auth, self.state).configure(
+            other, provider="openai", model="fixture-model", api_key=KEY,
+            base_url=os.environ["AI_EARN_GENERATION_BASE_URL"], operation_key="second-owner-provider",
+        )
+        load, nested = self.api._load_assistant, []
+
+        def load_then_yield(token: str) -> None:
+            load(token)
+            if token == self.token:  # the other owner's request arrives exactly here
+                thread = threading.Thread(target=lambda: nested.append(
+                    self.api.dispatch("GET", "/api/v1/ai/development/tools", other)[0]
+                ))
+                thread.start()
+                thread.join(30)
+
+        with patch.object(self.api, "_load_assistant", side_effect=load_then_yield):
+            _Endpoint.requests.clear()
+            status, body = self.call("POST", "chat", {"prompt": SECRET})
+            spec = self.create()
+        self.assertEqual(nested, [200, 200])
+        self.assertEqual(_Endpoint.requests, [], "text for a local model reached another owner's provider")
+        self.assertEqual((status, body["data"]["response"]["output"]), (200, "written on this machine"))
+        self.assertEqual(self.paths().count("/api/chat"), 2)
+        self.assertNotIn("fixture-model", json.dumps(spec["generation"]))
+
+    def test_an_unavailable_model_is_explained_without_a_fallback(self) -> None:
+        self.assertEqual(self.save("not-installed:1b")[0], 200)
+        self.ollama.overrides = {"/api/show": (404, {"error": SECRET})}
+        status, body = self.call("POST", "chat", {"prompt": SECRET})
+        self.assertEqual((status, body["data"]["response"]["verification"]), (200, "not_generated"))
+        spec = self.create()
+        self.assertEqual(spec["generation"]["provider"], "local_template")
+        self.assertRegex(spec["generation"]["fallback_reason"], "Could not confirm.*was not sent.*installed")
+        self.assert_nothing_sent()
+        self.assertEqual(_Endpoint.requests, [])
+
+    def test_refusals_and_failures_reveal_no_prompt_or_key(self) -> None:
+        leaky = {"error": f"{SECRET} {KEY}"}
+        self.assertEqual(self.save(LOCAL)[0], 200)
+        seen = [self.save("kimi-k2:cloud"), self.save(f"{SECRET} {KEY}")]
+        for overrides in ({"/api/show": (500, leaky)}, {"/api/show": (200, leaky)}, {"/api/chat": (500, leaky)}, {"/api/chat": (200, leaky)}):
+            self.ollama.overrides = overrides
+            seen.append(self.call("POST", "chat", {"prompt": SECRET}))
+        self.ollama.overrides = {}
+        self.assertEqual(self.save(ALIAS)[0], 200)
+        seen.append(self.call("POST", "chat", {"prompt": SECRET, "external_content": KEY}))
+        for status, body in seen:
+            with self.subTest(status=status, body=body):
+                self.assertEqual(status, 400)
+                self.assertNotIn("Zephyr", json.dumps(body))
+                self.assertNotIn(KEY, json.dumps(body))
+
+    def test_a_remote_endpoint_cannot_be_saved_or_used_as_local(self) -> None:
+        self.assertEqual(self.save(LOCAL)[0], 200)
+        remote = ("https://ollama.com", "http://ollama.com", "http://192.168.1.9:11434", "http://127.0.0.1.example.com", "http://127.0.0.1@example.com",
+                  "http://0.0.0.0:11434", "http://localhost.example.com", "http://169.254.169.254")
+        for url in remote:
+            with self.subTest(url=url):
+                status, _body = self.call("POST", "provider", {"provider": "ollama", "model": LOCAL, "base_url": url})
+                self.assertEqual(status, 400)
+                with self.assertRaises(AssistantError):
+                    AIProviderConfig(provider="ollama", mode="sandbox", model=LOCAL, base_url=url)
+        with self.state.transaction() as conn:  # a stored value is checked again when it is used
+            conn.execute("UPDATE ai_provider_configs SET base_url='https://ollama.com'")
+        self.ollama.seen.clear()
+        with patch("ai_earn.ai_assistant._open_local") as local, patch("ai_earn.ai_assistant._open_direct") as direct:
+            self.assertEqual(self.call("POST", "chat", {"prompt": SECRET})[0], 400)
+            self.assertEqual(self.create()["generation"]["provider"], "local_template")
+        local.assert_not_called()
+        direct.assert_not_called()
+
+    def test_features_without_a_provider_setting_never_open_a_connection(self) -> None:
+        """Proposal, research and documentation drafts build their assistant like this."""
+        from ai_earn import ai_assistant
+
+        self.assertEqual(self.save(LOCAL)[0], 200)
+        with patch("ai_earn.ai_assistant.open_request") as opened:
+            result = ai_assistant.AIAssistant(self.auth, self.state).chat(self.token, SECRET)
+        self.assertIn("draft_unverified", result["verification"])
+        opened.assert_not_called()
 
 
 class DashboardBrowserTests(_OllamaCase, _DashboardBrowser):
