@@ -158,16 +158,21 @@ class TestLocalAgentSandboxing(unittest.TestCase):
 
     def test_ollama_transport_uses_real_loopback_http_and_rejects_http_errors(self) -> None:
         class _OllamaHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                self.do_POST()
+
             def do_POST(self) -> None:  # noqa: N802 - required by BaseHTTPRequestHandler
                 length = int(self.headers.get("Content-Length") or 0)
-                request_body = json.loads(self.rfile.read(length).decode("utf-8"))
+                request_body = json.loads(self.rfile.read(length).decode("utf-8") or "null")
                 self.server.requests.append((self.path, request_body))  # type: ignore[attr-defined]
-                if self.server.response_status == 200:  # type: ignore[attr-defined]
-                    payload = {"model": "llama3.2", "response": "real local response", "details": {"format": "gguf"}}
+                if self.path != "/api/generate":
+                    payload = {"cloud": {"disabled": True}, "details": {"format": "gguf"}}
+                elif self.server.response_status == 200:  # type: ignore[attr-defined]
+                    payload = {"model": "llama3.2", "response": "real local response"}
                 else:
                     payload = {"error": "local model unavailable"}
                 raw = json.dumps(payload).encode("utf-8")
-                self.send_response(self.server.response_status)  # type: ignore[attr-defined]
+                self.send_response(self.server.response_status if self.path == "/api/generate" else 200)  # type: ignore[attr-defined]
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
@@ -190,9 +195,9 @@ class TestLocalAgentSandboxing(unittest.TestCase):
                 "ollama_inference", {"model": "llama3.2", "prompt": "Summarize this brief"}
             )
             self.assertEqual(result["response"], "real local response")
-            self.assertEqual(server.requests[1][0], "/api/generate")  # type: ignore[attr-defined]
-            self.assertEqual(server.requests[0], ("/api/show", {"model": "llama3.2"}))  # type: ignore[attr-defined]
-            self.assertEqual(server.requests[1][1]["prompt"], "Summarize this brief")  # type: ignore[attr-defined]
+            self.assertEqual([path for path, _body in server.requests], ["/api/status", "/api/show", "/api/generate"])  # type: ignore[attr-defined]
+            self.assertEqual(server.requests[1], ("/api/show", {"model": "llama3.2:latest:local"}))  # type: ignore[attr-defined]
+            self.assertEqual(server.requests[2][1]["prompt"], "Summarize this brief")  # type: ignore[attr-defined]
 
             server.response_status = 503  # type: ignore[attr-defined]
             with self.assertRaisesRegex(LocalAgentClientError, "HTTP 503"):

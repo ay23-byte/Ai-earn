@@ -17,13 +17,14 @@ from ai_earn.ai_api import AIWorkspaceAPI
 from ai_earn.ai_assistant import AIProviderConfig, AssistantError, ModelNotLocalError, OllamaProvider
 from ai_earn.ai_provider_config import AIProviderConfigs
 from ai_earn.generation.provider_factory import ProviderConfigError, generation_provider_from_env
-from ai_earn.ollama_locality import model_name_refusal, show_refusal
+from ai_earn.ollama_locality import local_only_name, model_name_refusal, show_refusal
 from ai_earn.product_specifications import ProductSpecificationEngine
 from tests.test_generation_consent_browser_e2e import _DashboardBrowser
 from tests.test_generation_live_acceptance import KEY, _Endpoint, _LiveBase
 
 SECRET = "Confidential planner for the Zephyr acquisition team"
 LOCAL = "local-notes:4b"
+CHECKED = ["/api/status", "/api/show"]
 ALIAS = "private-notes:latest"  # an innocent name copied from a cloud model
 REMOTE = {"remote_model": "big-model:120b", "remote_host": "https://ollama.com:443"}
 CLOUD_NAMES = (
@@ -33,30 +34,53 @@ CLOUD_NAMES = (
 )
 MALFORMED = (
     "", " ", "model name", "model\u200b:4b", "model:\uff43loud", "model:cl\u043eud", "model:", ":4b", "a//b", "/a", "a/",
-    "http://ollama.com/x", "model:4b:local", "kimi-k2:cloud:4b", "model@sha256:abc", "model?x", "-model", "a/b/c/d", "x" * 129, None, 7,
+    "http://ollama.com/x", "model:4b:local", "kimi-k2:cloud:4b", "model:local", "model:LOCAL", "model@sha256:abc", "model?x", "-model", "a/b/c/d", "x" * 129, None, 7,
 )
 
 
 class _Ollama(BaseHTTPRequestHandler):
-    """Answers like Ollama: only an alias of a cloud model is marked as remote."""
+    """Copies the rules of Ollama's published source (v0.18.0 to v0.40.25).
+
+    ``leaked`` records each request body that Ollama would pass to ollama.com.
+    ``source_aware=False`` copies releases before v0.18.0, where ``name:tag:local``
+    is not a valid name. ``after`` runs once a path has been answered, which is how
+    another program changes the service between two of our requests.
+    """
+
+    def _answer(self, body: dict) -> tuple[int, object]:
+        server = self.server
+        if self.path == "/api/status":
+            return 200, {"cloud": {"disabled": server.cloud_disabled, "source": "env" if server.cloud_disabled else "none"}}  # type: ignore[attr-defined]
+        if self.path == "/api/tags":
+            marked = lambda name: REMOTE if name in server.cloud_models and server.tags_mark_remote else {}  # type: ignore[attr-defined]  # noqa: E731
+            return 200, {"models": [{"name": name, **marked(name)} for name in (LOCAL, ALIAS)]}
+        asked = body["model"]
+        name, _, source = asked.rpartition(":")
+        if source != "local" or not server.source_aware:  # type: ignore[attr-defined]
+            name, source = asked, ""
+        if name.count(":") != 1:
+            return 400, {"error": "invalid model name"}
+        if name not in (LOCAL, ALIAS):
+            return 404, {"error": f"model '{asked}' not found"}
+        if name in server.cloud_models:  # type: ignore[attr-defined]
+            if source == "local":
+                return 404, {"error": f"model '{asked}' not found"}
+            if server.cloud_disabled:  # type: ignore[attr-defined]
+                return 403, {"error": "ollama cloud is disabled: remote model is unavailable"}
+            if self.path == "/api/show":
+                return 200, {"details": {"format": ""}, "model_info": {}, **REMOTE}
+            server.leaked.append(json.dumps(body))  # type: ignore[attr-defined]
+            return 200, {"model": asked, "message": {"content": "from ollama.com"}, "response": "from ollama.com", **REMOTE}
+        if self.path == "/api/show":
+            return 200, {"details": {"format": "gguf"}, "model_info": {}}
+        return 200, {"model": asked, "message": {"content": "written on this machine"}, "response": "written on this machine"}
 
     def _reply(self) -> None:
         server = self.server
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
         server.seen.append((self.path, body))  # type: ignore[attr-defined]
-        model = json.loads(body)["model"] if body else ""
-        remote = REMOTE if model == ALIAS or server.swapped and self.path != "/api/show" else {}  # type: ignore[attr-defined]
-        status, reply = 200, {}
-        if self.path == "/api/tags":
-            reply = {"models": [{"name": LOCAL}, {"name": ALIAS, **(REMOTE if server.tags_mark_remote else {})}]}  # type: ignore[attr-defined]
-        elif self.path in server.overrides:  # type: ignore[attr-defined]
-            status, reply = server.overrides[self.path]  # type: ignore[attr-defined]
-        elif self.path == "/api/show":
-            reply = {"details": {"format": "" if remote else "gguf"}, "model_info": {}, **remote}
-        elif self.path == "/api/chat":
-            reply = {"model": model, "message": {"content": "written on this machine"}, **remote}
-        elif self.path == "/api/generate":
-            reply = {"model": model, "response": "written on this machine", **remote}
+        status, reply = server.overrides.get(self.path) or self._answer(json.loads(body) if body else {})  # type: ignore[attr-defined]
+        server.after.pop(self.path, lambda: None)()  # type: ignore[attr-defined]
         raw = json.dumps(reply).encode()
         self.send_response(status)
         if status == 307:
@@ -73,8 +97,9 @@ class _Ollama(BaseHTTPRequestHandler):
 
 def _serve(case: unittest.TestCase) -> ThreadingHTTPServer:
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Ollama)
-    server.seen, server.overrides = [], {}  # type: ignore[attr-defined]
-    server.swapped, server.tags_mark_remote, server.elsewhere = False, True, ""  # type: ignore[attr-defined]
+    server.seen, server.leaked, server.overrides, server.after = [], [], {}, {}  # type: ignore[attr-defined]
+    server.cloud_models, server.cloud_disabled, server.source_aware = {ALIAS}, True, True  # type: ignore[attr-defined]
+    server.tags_mark_remote, server.elsewhere = True, ""  # type: ignore[attr-defined]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     case.addCleanup(thread.join, 5)
@@ -97,7 +122,13 @@ class _OllamaCase(unittest.TestCase):
     def paths(self) -> list[str]:
         return [path for path, _body in self.ollama.seen]
 
+    def become_cloud(self, *, cloud_disabled: bool = False, source_aware: bool = True) -> None:
+        """Another program replaces the checked model with a cloud alias, and may restart Ollama."""
+        self.ollama.cloud_models = {LOCAL, ALIAS}
+        self.ollama.cloud_disabled, self.ollama.source_aware = cloud_disabled, source_aware
+
     def assert_nothing_sent(self) -> None:
+        self.assertEqual(self.ollama.leaked, [])
         self.assertFalse([path for path, body in self.ollama.seen if "Zephyr" in body])
         self.assertFalse({"/api/chat", "/api/generate"} & set(self.paths()))
 
@@ -133,8 +164,9 @@ class ProviderTests(_OllamaCase):
             with self.subTest(purpose=purpose):
                 self.ollama.seen.clear()
                 self.assertEqual(self.provider(LOCAL, purpose=purpose).generate(SECRET)["output"], "written on this machine")
-                self.assertEqual(self.paths(), ["/api/show", "/api/chat"])
-                self.assertEqual(json.loads(self.ollama.seen[0][1]), {"model": LOCAL})
+                self.assertEqual(self.paths(), CHECKED + ["/api/chat"])
+                self.assertEqual([self.ollama.seen[0][1], json.loads(self.ollama.seen[1][1])], ["", {"model": f"{LOCAL}:local"}])
+                self.assertEqual(json.loads(self.ollama.seen[2][1])["model"], f"{LOCAL}:local")
 
     def test_cloud_and_malformed_names_make_no_request_at_all(self) -> None:
         for name in (*CLOUD_NAMES, "model name", "model:", "a//b"):
@@ -147,9 +179,9 @@ class ProviderTests(_OllamaCase):
 
     def test_an_alias_of_a_cloud_model_is_refused_before_the_prompt(self) -> None:
         for purpose in ("assistant", "generation"):
-            with self.subTest(purpose=purpose), self.assertRaisesRegex(ModelNotLocalError, "remote service.*was not sent"):
+            with self.subTest(purpose=purpose), self.assertRaisesRegex(ModelNotLocalError, "Could not confirm.*was not sent"):
                 self.provider(ALIAS, purpose=purpose).generate(SECRET)
-        self.assertEqual(self.paths(), ["/api/show"] * 2)
+        self.assertEqual(self.paths(), CHECKED * 2)
         self.assert_nothing_sent()
 
     def test_anything_short_of_a_clear_local_answer_stops_the_request(self) -> None:
@@ -171,13 +203,66 @@ class ProviderTests(_OllamaCase):
             with self.subTest(status=status), patch.dict(os.environ, {"HTTP_PROXY": self.ollama.elsewhere, "http_proxy": self.ollama.elsewhere}):
                 with self.assertRaises(AssistantError):
                     self.provider(LOCAL).generate(SECRET)
-            self.assertEqual(self.paths(), ["/api/show", "/api/chat"])
+            self.assertEqual(self.paths(), CHECKED + ["/api/chat"])
         self.assertEqual(other.seen, [])
 
-    def test_a_model_swapped_after_the_check_has_its_answer_discarded(self) -> None:
-        self.ollama.swapped = True
+    def test_a_model_replaced_after_the_check_is_never_forwarded(self) -> None:
+        """The race left open by PR #161, in each way the service can change."""
+        changes = {
+            "model replaced": {"cloud_disabled": True},
+            "model replaced and cloud features turned on by a restart": {},
+            "restarted into a release that does not know ':local'": {"source_aware": False},
+        }
+        for change, state in changes.items():
+            for purpose in ("assistant", "generation"):
+                self.ollama.seen.clear()
+                self.ollama.cloud_models, self.ollama.cloud_disabled, self.ollama.source_aware = {ALIAS}, True, True
+                self.ollama.after = {"/api/show": lambda state=state: self.become_cloud(**state)}
+                with self.subTest(change=change, purpose=purpose):
+                    with self.assertRaises(AssistantError):
+                        self.provider(LOCAL, purpose=purpose).generate(SECRET)
+                    self.assertEqual(self.ollama.leaked, [], "the prompt left this machine")
+                    self.assertEqual(self.paths(), CHECKED + ["/api/chat"], "one attempt, no retry")
+
+    def test_the_same_race_forwards_a_request_that_is_not_marked_local(self) -> None:
+        """Control: the stand-in does leak what PR #161 sent, so the test above can fail."""
+        self.become_cloud()
+        self.provider(LOCAL)._request("/api/chat", {"model": LOCAL, "messages": [{"role": "user", "content": SECRET}]})
+        self.assertIn("Zephyr", self.ollama.leaked[0])
+
+    def test_nothing_is_sent_unless_cloud_features_are_reported_off(self) -> None:
+        replies = [(200, reply) for reply in (
+            {}, [], {"cloud": None}, {"cloud": {}}, {"cloud": {"disabled": False}}, {"cloud": {"disabled": "true"}},
+            {"cloud": {"disabled": 1}}, {"disabled": True},
+        )] + [(307, {}), (404, {}), (500, {})]
+        for status, reply in replies:
+            self.ollama.seen.clear()
+            self.ollama.overrides = {"/api/status": (status, reply)}
+            provider = self.provider(LOCAL)
+            with self.subTest(status=status, reply=reply):
+                with self.assertRaisesRegex(ModelNotLocalError, "was not sent.*OLLAMA_NO_CLOUD=1"):
+                    provider.generate(SECRET)
+                self.assertEqual(self.paths(), ["/api/status"])
+                self.assertFalse(provider.is_available())
+                self.assertIn("OLLAMA_NO_CLOUD=1", provider.info()["refusal"])
+        self.assert_nothing_sent()
+
+    def test_a_release_that_cannot_enforce_local_only_gets_no_prompt(self) -> None:
+        self.ollama.source_aware = False
+        with self.assertRaisesRegex(ModelNotLocalError, "was not sent.*0\\.18\\.0"):
+            self.provider(LOCAL).generate(SECRET)
+        self.assert_nothing_sent()
+
+    def test_an_answer_that_reports_a_remote_host_is_discarded(self) -> None:
+        self.ollama.overrides = {"/api/chat": (200, {"message": {"content": "x"}, **REMOTE})}
         with self.assertRaisesRegex(ModelNotLocalError, "already been sent"):
             self.provider(LOCAL).generate(SECRET)
+
+    def test_the_marked_name_always_has_three_parts(self) -> None:
+        """Two parts could be read as an ordinary tag called 'local' by an older release."""
+        for name, marked in (("m", "m:latest:local"), ("m:4b", "m:4b:local"), ("host:5000/a/m", "host:5000/a/m:latest:local")):
+            with self.subTest(name=name):
+                self.assertEqual(local_only_name(name), marked)
 
     def test_product_factory_settings_refuse_the_same_names(self) -> None:
         for name in ("kimi-k2:CLOUD", "kimi-k2:cloud-latest", "model name"):
@@ -195,13 +280,17 @@ class LocalAgentTests(_OllamaCase):
             with self.subTest(name=name), self.assertRaisesRegex(LocalAgentClientError, "was not sent"):
                 self.run_job(name)
         self.ollama.overrides = {"/api/show": (404, {})}
-        with self.assertRaisesRegex(LocalAgentClientError, "was not sent.*404"):
+        with self.assertRaisesRegex(LocalAgentClientError, "was not sent"):
             self.run_job(LOCAL)
         self.assert_nothing_sent()
         self.ollama.overrides = {}
         self.assertEqual(self.run_job(LOCAL)["response"], "written on this machine")
-        self.ollama.swapped = True
-        with self.assertRaisesRegex(LocalAgentClientError, "already been sent"):
+        self.ollama.after = {"/api/show": self.become_cloud}
+        with self.assertRaises(LocalAgentClientError):
+            self.run_job(LOCAL)
+        self.assertEqual((self.ollama.leaked, self.paths()[-1]), ([], "/api/generate"))
+        self.ollama.cloud_models, self.ollama.cloud_disabled = {ALIAS}, False
+        with self.assertRaisesRegex(LocalAgentClientError, "OLLAMA_NO_CLOUD=1"):
             self.run_job(LOCAL)
 
 
@@ -239,17 +328,54 @@ class DashboardTests(_OllamaCase, _LiveBase):
         self.assertEqual((status, body["data"]["provider_available"]), (200, False))
         self.assertIn("remote service", body["data"]["provider"]["refusal"])
         for marked in (True, False):  # an Ollama that does not mark aliases in its list
+            reason = "remote service" if marked else "Could not confirm"
             self.ollama.tags_mark_remote = marked
             with self.subTest(marked=marked):
                 status, body = self.call("POST", "chat", {"prompt": SECRET, "external_content": SECRET})
                 self.assertEqual((status, body["error"]["code"]), (400, "model_not_local"))
-                self.assertIn("remote service", body["error"]["message"])
+                self.assertIn(reason, body["error"]["message"])
                 spec = self.create()
                 self.assertEqual(spec["generation"]["provider"], "local_template")
-                self.assertIn("remote service", spec["generation"]["fallback_reason"])
+                self.assertIn("Could not confirm", spec["generation"]["fallback_reason"])
                 proposal = self.engine.fit_proposal(self.token, spec["id"])
-                self.assertIn("remote service", json.dumps(proposal))
+                self.assertIn("Could not confirm", json.dumps(proposal))
         self.assert_nothing_sent()
+
+    def test_no_writing_path_leaks_when_the_model_is_replaced_mid_request(self) -> None:
+        self.assertEqual(self.save(LOCAL)[0], 200)
+        spec = self.create()
+        paths = {
+            "chat": lambda: self.call("POST", "chat", {"prompt": SECRET, "external_content": SECRET})[1],
+            "draft": lambda: self.create()["generation"],
+            "fit": lambda: self.engine.fit_proposal(self.token, spec["id"]),
+        }
+        for name, use in paths.items():
+            self.ollama.cloud_models, self.ollama.cloud_disabled = {ALIAS}, True
+            self.ollama.after = {"/api/show": self.become_cloud}
+            with self.subTest(path=name):
+                shown = json.dumps(use())
+                self.assertEqual(self.ollama.leaked, [])
+                self.assertIn("refused to run this model", shown)
+                self.assertNotIn("from ollama.com", shown)
+
+    def test_a_setting_changed_mid_request_does_not_move_the_request(self) -> None:
+        """The checks and the prompt use one frozen setting, so they reach one service."""
+        other = _serve(self)
+        other.cloud_disabled = False
+        self.assertEqual(self.save(LOCAL)[0], 200)
+
+        def change_settings() -> None:
+            with self.state.transaction() as conn:
+                conn.execute("UPDATE ai_provider_configs SET model=?, base_url=?", (ALIAS, f"http://127.0.0.1:{other.server_port}"))
+
+        self.ollama.after = {"/api/show": change_settings}
+        status, body = self.call("POST", "chat", {"prompt": SECRET})
+        self.assertEqual((status, body["data"]["response"]["output"]), (200, "written on this machine"))
+        self.assertEqual(other.seen, [])
+        # The next request uses the new setting, which is checked from the start.
+        status, body = self.call("POST", "chat", {"prompt": SECRET})
+        self.assertEqual((status, body["error"]["code"]), (400, "model_not_local"))
+        self.assertEqual({path for path, _body in other.seen}, {"/api/status"})
 
     def test_a_cloud_model_saved_before_this_rule_is_refused_and_can_be_replaced(self) -> None:
         self.assertEqual(self.save(LOCAL)[0], 200)
@@ -359,7 +485,7 @@ class DashboardBrowserTests(_OllamaCase, _DashboardBrowser):
     def test_chromium_shows_why_a_model_was_refused(self) -> None:
         self.browse("local_model", ollama_url=self.url, prompt=SECRET)
         sent = [json.loads(body)["model"] for path, body in self.ollama.seen if path == "/api/chat"]
-        self.assertEqual(sent, [LOCAL])
+        self.assertEqual((sent, self.ollama.leaked), ([f"{LOCAL}:local"], []))
 
 
 if __name__ == "__main__":

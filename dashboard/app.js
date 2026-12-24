@@ -1745,8 +1745,11 @@ async function refreshAiWorkspace(showErrors) {
     ]);
     const p = status.provider || {};
     setText("aiProviderInfo", (p.provider || "unknown") + " · " + (p.mode || "") + " · " + (p.model || ""));
-    setText("aiProviderStatus", p.refusal ? "Refused: not a local model" : (status.provider_available ? "Available" : "Unavailable"));
-    setText("aiProviderConfigNote", p.refusal || "Ollama requests are restricted to a loopback HTTP endpoint. Model output is always an unverified draft.");
+    setText("aiProviderStatus", p.refusal ? "Refused: local-only use not confirmed" : (status.provider_available ? "Available" : "Unavailable"));
+    setText("aiProviderConfigNote", p.refusal || (p.provider === "stub" ? "The built-in stub sends nothing. Model output is always an unverified draft."
+      : p.provider !== "ollama" ? "This provider is not local. Text you submit is sent to it. Model output is always an unverified draft." : status.provider_available
+      ? "Ollama reports that its cloud features are off, and every request allows only a local model. This relies on what the Ollama service reports. Model output is always an unverified draft."
+      : "Ollama is not running at this address or does not have this model. Nothing is sent."));
     const providerForm = $("aiProviderForm"), providerConfig = status.provider_config || {};
     if (providerForm && !providerForm.dataset.loaded) {
       const provider = $("aiProviderSelect"), model = $("aiProviderModel"), endpoint = $("aiProviderBaseUrl");

@@ -6,7 +6,7 @@ This document succeeds [`FEATURE_012_POST_PR155_AUDIT.md`](FEATURE_012_POST_PR15
 
 ## Baseline
 
-- `main` is at `fb92e727b253b45247efc8800dedabe243e92a3a`, the merge of PR #160 (the local-model check).
+- `main` is at `57a5850b51fb10fe7b01a3f40ea24de28a5ca6a0`, the merge of PR #161 (a separate provider for each request).
 - The code evidence below was taken at `184ec0747780cfc9a6d1caef4f54b863d0a07d74`, the merge commit of PR #158 (head `8f5be04fe133c0343ba7ba054724eebaa095d7f7`, merged 2026-12-24T03:03:28Z).
 - PR #158 head CI: Python `51395396241` and `51395390923`, Cloud Staging `51395396142` and `51395390901`, all successful.
 - Post-merge `main` CI: Python run `51496924492` succeeded on 2026-12-24 at 05:44 UTC, first attempt, 6/6 jobs: Linux 3.11 (`159145944293`), Linux 3.13 (`159145944807`), Windows 3.11 (`159145944499`), Windows 3.13 (`159145944470`), Cloud API/S3/Worker (`159145944609`) and PostgreSQL 16/RLS (`159145944776`). Cloud Staging run `51496924503` succeeded: non-root image and dependency audit `159145943653` and Compose smoke test `159146270208` passed. Its deploy hook `159146918764` was skipped because it needs a manual dispatch, so nothing was deployed. No job failed or was cancelled.
@@ -56,7 +56,9 @@ One more gap was recorded by PR #159 and is fixed in the change after it:
 
 A later review found that two owners using the dashboard at the same moment could share one assistant setting. That is fixed in the change after PR #160. The acceptance runner never uses that assistant, so its disclosure and consent are unaffected. See the [ledger](COMPLETION_LEDGER.md).
 
-The check adds one small request to Ollama before each provider call. It carries no specification text and does not count towards the 12-call limit.
+PR #162 closes the last known gap in the local-model check. A model replaced between the check and the prompt could still send one prompt to ollama.com. Each prompt is now marked local-only, and Ollama enforces that on the request itself. The run is refused unless Ollama also reports that its cloud features are off. See [Local-only boundary](AI_ASSISTANT.md#local-only-boundary).
+
+The checks add two small requests to Ollama before each provider call. They carry no specification text and do not count towards the 12-call limit.
 
 No migration, second consent system, queue or evidence store was added.
 
@@ -81,7 +83,7 @@ No migration, second consent system, queue or evidence store was added.
 | Local SQLite only | No | The proof covers one owner on one machine. It says nothing about the PostgreSQL or hosted deployment |
 | Provider and model identity not attested | No | The report shows what was configured, not proof of which model answered. The owner has to confirm that |
 | Evidence can be altered by the person running the machine | No | It is good enough for the owner's own decision. It would not convince an outside auditor |
-| The app relies on Ollama to report where a model runs | No. Set `OLLAMA_NO_CLOUD=1` as a second layer | An alias is refused before the prompt is sent. A modified Ollama, or a model replaced between the check and the prompt, could still send one prompt out |
+| The app relies on Ollama to report where a model runs | No, with `OLLAMA_NO_CLOUD=1` and Ollama 0.18.0 or later, which are now required | Ollama refuses a cloud model on the request that carries the prompt, even if the model was replaced after the check. A modified Ollama, or another program on its port, could still send text out |
 | The sandbox needs Linux with unprivileged user namespaces | Yes, on any other host | The runner refuses before contacting a provider |
 
 ## Requirement matrix
@@ -137,7 +139,8 @@ Ollama is the first candidate because it needs no key or payment. It has not bee
 - **Address:** plain HTTP to a loopback IP address only, with no path or credentials. The app, runner and Ollama must share one loopback. If you use WSL, that means running Ollama inside the same WSL system. WSL has not been tested.
 - **Authentication:** none. Any program on the machine can use the Ollama port, so do not expose it to a network.
 - **Data sent:** the approved specification and generation instructions. A repair also sends one source file and redacted build or test errors.
-- **Cloud features:** set `OLLAMA_NO_CLOUD=1` for the Ollama service and restart it. [Ollama's FAQ](https://github.com/ollama/ollama/blob/main/docs/faq.mdx) also gives `"disable_ollama_cloud": true` in `~/.ollama/server.json`.
+- **Version:** Ollama 0.18.0 or later. Older releases are refused before the prompt is sent.
+- **Cloud features (required):** set `OLLAMA_NO_CLOUD=1` for the Ollama service and restart it. The app asks Ollama whether they are off and sends nothing if they are not. In Ollama's log, look for `Ollama cloud disabled: true` before you authorize a run: a refusal after authorization uses up one of the 12 calls. [Ollama's FAQ](https://github.com/ollama/ollama/blob/main/docs/faq.mdx) also gives `"disable_ollama_cloud": true` in `~/.ollama/server.json`.
 - **Speed:** each answer must finish within the time limit, including model loading. Filling 8192 tokens in 600 seconds needs about 14 tokens per second; 4096 needs about 7.
 - **Memory:** the first request asks for a context of about 11,300 tokens at an 8192 output cap, or about 7,200 at 4096. Later requests can reach about 15,400 or 11,300. Check that your model supports that and fits in memory. This was calculated from the code, not measured.
 - **Storage:** Ollama keeps the model. This app keeps two databases at the paths you set, plus the generated source and screenshots under `AI_EARN_ARTIFACTS_DIR` (default `~/.ai_earn/artifacts`).
@@ -178,7 +181,15 @@ The scenario has been created only in a disposable local database. The owner sti
 
 ## Verification record
 
-### Separate provider per request, after PR #160
+### Local-only requests, PR #162
+
+Local run on Linux, Python 3.11, 2026-12-24. No real provider was contacted. Ollama was a loopback stand-in that copies the rules in its published source.
+
+- Full suite: 1,877 run, 1,824 passed, 53 skipped, 0 failed. Skips: 27 need FastAPI, httpx or uvicorn; 17 need real Windows; 9 need PostgreSQL. CI covers these in separate jobs.
+- `tests/test_ollama_locality.py`: 28 run, 28 passed, including real Chromium. On the merged code, the model-replacement test shows chat, draft and fit proposal each forwarding the full text.
+- Ruff, all three Mypy scopes, compilation, the phase-5 release gate and the security checks pass.
+
+### Separate provider per request, PR #161
 
 Local run on Linux, Python 3.11, 2026-12-24. No real provider was contacted.
 

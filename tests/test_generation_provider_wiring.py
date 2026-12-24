@@ -122,7 +122,7 @@ class ProviderTransportOutcomeTests(unittest.TestCase):
             with self.assertRaises(AssistantError) as caught:
                 provider.generate("synthetic test prompt")
         self.assertNotIsInstance(caught.exception, ProviderOutcomeUnknownError)
-        self.assertEqual([call.args[0].selector for call in opened.call_args_list], ["/api/show"])
+        self.assertEqual([call.args[0].selector for call in opened.call_args_list], ["/api/status"])
 
     def test_openai_compatible_transport_timeout_is_outcome_unknown(self) -> None:
         provider = OpenAICompatibleProvider(

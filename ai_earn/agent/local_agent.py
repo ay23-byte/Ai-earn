@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request
 
 from ..connectors.safe_http import open_request
-from ..ollama_locality import NOT_SENT, answer_refusal, model_name_refusal, show_refusal
+from ..ollama_locality import answer_refusal, local_only_name, local_refusal, model_name_refusal
 from .agent_hub import LocalAgentAuthError, LocalAgentConflictError, LocalAgentError
 
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
@@ -339,18 +339,14 @@ class LocalAgentExecutor:
             raise LocalAgentClientError(refusal)
         if not prompt or len(prompt) > _MAX_PROMPT_CHARS:
             raise LocalAgentClientError("Prompt must be 1..8192 characters.")
-        req_body = {"model": model, "prompt": prompt, "stream": False}
+        req_body = {"model": local_only_name(model), "prompt": prompt, "stream": False}
         if self._ollama_caller is not None:
             resp = self._ollama_caller(self._ollama_url, req_body)
         else:
-            # Ask where the model runs, by name only, before the prompt leaves.
-            try:
-                shown = self._post_ollama("/api/show", {"model": model}, limit=_MAX_OLLAMA_SHOW_BYTES)
-            except LocalAgentClientError as exc:
-                raise LocalAgentClientError(
-                    f"Could not confirm that the Ollama model runs on this computer. {NOT_SENT} {exc}"
-                ) from exc
-            refusal = show_refusal(shown)
+            # Establish that Ollama can only run this here before the prompt leaves.
+            refusal = local_refusal(
+                model, lambda path, body: self._post_ollama(path, body, limit=_MAX_OLLAMA_SHOW_BYTES)
+            )
             if refusal is not None:
                 raise LocalAgentClientError(refusal)
             resp = self._post_ollama("/api/generate", req_body, limit=_MAX_OLLAMA_RESPONSE_BYTES)
@@ -365,11 +361,11 @@ class LocalAgentExecutor:
         text = response_text[:_MAX_READ_BYTES]
         return {"model": str(resp.get("model") or model), "response": text}
 
-    def _post_ollama(self, path: str, body: dict[str, Any], *, limit: int) -> dict[str, Any]:
+    def _post_ollama(self, path: str, body: dict[str, Any] | None, *, limit: int) -> dict[str, Any]:
         req = Request(
             f"{self._ollama_url}{path}",
-            data=json.dumps(body).encode("utf-8"),
-            method="POST",
+            data=None if body is None else json.dumps(body).encode("utf-8"),
+            method="GET" if body is None else "POST",
             headers={"Content-Type": "application/json"},
         )
         try:

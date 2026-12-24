@@ -381,14 +381,14 @@
       <div class="ai-safety-note">AI output is unverified. Chat is text-only; tools run only after a separate authenticated dispatch and explicit confirmation. Only implemented isolated development actions are available here. File deletion and repair proposals require a separate, explicit human approval of the exact stored change set and workspace revision. Production, payment, purchase, publishing and external transmission actions remain disabled; generic business approvals record consent only.</div>
       <div class="panel ai-panel">
         <h3>Local AI provider</h3>
-        <p class="muted">Use the built-in stub or a model that Ollama runs on this computer. Ollama cloud models are refused before your text is sent, because Ollama would pass it to ollama.com. Remote AI providers remain disabled.</p>
+        <p class="muted">Use the built-in stub or a model that Ollama runs on this computer. Ollama can also pass text to ollama.com, so your text is sent only after Ollama (0.18.0 or later) reports that its cloud features are off. Set OLLAMA_NO_CLOUD=1 for the Ollama service and restart it. Remote AI providers remain disabled.</p>
         <form id="aiProviderForm" class="ai-form">
           <label class="live-field">Provider<select id="aiProviderSelect" required><option value="stub">Built-in draft stub</option><option value="ollama">Local Ollama</option></select></label>
           <label class="live-field">Model name<input id="aiProviderModel" maxlength="128" required placeholder="e.g. qwen3.5:4b" value="stub-draft-v1"></label>
           <label class="live-field">Ollama endpoint<input id="aiProviderBaseUrl" maxlength="512" value="http://127.0.0.1:11434" spellcheck="false"></label>
           <button class="button primary" type="submit">Save local provider</button>
         </form>
-        <p class="muted" id="aiProviderConfigNote" aria-live="polite">Ollama requests are restricted to a loopback HTTP endpoint. Model output is always an unverified draft.</p>
+        <p class="muted" id="aiProviderConfigNote" aria-live="polite">Sign in to check the provider. Model output is always an unverified draft.</p>
         <p class="muted" id="aiProviderUsage" aria-live="polite">Sign in to view local token usage.</p>
       </div>
       <div class="panel ai-panel"><h3>Ask the assistant</h3>
