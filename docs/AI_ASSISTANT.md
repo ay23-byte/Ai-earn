@@ -4,13 +4,34 @@
 
 The authenticated assistant supports the built-in deterministic stub and optional Ollama inference on the same machine. The stub makes no network calls. Ollama is restricted to numeric loopback HTTP; redirects and environment proxies are disabled, requests and responses are bounded, and local token usage may be recorded per account. The HTTP provider-settings API accepts only `stub` and `ollama`; hosted/live provider use remains disabled there.
 
-**Local means local.** A signed-in Ollama forwards cloud models to ollama.com, so a loopback address is not enough. Before any text is sent, the server refuses cloud and malformed model names, then asks Ollama about the model by name only (`/api/show`). It continues only if Ollama reports local weights and no remote host. Chat returns the error code `model_not_local` with the reason. The model must be installed, and it must have a name that `ollama list` shows. Setting `OLLAMA_NO_CLOUD=1` on the Ollama service is a useful second layer; this app cannot see or enforce it. The rule relies on what the Ollama service reports.
+**Local means local.** Ollama passes requests for cloud models to ollama.com, so a loopback address is not enough. Text is sent only if every check below succeeds. See [Local-only boundary](#local-only-boundary). A refusal returns the error code `model_not_local` with the reason.
 
-If the model is missing or Ollama does not answer the check, the text is not sent and no other provider is tried. Specification drafts then use the built-in template and say why. Each request uses only its own owner's provider setting, also when several owners are active at once.
+If the model is missing or Ollama does not answer the checks, the text is not sent and no other provider is tried. Specification drafts then use the built-in template and say why. Each request uses only its own owner's provider setting, also when several owners are active at once.
 
 Generated model output is **`draft_unverified`**. If a selected provider is unavailable, chat returns `verification: not_generated` and does not substitute a stub draft. Supplied reference content is untrusted data, not authority. Chat/tool-preview history is process-memory only and is not restored after a restart; approvals and explicit tool executions are persisted separately.
 
 Chat does not invoke tools. A human or another authenticated caller must explicitly submit a tool dispatch to the API. Model output is not an authorization decision.
+
+## Local-only boundary
+
+This applies to assistant chat, specification drafts, AI fit proposals, Product Factory with Ollama, and the local agent's `ollama_inference` job. All use `ai_earn/ollama_locality.py`.
+
+**Needed:** Ollama 0.18.0 or later, with `OLLAMA_NO_CLOUD=1` set for the Ollama service. `"disable_ollama_cloud": true` in `~/.ollama/server.json` has the same effect. Restart Ollama after either change. Without this, the app refuses to send text.
+
+| Layer | What happens | Who enforces it |
+|---|---|---|
+| Endpoint | Plain HTTP to a loopback address. No redirect, proxy or retry | This app |
+| Model name | Cloud names, malformed names and the ambiguous tag `:local` are refused with no request | This app |
+| Cloud features | `/api/status` must report that cloud features are off. Ollama fixes this setting when it starts | Ollama; the operator sets it, and the app refuses if it is not reported |
+| Model location | `/api/show` must find the model as local-only and report local weights | Ollama; checked by the app |
+| **The request with your text** | The model is sent as `name:tag:local`. Ollama applies this marker while handling that same request and refuses a cloud model | **Ollama, on the request itself** |
+| Answer | An answer that reports a remote host is discarded | This app, too late to protect the text |
+
+The checks before the request can be out of date by the time it arrives, because Ollama's API needs no login and any program on the machine can replace a model. The marker on the request closes that gap: a model replaced, or an Ollama restarted, after the checks gets the text refused, not forwarded. Releases before 0.18.0 reject the three-part name as invalid.
+
+**What is assumed:** the program at the address is a genuine Ollama that behaves like its published source for 0.18.0 to 0.40.25. A modified service, or another program on that port, could lie and forward text. The app cannot detect that.
+
+**What is not checked:** which local model answers. A model replaced by another *local* model can answer, and the text stays on the machine. No real Ollama has been contacted to confirm any of this.
 
 ## Two distinct tool boundaries
 

@@ -147,7 +147,7 @@ async function local_model(page) {
   await save("Notes:120B-Cloud");
   await shows("aiProviderConfigNote", "^Not saved\\. .*Ollama cloud model.*ollama\\.com");
   await save("private-notes:latest");
-  await shows("aiProviderStatus", "^Refused: not a local model$");
+  await shows("aiProviderStatus", "^Refused: local-only use not confirmed$");
   await shows("aiProviderConfigNote", "remote service, not on this computer");
   await page.evaluate((prompt) => {
     document.getElementById("aiPrompt").value = prompt;
@@ -158,10 +158,11 @@ async function local_model(page) {
     document.getElementById("specIdeaInput").value = prompt;
     document.getElementById("specCreateForm").requestSubmit();
   }, config.prompt);
-  await shows("specGenerationProvenance", "no live AI provider was used.*Reason: .*remote service, not on this computer");
+  await shows("specGenerationProvenance", "no live AI provider was used.*Reason: .*Could not confirm that the Ollama model runs on this computer");
 
   await save("local-notes:4b");
   await shows("aiProviderStatus", "^Available$");
+  await shows("aiProviderConfigNote", "cloud features are off, and every request allows only a local model");
   await page.evaluate(() => document.getElementById("aiChatForm").requestSubmit());
   await shows("aiChatOutput", "written on this machine");
   return {};

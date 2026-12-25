@@ -6,9 +6,35 @@ A row may only be marked `IMPLEMENTED_AND_VERIFIED` when its acceptance criterio
 has been **demonstrated against merged code**, with the evidence named. A passing
 unit test whose subject is a stub is not verification.
 
-## Current security checkpoint — each dashboard request keeps its own AI provider (2026-12-24)
+## Current security checkpoint — a replaced Ollama model cannot forward text (2026-12-24)
 
-- **Base:** `main` at `fb92e727b253b45247efc8800dedabe243e92a3a`, the merge of PR #160 (merged 2026-12-24T14:01:37Z). PR #160 head CI succeeded: Python runs [`51571008325`](https://github.com/ay23-byte/Ai-earn/actions/runs/51571008325) and [`51571000847`](https://github.com/ay23-byte/Ai-earn/actions/runs/51571000847), Cloud Staging runs [`51571008302`](https://github.com/ay23-byte/Ai-earn/actions/runs/51571008302) and [`51571000849`](https://github.com/ay23-byte/Ai-earn/actions/runs/51571000849). The fix below is a candidate until its pull request is merged. Its CI runs are in that pull request.
+- **Base:** `main` at `57a5850b51fb10fe7b01a3f40ea24de28a5ca6a0`, the merge of PR #161 (merged 2026-12-24T17:44:53Z). PR #161 head CI succeeded: Python runs [`51608487292`](https://github.com/ay23-byte/Ai-earn/actions/runs/51608487292) and [`51608478126`](https://github.com/ay23-byte/Ai-earn/actions/runs/51608478126), Cloud Staging runs [`51608487438`](https://github.com/ay23-byte/Ai-earn/actions/runs/51608487438) and [`51608478329`](https://github.com/ay23-byte/Ai-earn/actions/runs/51608478329). The fix below is PR #162, a candidate until it is merged. Its CI runs are in that pull request.
+- **Issue:** the app asked Ollama where a model runs, and then sent the text in a second request that named only the model. Anything that replaced the model in between turned the second request into a cloud request.
+- **Was it exploitable?** Yes, in a short window, if Ollama's cloud features were on, which is the default. Any program or user that can reach Ollama's port can replace a model, because the API needs no login. An ordinary `ollama` command could also do it by accident. Sign-in was not needed: Ollama sends the whole request to ollama.com before it learns whether the user is signed in. The older notes below that say "signed-in Ollama" understate this. No real occurrence is known.
+- **Reproduced:** with a stand-in for Ollama, chat, specification draft and fit proposal each forwarded the full text on the merged code.
+- **Fix:** Ollama must report that its cloud features are off, and the request that carries the text is marked local-only (`name:tag:local`). Ollama applies that marker inside the same request. An application lock could not do this, because other programs talk to Ollama directly. Details: [Local-only boundary](AI_ASSISTANT.md#local-only-boundary).
+- **Also fixed:** the availability check gave Ollama one second to answer, so chat could call a busy local service "unavailable". The limit is now five seconds. This is the likely cause of the one failed job in the CI run on `main` after PR #161, Python run [`51637149875`](https://github.com/ay23-byte/Ai-earn/actions/runs/51637149875): a browser test on Linux 3.13 did not get its chat answer. The other five jobs passed. The job log is not conclusive.
+- **Behaviour change:** `OLLAMA_NO_CLOUD=1` (or the matching `server.json` setting) and Ollama 0.18.0 or later are now **required**. Without them the app refuses to send text. They were only recommended before.
+
+Approaches compared:
+
+| Approach | Finding |
+|---|---|
+| A. Checks in the app only | Cannot close the gap, whatever is compared, if the text goes in a later unmarked request. Pinning a model digest is possible in current Ollama, but adds nothing to locality over the marker |
+| B. A dedicated Ollama service with cloud off | Strong while that process runs. Alone, it depends on nobody restarting it differently. It needs no new code or provider, so it is now a requirement |
+| C. The operator confirms the setting | Not enforceable by itself. The app now reads it from Ollama instead of asking a person |
+| **D. Chosen: B, read by the app, plus Ollama's own local-only marker on the request** | Two independent refusals inside Ollama. Neither relies on the app's earlier check still being true |
+
+| Protection | Classification | Boundary |
+|---|---|---|
+| No text is sent unless Ollama reports cloud off and the model as local-only | `IMPLEMENTED_AND_VERIFIED` once merged | Decided in this app from Ollama's answers |
+| A model or service changed after the checks does not forward text | `IMPLEMENTED_NOT_END_TO_END_VERIFIED` | Ollama enforces it. In the source of eight releases from 0.18.0 to 0.40.25, the refusal comes before any forwarding code. Tested with a stand-in. No real Ollama was contacted |
+| Requests keep one owner's setting from check to send | `IMPLEMENTED_AND_VERIFIED` once merged | Tested with a setting changed in the middle of a request |
+| The service at the address is a genuine Ollama | `NOT_IMPLEMENTED` | Assumed. The app cannot prove it |
+
+## Previous security checkpoint — each dashboard request keeps its own AI provider (2026-12-24, merged as PR #161)
+
+- **Base:** `main` at `fb92e727b253b45247efc8800dedabe243e92a3a`, the merge of PR #160 (merged 2026-12-24T14:01:37Z). PR #160 head CI succeeded: Python runs [`51571008325`](https://github.com/ay23-byte/Ai-earn/actions/runs/51571008325) and [`51571000847`](https://github.com/ay23-byte/Ai-earn/actions/runs/51571000847), Cloud Staging runs [`51571008302`](https://github.com/ay23-byte/Ai-earn/actions/runs/51571008302) and [`51571000849`](https://github.com/ay23-byte/Ai-earn/actions/runs/51571000849). Merged as PR #161.
 - **Issue:** PR #160 checks the model, but not which owner's settings were in use. `AIWorkspaceAPI` kept one assistant and replaced it on every request, and the local dashboard server handles requests in parallel. If a second signed-in owner's request arrived at the wrong moment, the first owner's text went to the second owner's provider.
 - **Reach:** the dashboard and its settings API can save only the built-in stub or Ollama, so through them the text could reach another owner's local model or the stub. The test reproduced a send to an external-style provider, but that needs a setting saved outside the dashboard and `AI_EARN_LIVE_AI_APPROVED=1`. No real occurrence is known.
 - **Fix:** the assistant is now held per request thread in `ai_earn/ai_api.py`. This covers chat, specification drafts and AI fit proposals. There is still one provider path and one locality rule.
@@ -17,7 +43,7 @@ unit test whose subject is a stub is not verification.
 
 | Protection | Classification | Boundary |
 |---|---|---|
-| A concurrent request cannot change another owner's provider | `IMPLEMENTED_AND_VERIFIED` once merged | Two owners, real threads, the real API object and loopback fixtures |
+| A concurrent request cannot change another owner's provider | `IMPLEMENTED_AND_VERIFIED` | Two owners, real threads, the real API object and loopback fixtures |
 | Remote and lookalike addresses refused when saved and again when used | `IMPLEMENTED_AND_VERIFIED` | Decided in this app before any connection |
 
 ## Previous security checkpoint — local Ollama models must really be local (2026-12-24, merged as PR #160)
@@ -26,7 +52,7 @@ Its claim that text goes to no other destination did not cover two owners at onc
 
 - **Base:** `main` at `37f574e2d00a49cce5c4d9af0a149165cc950158`, the merge of PR #159 (merged 2026-12-24T10:09:28Z). Merged as PR #160.
 - **Issue:** a signed-in Ollama forwards cloud models to ollama.com, even when it is called on `127.0.0.1`. The dashboard writing assistant called its Ollama model "on this computer", but checked only the address. It accepted cloud models and ignored a reported remote host.
-- **`OLLAMA_NO_CLOUD=1` was never enforced by this app.** Ollama reads it, and this app cannot see how the service was started. It stays a recommended second layer.
+- **`OLLAMA_NO_CLOUD=1` was never enforced by this app.** Ollama reads it, and this app cannot see how the service was started. PR #162 later made it a requirement that the app reads from Ollama.
 - **Affected paths:** assistant chat, specification drafts, AI fit proposals and the local agent's `ollama_inference` job. Product Factory already refused two name endings, but an alias could still send one prompt out.
 - **Fix:** one server-side rule in `ai_earn/ollama_locality.py`, applied by every Ollama caller:
   1. A cloud or malformed name is refused with no request.
@@ -42,7 +68,7 @@ Its claim that text goes to no other destination did not cover two owners at onc
 | Dashboard and API explain the refusal | `IMPLEMENTED_AND_VERIFIED` | Real Chromium against the real local server, with the stand-in |
 
 - **Tests:** `tests/test_ollama_locality.py`, 16 tests. Twelve of them fail on the code before this fix; the other four test the new name rules directly.
-- **Limits:** the app trusts what the Ollama service reports. A modified service, or another program on that port, could lie. A model replaced between the check and the prompt is caught only after sending.
+- **Limits:** the app trusts what the Ollama service reports. A modified service, or another program on that port, could lie. A model replaced between the check and the prompt was caught only after sending; PR #162 closes that.
 
 ## Historical Feature 012 checkpoint — PR #158 merged, live run not performed (2026-12-24)
 

@@ -355,7 +355,9 @@ class AIAssistantTests(unittest.TestCase):
         with patch(
             "ai_earn.ai_assistant._open_local",
             side_effect=[
+                FakeResponse({"cloud": {"disabled": True}}),
                 FakeResponse({"models": [{"name": "qwen3.5:4b"}]}),
+                FakeResponse({"cloud": {"disabled": True}}),
                 FakeResponse({"details": {"format": "gguf"}}),
                 FakeResponse({
                     "message": {"content": "A useful proposal draft."},
@@ -372,7 +374,8 @@ class AIAssistantTests(unittest.TestCase):
         self.assertEqual(result["output"], "A useful proposal draft.")
         self.assertEqual(result["verification"], "draft_unverified")
         self.assertEqual(result["usage"], {"prompt_tokens": 12, "completion_tokens": 7})
-        payload = json.loads(request.call_args_list[2].args[0].data.decode("utf-8"))
+        payload = json.loads(request.call_args_list[-1].args[0].data.decode("utf-8"))
+        self.assertEqual(payload["model"], "qwen3.5:4b:local")
         self.assertFalse(payload["stream"])
         self.assertEqual(payload["options"]["num_predict"], 1024)
         self.assertIn("untrusted data", payload["messages"][0]["content"])
@@ -409,7 +412,7 @@ class AIAssistantTests(unittest.TestCase):
                 return 200
 
             def read(self, _limit):
-                return json.dumps({"models": [{"name": "other-model"}]}).encode("utf-8")
+                return json.dumps({"cloud": {"disabled": True}, "models": [{"name": "other-model"}]}).encode("utf-8")
 
         provider = OllamaProvider(AIProviderConfig(
             provider="ollama", mode="sandbox", model="missing-model",
@@ -417,6 +420,7 @@ class AIAssistantTests(unittest.TestCase):
         ))
         with patch("ai_earn.ai_assistant._open_local", return_value=FakeResponse()):
             self.assertFalse(provider.is_available())
+            self.assertIsNone(provider.info()["refusal"])  # missing, not refused
         with self.assertRaises(AssistantError):
             AIProviderConfig(
                 provider="ollama", mode="sandbox", model="model",

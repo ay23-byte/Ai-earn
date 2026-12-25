@@ -37,7 +37,14 @@ from .auth import AccessDenied, AuthService
 from .connectors.safe_http import open_request
 from .development_engine import DevelopmentEngine, DevelopmentToolAdapter
 from .development_engine.models import DevelopmentEngineError
-from .ollama_locality import NOT_SENT, answer_refusal, listed_refusal, model_name_refusal, show_refusal
+from .ollama_locality import (
+    answer_refusal,
+    cloud_policy_refusal,
+    listed_refusal,
+    local_only_name,
+    local_refusal,
+    model_name_refusal,
+)
 from .opportunity_drafts import _digest as _base_digest, _key, _record_id
 from .state_authorization import _authorized_transaction
 from .state_storage import StateStorage, StateStorageError
@@ -697,6 +704,8 @@ class OllamaProvider(ProviderBase):
     """Local Ollama inference over loopback HTTP; outputs remain unverified drafts."""
 
     _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+    #: A stopped service refuses the connection at once; this only bounds a busy one.
+    _AVAILABILITY_TIMEOUT = 5
 
     def __init__(self, config: AIProviderConfig):
         if config.provider != "ollama":
@@ -728,6 +737,15 @@ class OllamaProvider(ProviderBase):
             raise AssistantError("Ollama must use a plain HTTP loopback endpoint.")
         return endpoint.rstrip("/")
 
+    @staticmethod
+    def _http_error(path: str, status: object) -> AssistantError:
+        if path == "/api/chat" and status in (403, 404):
+            return ModelNotLocalError(
+                "Ollama refused to run this model on this computer. It may have been replaced or removed "
+                "after it was checked. The request allowed only a local model. Check the model and try again."
+            )
+        return AssistantError(f"Local Ollama returned HTTP {status}.")
+
     def _request(self, path: str, payload: dict | None = None, *, timeout: int | None = None) -> dict:
         body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = {"Accept": "application/json"}
@@ -739,7 +757,7 @@ class OllamaProvider(ProviderBase):
                 status = response.getcode()
                 raw = response.read(self._MAX_RESPONSE_BYTES + 1)
         except HTTPError as exc:
-            raise AssistantError(f"Local Ollama returned HTTP {exc.code}.") from exc
+            raise self._http_error(path, exc.code) from exc
         except (URLError, HTTPException, TimeoutError, OSError) as exc:
             # A truncated or malformed HTTP exchange (HTTPException) is as ambiguous
             # as a timeout: the provider may already have done the work.
@@ -749,7 +767,7 @@ class OllamaProvider(ProviderBase):
         except ValueError as exc:
             raise AssistantError("Local Ollama request could not be formed.") from exc
         if type(status) is not int or not 200 <= status < 300:
-            raise AssistantError(f"Local Ollama returned HTTP {status}.")
+            raise self._http_error(path, status)
         if len(raw) > self._MAX_RESPONSE_BYTES:
             raise AssistantError("Local Ollama response exceeded the size limit.")
         try:
@@ -766,7 +784,16 @@ class OllamaProvider(ProviderBase):
         if refusal is not None:
             return False, refusal
         try:
-            models = self._request("/api/tags", timeout=1).get("models")
+            status = self._request("/api/status", timeout=self._AVAILABILITY_TIMEOUT)
+        except ProviderOutcomeUnknownError:
+            return False, None  # not running
+        except AssistantError:
+            status = {}
+        refusal = cloud_policy_refusal(status)
+        if refusal is not None:
+            return False, refusal
+        try:
+            models = self._request("/api/tags", timeout=self._AVAILABILITY_TIMEOUT).get("models")
         except AssistantError:
             return False, None
         for item in models if isinstance(models, list) else []:
@@ -780,24 +807,15 @@ class OllamaProvider(ProviderBase):
         return available
 
     def _require_local_model(self) -> None:
-        """Establish where the model runs before any prompt content is sent.
+        """Refuse before any prompt content is sent unless Ollama can only run it here.
 
-        Only the model name goes out here. Every failure stops the request; none
-        falls through to generation or to another destination.
+        Every failure stops the request; none falls through to generation, to a
+        retry or to another destination.
         """
-        refusal = model_name_refusal(self.config.model)
-        if refusal is None:
-            try:
-                shown = self._request(
-                    "/api/show", {"model": self.config.model}, timeout=min(10, self.config.timeout_seconds)
-                )
-            except AssistantError as exc:
-                # Not an unknown outcome: no prompt has been sent yet.
-                raise ModelNotLocalError(
-                    f"Could not confirm that the Ollama model runs on this computer. {NOT_SENT} "
-                    "Check that Ollama is running and that the model is installed."
-                ) from exc
-            refusal = show_refusal(shown)
+        refusal = local_refusal(
+            self.config.model,
+            lambda path, body: self._request(path, body, timeout=min(10, self.config.timeout_seconds)),
+        )
         if refusal is not None:
             raise ModelNotLocalError(refusal)
 
@@ -851,7 +869,7 @@ class OllamaProvider(ProviderBase):
         response = self._request(
             "/api/chat",
             {
-                "model": self.config.model,
+                "model": local_only_name(self.config.model),
                 "messages": messages,
                 "stream": False,
                 "options": options,
@@ -2385,9 +2403,9 @@ class AIAssistant:
         if external_content is not None:
             _external_content(external_content)
         # Check provider availability explicitly; never assume
-        if not self.provider.is_available():
+        info = self.provider.info()
+        if not info.get("available"):
             # A missing local provider must not be described as a successful stub generation.
-            info = self.provider.info()
             if info.get("refusal"):
                 raise ModelNotLocalError(str(info["refusal"]))
             result: dict[str, Any] = {

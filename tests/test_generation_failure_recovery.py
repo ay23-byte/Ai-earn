@@ -213,11 +213,14 @@ class _Trickle(BaseHTTPRequestHandler):
     def log_message(self, *args) -> None:
         return
 
+    def do_GET(self) -> None:  # noqa: N802
+        self.do_POST()
+
     def do_POST(self) -> None:  # noqa: N802
-        self.rfile.read(int(self.headers["Content-Length"]))
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
         self.send_response(200)
-        if self.path == "/api/show":  # the locality check answers promptly; generation trickles
-            shown = b'{"details": {"format": "gguf"}}'
+        if self.path in ("/api/status", "/api/show"):  # the locality checks answer promptly; generation trickles
+            shown = b'{"cloud": {"disabled": true}, "details": {"format": "gguf"}}'
             self.send_header("Content-Length", str(len(shown)))
             self.end_headers()
             self.wfile.write(shown)
